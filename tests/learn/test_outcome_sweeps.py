@@ -544,18 +544,28 @@ class TestInputsThatCannotBeWorked:
     # Core stores created_at as the producer sent it (server.py post_verdict
     # checks only that the field is there), so any string can come back.
     @pytest.mark.parametrize("stamp", ["2026-11-01T12:00:00", "2026-11-01T12:00:00Z"])
-    async def test_a_created_at_without_an_offset_is_read_as_utc(self, breach, stamp):
+    @pytest.mark.parametrize(
+        ("past_the_stamp", "expired"),
+        [
+            # Read as later than 12:00 UTC, the stamp is not yet 7 days old here.
+            pytest.param(timedelta(days=7), ["vrd-odd"], id="at_the_threshold"),
+            # Read as earlier than 12:00 UTC, it already is here.
+            pytest.param(timedelta(days=7, seconds=-1), [], id="a_second_short"),
+        ],
+    )
+    async def test_a_created_at_without_an_offset_is_read_as_utc(
+        self, breach, stamp, past_the_stamp, expired
+    ):
         odd = {**breach, "id": "vrd-odd", "created_at": stamp}
         core = _Core([odd, _at(breach, "vrd-2", _T0 + timedelta(minutes=1))])
         client = core.client()
         client.get_verdicts = AsyncMock(return_value=_ok([core.verdicts["vrd-2"], odd]))
-        # Exactly the threshold after 12:00 UTC: read with any other offset,
-        # the stamp is not yet past expiry. vrd-2 is a minute short of it.
-        module = LearnOutcomeModule(client=client, clock=_Clock(_T0 + timedelta(days=7)))
+        module = LearnOutcomeModule(client=client, clock=_Clock(_T0 + past_the_stamp))
 
         await module.process_cycle()
 
-        assert core.posted("expired") == ["vrd-odd"]
+        # vrd-2, a minute younger, is short of the threshold in both cases.
+        assert core.posted("expired") == expired
 
     @pytest.mark.parametrize("stamp", ["yesterday", "", None, 20261101])
     async def test_a_created_at_that_is_not_a_time_is_never_expired_and_holds_nothing(self, breach, stamp):
