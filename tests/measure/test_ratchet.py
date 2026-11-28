@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import fields
 
 import pytest
+import structlog
 
 from nthlayer_workers.measure.governance.ratchet import (
     AUTONOMY_LADDER,
@@ -163,6 +164,43 @@ class TestFromEnv:
         monkeypatch.setenv(_REACTION_VARS[field], raw)
         assert Reactions.from_env() == Reactions()
 
+    def test_an_invalid_value_does_not_cost_the_valid_ones(self, monkeypatch):
+        monkeypatch.setenv("MEASURE_AUTONOMY_CRITICAL", "advisor")
+        monkeypatch.setenv("MEASURE_AUTONOMY_HIGH", "bogus")
+        monkeypatch.setenv("MEASURE_AUTONOMY_LOW", "3")
+        monkeypatch.setenv("MEASURE_AUTONOMY_MULTIPLE", "9")
+        monkeypatch.setenv("MEASURE_AUTONOMY_MULTIPLE_CRITICAL", "4")
+        assert Reactions.from_env() == Reactions(
+            low=Reaction(steps=3), critical=Reaction(level="advisor"),
+            multiple_critical=Reaction(steps=4),
+        )
+
+    @pytest.mark.parametrize("field,default", [
+        ("low", "1"), ("high", "2"), ("critical", "observer"),
+        ("multiple", "advisor"), ("multiple_critical", "observer"),
+    ])
+    def test_an_invalid_value_is_warned_about_once(self, monkeypatch, field, default):
+        monkeypatch.setenv(_REACTION_VARS[field], "Bogus ")
+        with structlog.testing.capture_logs() as logs:
+            Reactions.from_env()
+        assert logs == [{
+            "event": "measure_env_invalid", "log_level": "warning",
+            "name": _REACTION_VARS[field], "value": "Bogus ", "default": default,
+        }]
+
+    @pytest.mark.parametrize("raw", ["", "   ", "\t\n"])
+    def test_a_blank_value_is_unset_and_not_warned_about(self, monkeypatch, raw):
+        monkeypatch.setenv("MEASURE_AUTONOMY_HIGH", raw)
+        with structlog.testing.capture_logs() as logs:
+            assert Reactions.from_env() == Reactions()
+        assert logs == []
+
+    def test_a_valid_value_is_not_warned_about(self, monkeypatch):
+        monkeypatch.setenv("MEASURE_AUTONOMY_HIGH", "advisor")
+        with structlog.testing.capture_logs() as logs:
+            Reactions.from_env()
+        assert logs == []
+
     def test_zero_switches_one_reaction_off(self, monkeypatch):
         monkeypatch.setenv("MEASURE_AUTONOMY_LOW", "0")
         got = Reactions.from_env()
@@ -171,8 +209,9 @@ class TestFromEnv:
 
 
 class TestForBreaches:
+    # No reaction here is the one-level drop an unknown severity gets.
     _R = Reactions(
-        low=Reaction(steps=1), high=Reaction(steps=3), critical=Reaction(level="advisor"),
+        low=Reaction(steps=2), high=Reaction(steps=3), critical=Reaction(level="advisor"),
         multiple=Reaction(level="limited_autonomous"),
         multiple_critical=Reaction(steps=4),
     )

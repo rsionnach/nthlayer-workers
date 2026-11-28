@@ -193,6 +193,13 @@ class TestConfiguredReactions:
         await w.cycle(m)
         assert _level(m) == expected
 
+    def test_a_breach_with_no_recorded_severity_is_high(self):
+        """worker.py's rule before 3g06: `_breach_severities.get(key, "high")`."""
+        m = _World().module(reactions=Reactions(
+            low=Reaction(steps=1), high=Reaction(steps=3), critical=Reaction(steps=4)))
+        assert m._breach_severities == {}
+        assert m._compute_governance(["svc:a"]) == Reaction(steps=3)
+
     async def test_a_setting_for_one_severity_leaves_the_others(self, monkeypatch):
         monkeypatch.setenv("MEASURE_AUTONOMY_LOW", "observer")
         w = _World()
@@ -467,6 +474,7 @@ class TestUngovernedState:
     @pytest.mark.parametrize("raw,expected", [
         (None, set()), ("svc:a", set()), ({"svc:a": 1}, set()), (7, set()),
         (["svc:a", 7, None], {"svc:a"}),
+        ([["svc:a"], {"svc:a": 1}, "svc:a"], {"svc:a"}),   # unhashable entries
         # Only SLOs restored as in breach: a healthy or unknown key is dropped.
         (["svc:a", "svc:healthy", "svc:gone"], {"svc:a"}),
     ])
@@ -477,6 +485,21 @@ class TestUngovernedState:
             "slo_ungoverned": raw,
         })
         assert m._slo_ungoverned == expected
+
+    @pytest.mark.parametrize("slo_status", [["svc:a"], "svc:a", 7, None])
+    async def test_a_corrupt_slo_status_leaves_nothing_ungoverned(self, slo_status):
+        m = _World().module()
+        await m.restore_state({"slo_status": slo_status, "slo_ungoverned": ["svc:a"]})
+        assert m._slo_ungoverned == set()
+
+    async def test_the_saved_list_is_sorted(self):
+        w = _World()
+        names = ["h", "c", "f", "a", "g", "b", "e", "d", "j", "i"]
+        w.sli = {name: _HIGH for name in names}
+        m = w.module(slo_autonomy=False)
+        await w.cycle(m)
+        assert (await m.get_state())["slo_ungoverned"] == [
+            f"svc:{name}" for name in sorted(names)]
 
     async def test_with_the_signal_on_nothing_is_ungoverned(self):
         w = _World()
