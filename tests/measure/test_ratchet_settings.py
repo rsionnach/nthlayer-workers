@@ -17,6 +17,7 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, patch
 
 import pytest
+import structlog
 from nthlayer_common.api_client import APIResult
 
 from nthlayer_workers.measure.governance.ratchet import Reaction, Reactions
@@ -112,15 +113,41 @@ class TestSettingsAreRead:
         assert m.threshold_autonomy is False
         assert m.reactions == Reactions()
 
-    @pytest.mark.parametrize("raw", ["off", "OFF", "false", "0", " off "])
+    @pytest.mark.parametrize("raw", ["off", "OFF", "false", "0", "no", "No", " off "])
     def test_slo_signal_off(self, monkeypatch, raw):
         monkeypatch.setenv("MEASURE_SLO_AUTONOMY", raw)
-        assert _World().module().slo_autonomy is False
+        with structlog.testing.capture_logs() as logs:
+            assert _World().module().slo_autonomy is False
+        assert logs == []
 
-    @pytest.mark.parametrize("raw", ["", "on", "1", "true", "yes", "anything"])
+    @pytest.mark.parametrize("raw", ["", "  ", "on", "ON", "1", "true", "yes", " yes "])
     def test_slo_signal_stays_on(self, monkeypatch, raw):
         monkeypatch.setenv("MEASURE_SLO_AUTONOMY", raw)
-        assert _World().module().slo_autonomy is True
+        with structlog.testing.capture_logs() as logs:
+            assert _World().module().slo_autonomy is True
+        assert logs == []
+
+    @pytest.mark.parametrize("raw", ["disabled", "n", "2", "of f", " Nope "])
+    def test_an_unrecognised_value_keeps_the_signal_on_and_warns(self, monkeypatch, raw):
+        """Opensrm-3g06 gate: `no` used to read as on, silently. A value that
+        is neither an on word nor an off word leaves the ratchet fed (the
+        default, and the direction that does not grant autonomy) and says so."""
+        monkeypatch.setenv("MEASURE_SLO_AUTONOMY", raw)
+        with structlog.testing.capture_logs() as logs:
+            assert _World().module().slo_autonomy is True
+        assert logs == [{
+            "event": "measure_env_invalid", "log_level": "warning",
+            "name": "MEASURE_SLO_AUTONOMY", "value": raw, "default": "on",
+        }]
+
+    @pytest.mark.parametrize("raw", ["no", "disabled"])
+    def test_the_retention_switch_reads_as_it_did(self, monkeypatch, raw):
+        """MEASURE_RETENTION_CHECK is not part of this change: only
+        off / false / 0 disable it, and it logs nothing."""
+        monkeypatch.setenv("MEASURE_RETENTION_CHECK", raw)
+        with structlog.testing.capture_logs() as logs:
+            assert _World().module().retention_check is True
+        assert logs == []
 
     def test_reactions_come_from_the_environment(self, monkeypatch):
         monkeypatch.setenv("MEASURE_AUTONOMY_HIGH", "advisor")

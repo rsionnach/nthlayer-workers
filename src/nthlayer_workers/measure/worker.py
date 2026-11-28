@@ -58,6 +58,25 @@ def _env_flag(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
 
 
+_ON_WORDS = ("1", "true", "yes", "on")
+_OFF_WORDS = ("0", "false", "no", "off")
+
+
+def _env_signal_default_on(name: str) -> bool:
+    """A default-on switch for a signal that feeds the autonomy ratchet.
+    An on word or an off word (any case) sets it; unset or blank is on.
+    Anything else is on too, with a warning: a mistyped "off" must not pass
+    for one silently, and on is the side that does not leave autonomy
+    unguarded."""
+    raw = os.environ.get(name, "")
+    word = raw.strip().lower()
+    if word in _OFF_WORDS:
+        return False
+    if word and word not in _ON_WORDS:
+        logger.warning("measure_env_invalid", name=name, value=raw, default="on")
+    return True
+
+
 # Upper bound for the threshold timing settings (7 days). Zero is rejected:
 # a zero interval would evaluate every cycle and collapse re-arm hysteresis.
 _MAX_TIMING_SECONDS = 7 * 86400.0
@@ -130,7 +149,7 @@ class MeasureModule:
     # Default on: when off, judgment SLO breaches are still reported
     # (quality_breach) but do not feed the autonomy ratchet.
     slo_autonomy: bool = field(
-        default_factory=lambda: _env_flag_default_on("MEASURE_SLO_AUTONOMY")
+        default_factory=lambda: _env_signal_default_on("MEASURE_SLO_AUTONOMY")
     )
     # How far each kind of breach moves autonomy (MEASURE_AUTONOMY_*).
     reactions: Reactions = field(default_factory=Reactions.from_env)

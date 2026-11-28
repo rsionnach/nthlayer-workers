@@ -166,7 +166,7 @@ All are read once at startup: restart the worker to change them.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `MEASURE_SLO_AUTONOMY` | on (`off`/`false`/`0` disable) | Judgment SLO breaches feed the autonomy ratchet. |
+| `MEASURE_SLO_AUTONOMY` | on (`off`/`false`/`no`/`0` disable) | Judgment SLO breaches feed the autonomy ratchet. |
 | `MEASURE_THRESHOLD_AUTONOMY` | off (`1`/`true`/`yes`/`on` enable) | Judgment threshold breaches feed it (unchanged, from 3.0). |
 | `MEASURE_AUTONOMY_LOW` | `1` | Reaction to one open breach of severity low. |
 | `MEASURE_AUTONOMY_HIGH` | `2` | Reaction to one open breach of severity high. Every threshold breach is high. |
@@ -185,6 +185,11 @@ All are read once at startup: restart the worker to change them.
   beside it, but it sends no `autonomy_change`.
 - **The reactions are independent.** Nothing makes `MULTIPLE` at least as
   strong as `HIGH`: set them together.
+- **`MEASURE_SLO_AUTONOMY` warns about a value it does not know.** `on`,
+  `true`, `yes` and `1` are on; `off`, `false`, `no` and `0` are off; unset
+  or blank is on. Anything else is logged as `measure_env_invalid` and the
+  signal stays on, so a mistyped "off" is visible in the log and not taken
+  for one.
 - **With `MEASURE_SLO_AUTONOMY` off**, SLO breaches are reported and open
   cases as before, and do not count in governance, not even beside a
   threshold breach. With both signals off the ratchet never moves.

@@ -294,7 +294,11 @@ startup, for the whole deployment; the table is in
   sends no `autonomy_change`; the breach still counts as open beside a
   later one.
 - `MeasureModule.slo_autonomy` (`MEASURE_SLO_AUTONOMY`, default on) is the
-  SLO signal, beside `threshold_autonomy`. `_feeds_ratchet()` decides what
+  SLO signal, beside `threshold_autonomy`. It is read by
+  `_env_signal_default_on`: an off word turns it off, and a value that is
+  neither an on nor an off word keeps it on with a `measure_env_invalid`
+  warning (`MEASURE_RETENTION_CHECK` keeps the older, silent
+  `_env_flag_default_on`). `_feeds_ratchet()` decides what
   Phase 3 counts: threshold keys whenever they were injected, SLO keys only
   with the signal on.
 - `_slo_ungoverned` holds the SLO breaches that opened while the signal was
