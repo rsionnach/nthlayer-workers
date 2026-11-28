@@ -317,7 +317,8 @@ class MeasureModule:
                 )
 
             # Phase 2c: with the SLO signal off, this cycle's SLO breaches
-            # (new_breaches holds no threshold key yet) stay out of governance.
+            # stay out of governance. It has to run before Phase 2b, while
+            # new_breaches holds no threshold key yet.
             if not self.slo_autonomy:
                 self._slo_ungoverned.update(new_breaches)
 

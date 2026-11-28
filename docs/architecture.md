@@ -328,8 +328,8 @@ quality scoring of agent outputs — separate from SLO governance).
 `_compute_governance()` remains deterministic (no LLM in v1.5).
 
 Cold start treats all SLOs as "unknown" (one false positive per
-pre-existing breach acceptable). Governance called once per breach via
-`_compute_governance()` → returns the `Reaction`.
+pre-existing breach acceptable). Governance called once per service
+with a new breach via `_compute_governance()` → returns the `Reaction`.
 `_breach_decisions` and `_breach_severities` cleared on HEALTHY
 recovery. `_autonomy_levels` is a **one-way ratchet** — NOT cleared on
 recovery. Transient Prometheus failure carries forward previous status

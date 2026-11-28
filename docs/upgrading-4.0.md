@@ -175,8 +175,8 @@ All are read once at startup: restart the worker to change them.
 | `MEASURE_AUTONOMY_MULTIPLE_CRITICAL` | `observer` | The same, when one of them is critical. |
 
 - **A reaction is a number or a level.** `0` to `4` is how many levels to
-  drop (`fully_autonomous`, `autonomous`, `limited_autonomous`, `advisor`,
-  `observer`). `autonomous`, `limited_autonomous`, `advisor` or `observer`
+  drop down the ladder `fully_autonomous` → `autonomous` →
+  `limited_autonomous` → `advisor` → `observer`. `autonomous`, `limited_autonomous`, `advisor` or `observer`
   is the level to drop to; a service already at or below it stays where it
   is. Anything else is logged as `measure_env_invalid` and the default is
   used.
