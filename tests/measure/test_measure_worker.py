@@ -15,10 +15,9 @@ from nthlayer_workers.measure.worker import (
     classify_severity,
 )
 
-
 # Guards the parametrize over these types below: an empty set would collect
 # no case and pass.
-assert V2_JUDGMENT_SLO_TYPES
+assert sorted(V2_JUDGMENT_SLO_TYPES)
 
 
 def _manifest_with_judgment_slos():
