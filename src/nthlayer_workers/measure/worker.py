@@ -8,11 +8,14 @@ Single MeasureModule; output types per process_cycle():
    on firing, always severity "high")
 4. autonomy_change verdicts (on governance reduction, once per breach)
 
-Threshold breaches reach governance only with MEASURE_THRESHOLD_AUTONOMY on.
+Which breaches reach governance, and how far each moves autonomy, are
+operator settings (opensrm-3g06): SLO breaches with MEASURE_SLO_AUTONOMY
+(default on), threshold breaches with MEASURE_THRESHOLD_AUTONOMY (default
+off), and the reactions with MEASURE_AUTONOMY_* (governance/ratchet.py).
 
 State tracks per-SLO status, per-breach autonomy decisions, per-agent
-autonomy levels, per-threshold-key hysteresis state, and the threshold
-phase's last run time.
+autonomy levels, the SLO breaches that opened with their signal off,
+per-threshold-key hysteresis state, and the threshold phase's last run time.
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ from nthlayer_common.api_client import CoreAPIClient
 from nthlayer_common.cloudevents import wrap_assessment, wrap_verdict
 from nthlayer_common.providers import PrometheusProvider
 
+from nthlayer_workers.measure.governance.ratchet import Reaction, Reactions
 from nthlayer_workers.measure.thresholds.phase import (
     DEFAULT_THRESHOLD_HEARTBEAT_SECONDS,
     DEFAULT_THRESHOLD_INTERVAL_SECONDS,
@@ -52,6 +56,25 @@ def _env_flag_default_on(name: str) -> bool:
 def _env_flag(name: str) -> bool:
     """A default-off operator switch: 1 / true / yes / on (any case) enable it."""
     return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+_ON_WORDS = ("1", "true", "yes", "on")
+_OFF_WORDS = ("0", "false", "no", "off")
+
+
+def _env_signal_default_on(name: str) -> bool:
+    """A default-on switch for a signal that feeds the autonomy ratchet.
+    An on word or an off word (any case) sets it; unset or blank is on.
+    Anything else is on too, with a warning: a mistyped "off" must not pass
+    for one silently, and on is the side that does not leave autonomy
+    unguarded."""
+    raw = os.environ.get(name, "")
+    word = raw.strip().lower()
+    if word in _OFF_WORDS:
+        return False
+    if word and word not in _ON_WORDS:
+        logger.warning("measure_env_invalid", name=name, value=raw, default="on")
+    return True
 
 
 # Upper bound for the threshold timing settings (7 days). Zero is rejected:
@@ -90,14 +113,16 @@ class MeasureModule:
         (otherwise just retire removed entries) → judgment_threshold_evaluation
         assessments and, on a firing breach, quality_breach verdicts (high)
     2. Detect SLO breach transitions → quality_breach verdicts
+    2a. With slo_autonomy off (MEASURE_SLO_AUTONOMY, default on): SLO
+        breaches stay out of governance, and one that opens is remembered
+        so that it stays out until it recovers
     2b. With threshold_autonomy (MEASURE_THRESHOLD_AUTONOMY, default off):
         inject new threshold breaches (as "high") and re-inject open,
         already-governed ones so they count like open SLO breaches
-    3. Governance on new breaches → autonomy_change verdicts (once per breach);
+    3. Governance on new breaches, reacting as `reactions` says →
+       autonomy_change verdicts (at most one per service with a new breach,
+       none for a reaction of 0);
        then release threshold keys that re-armed or retired
-
-    Note: _evaluate_governance is a v1.5 stub (always returns "reduced").
-    P3-C.3 replaces it with an Instructor-backed LLM evaluation.
     """
 
     client: CoreAPIClient
@@ -122,6 +147,13 @@ class MeasureModule:
     threshold_autonomy: bool = field(
         default_factory=lambda: _env_flag("MEASURE_THRESHOLD_AUTONOMY")
     )
+    # Default on: when off, judgment SLO breaches are still reported
+    # (quality_breach) but do not feed the autonomy ratchet.
+    slo_autonomy: bool = field(
+        default_factory=lambda: _env_signal_default_on("MEASURE_SLO_AUTONOMY")
+    )
+    # How far each kind of breach moves autonomy (MEASURE_AUTONOMY_*).
+    reactions: Reactions = field(default_factory=Reactions.from_env)
     # Wall-clock seconds; injectable so tests control the threshold cadence.
     clock: Callable[[], float] = time.time
 
@@ -131,6 +163,10 @@ class MeasureModule:
         self._breach_decisions: dict[str, dict] = {}    # slo_key → {decided, decided_at, ...}
         self._autonomy_levels: dict[str, str] = {}      # service → level
         self._breach_severities: dict[str, str] = {}    # slo_key → "low"|"high"|"critical"
+        # SLO breaches that opened while slo_autonomy was off. They stay out
+        # of governance until they recover, also once the signal is back on
+        # (as a threshold breach that opened with its signal off does).
+        self._slo_ungoverned: set[str] = set()
         # Judgment thresholds (opensrm-g32d): per-key state, persisted.
         self._threshold_state: dict[str, dict] = {}
         # Once-per-change log memory; in-memory only, so a restart logs each
@@ -158,6 +194,13 @@ class MeasureModule:
         self._breach_decisions = state.get("breach_decisions", {})
         self._autonomy_levels = state.get("autonomy_levels", {})
         self._breach_severities = state.get("breach_severities", {})
+        # Untrusted, and only meaningful for an SLO restored as in breach.
+        raw_ungoverned = state.get("slo_ungoverned")
+        self._slo_ungoverned = (
+            {k for k in raw_ungoverned
+             if isinstance(k, str) and _restored_status(self._slo_status, k) == "breach"}
+            if isinstance(raw_ungoverned, list) else set()
+        )
         self._threshold_last_run = as_timestamp(state.get("threshold_last_run"))
         # Absent: written before the marker existed, which is version 1. Any
         # other version is a layout this release cannot read: start threshold
@@ -274,16 +317,23 @@ class MeasureModule:
                     wrap_verdict(breach_verdict, component="measure")
                 )
 
+            # Phase 2a: with the SLO signal off, this cycle's SLO breaches
+            # stay out of governance. It has to run before Phase 2b, while
+            # new_breaches holds no threshold key yet.
+            if not self.slo_autonomy:
+                self._slo_ungoverned.update(new_breaches)
+
             # Phase 2b: threshold breaches into governance (toggle-gated).
             governed_threshold_keys = self._inject_threshold_breaches(
                 threshold_breaches, current_status, new_breaches, breach_verdict_ids
             )
 
             # Phase 3: Governance — severity-based, fully deterministic (no LLM in v1.5)
-            # Process per-service: count breaching SLOs, determine action
+            # Process per-service: count the breaches that feed the ratchet,
+            # determine the reaction
             breaching_services: dict[str, list[str]] = {}
             for key, status in current_status.items():
-                if status == "breach":
+                if status == "breach" and self._feeds_ratchet(key, governed_threshold_keys):
                     svc = key.split(":", 1)[0]
                     breaching_services.setdefault(svc, []).append(key)
 
@@ -299,7 +349,8 @@ class MeasureModule:
                 if not undecided:
                     continue
 
-                action, steps = self._compute_governance(service, breaching_keys)
+                reaction = self._compute_governance(breaching_keys)
+                action = "reduced" if reaction.reduces else "no_change"
 
                 now = datetime.now(UTC)
                 for k in undecided:
@@ -311,7 +362,7 @@ class MeasureModule:
 
                 if action == "reduced":
                     current_level = self._autonomy_levels.get(service, "fully_autonomous")
-                    new_level = _reduce_autonomy(current_level, steps)
+                    new_level = reaction.apply(current_level)
                     self._autonomy_levels[service] = new_level
 
                     verdict = {
@@ -356,6 +407,13 @@ class MeasureModule:
 
             # Update state
             self._slo_status = current_status
+
+            # An SLO breach kept out of governance is forgotten once it is
+            # no longer in breach; it never had a decision, so the recovery
+            # loop above did not drop its severity.
+            for key in [k for k in self._slo_ungoverned if current_status.get(k) != "breach"]:
+                self._slo_ungoverned.discard(key)
+                self._breach_severities.pop(key, None)
 
         finally:
             await provider.aclose()
@@ -542,39 +600,26 @@ class MeasureModule:
             logger.warning("measure_assessment_submit_failed",
                            service=service, slo=slo_name)
 
-    def _compute_governance(self, service: str, breaching_keys: list[str]) -> tuple[str, int]:
-        """Compute governance action based on breach count and severity.
+    def _feeds_ratchet(self, key: str, governed_threshold_keys: list[str]) -> bool:
+        """Whether an open breach counts in governance this cycle. Threshold
+        keys are in current_status only when their signal is on
+        (_inject_threshold_breaches); an SLO key counts with slo_autonomy on,
+        unless its breach opened while the signal was off."""
+        if key in governed_threshold_keys:
+            return True
+        return self.slo_autonomy and key not in self._slo_ungoverned
+
+    def _compute_governance(self, breaching_keys: list[str]) -> Reaction:
+        """The reaction to a service's open breaches, from their count and
+        severities, as the operator set it (self.reactions).
 
         Fully deterministic in v1.5 — no LLM calls. v2 may add LLM reasoning
-        for borderline cases. v1.5's conservative rules may produce unnecessary
-        reductions; manual elevation handles those.
-
-        Returns (action, steps):
-        Positive steps = relative drop (move N positions toward observer).
-        Negative steps = absolute floor (-1 = observer, -2 = advisor).
+        for borderline cases. The default rules are conservative and may
+        produce unnecessary reductions; manual elevation handles those.
         """
-        if not breaching_keys:
-            return "no_change", 0
-
-        if len(breaching_keys) > 1:
-            # Multiple simultaneous breaches
-            any_critical = any(
-                self._breach_severities.get(k) == "critical"
-                for k in breaching_keys
-            )
-            if any_critical:
-                return "reduced", -1  # floor=observer (idx 4, most restrictive)
-            return "reduced", -2  # floor=advisor (idx 3, less restrictive than observer)
-
-        # Single breach — severity determines drop
-        severity = self._breach_severities.get(breaching_keys[0], "high")
-        if severity == "low":
-            return "reduced", 1
-        if severity == "high":
-            return "reduced", 2
-        if severity == "critical":
-            return "reduced", -1  # drop to observer
-        return "reduced", 1  # fallback
+        return self.reactions.for_breaches(
+            [self._breach_severities.get(key, "high") for key in breaching_keys]
+        )
 
     @staticmethod
     def _find_slo(manifests: list, service: str, slo_name: str) -> dict | None:
@@ -599,6 +644,7 @@ class MeasureModule:
             "breach_decisions": self._breach_decisions,
             "autonomy_levels": self._autonomy_levels,
             "breach_severities": self._breach_severities,
+            "slo_ungoverned": sorted(self._slo_ungoverned),
             "threshold_state": self._threshold_state,
             "threshold_last_run": self._threshold_last_run,
             "threshold_governed": sorted(self._threshold_governed),
@@ -675,37 +721,9 @@ def _detect_transitions(
     return transitions
 
 
-# Ordered least→most restrictive. "observer" is the floor — agent can only watch.
-AUTONOMY_LADDER = [
-    "fully_autonomous", "autonomous", "limited_autonomous", "advisor", "observer"
-]
-
-
-def _reduce_autonomy(current_level: str, steps: int = 1) -> str:
-    """Reduce autonomy by steps. One-way ratchet — never promotes upward.
-
-    Positive steps = relative drop (move N positions toward observer).
-    Negative steps = absolute floor (-1 = observer, -2 = advisor),
-    but clamped so we never promote above current level.
-    """
-    # Unknown level: fail safe to advisor (conservative low-trust default).
-    # If v2 renames a level or a deployment uses custom names, unrecognised
-    # agents default to low-trust rather than full autonomy.
-    if current_level not in AUTONOMY_LADDER:
-        return "advisor"
-
-    current_idx = AUTONOMY_LADDER.index(current_level)
-
-    if steps == -1:
-        target_idx = AUTONOMY_LADDER.index("observer")
-    elif steps == -2:
-        target_idx = AUTONOMY_LADDER.index("advisor")
-    else:
-        target_idx = min(current_idx + steps, len(AUTONOMY_LADDER) - 1)
-
-    # One-way ratchet: never promote (target must be >= current)
-    final_idx = max(current_idx, target_idx)
-    return AUTONOMY_LADDER[final_idx]
+def _restored_status(slo_status: object, key: str) -> object:
+    """A key's status in a restored slo_status, which is untrusted."""
+    return slo_status.get(key) if isinstance(slo_status, dict) else None
 
 
 # Budget-consumption severity types (use error budget ratio)

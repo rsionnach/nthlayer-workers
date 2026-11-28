@@ -65,18 +65,23 @@ verdict chain, or make module composition impossible.
    `measure/thresholds/`) are not SLOs (decision 3c): every threshold
    breach is `high`, with no bucketing. Threshold breaches reach the
    autonomy ratchet (rule 8) only when `MEASURE_THRESHOLD_AUTONOMY` is on
-   (default off); `MEASURE_RETENTION_CHECK` (default on) is the measure
-   module's other switch, guarding the 30d-window retention check. Both
-   are read once at startup — see `docs/upgrading-3.0.md`. Do not add an
+   (default off), SLO breaches unless `MEASURE_SLO_AUTONOMY` is off
+   (default on); `MEASURE_RETENTION_CHECK` (default on) is the measure
+   module's other switch, guarding the 30d-window retention check. All
+   are read once at startup — see `docs/upgrading-3.0.md` and
+   `docs/upgrading-4.0.md` ("4.5"). Do not add an
    LLM call to this path "to improve accuracy" — the governance layer is
    load-bearing and must be auditable.
 
 8. **Autonomy is a one-way ratchet.** Five levels: fully_autonomous →
-   autonomous → limited_autonomous → advisor → observer. Reductions:
-   low = 1 level, high = 2 levels, critical → observer. `_autonomy_levels`
-   is **NOT cleared on HEALTHY recovery** — re-breach continues from
-   the previously reduced level. Pinned by
-   `TestRebreachAfterRecovery`.
+   autonomous → limited_autonomous → advisor → observer. Default
+   reductions: low = 1 level, high = 2 levels, critical → observer; the
+   operator sets them with `MEASURE_AUTONOMY_*` (`measure/governance/
+   ratchet.py`, opensrm-3g06). No setting may raise autonomy, and a new
+   signal that can reduce it ships behind a switch that defaults off.
+   `_autonomy_levels` is **NOT cleared on HEALTHY recovery** — re-breach
+   continues from the previously reduced level. Pinned by
+   `TestRebreachAfterRecovery` and `TestRecoveryAndRebreach`.
 
 9. **SLO target convention is 0-100 percentage.** Same as
    `nthlayer-common` (see its CLAUDE.md). `MeasureModule._evaluate_slo`

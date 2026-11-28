@@ -8,12 +8,16 @@ import pytest
 from nthlayer_common.api_client import APIResult
 from nthlayer_common.manifest import V2_JUDGMENT_SLO_TYPES
 
+from nthlayer_workers.measure.governance.ratchet import Reaction
 from nthlayer_workers.measure.worker import (
     MeasureModule,
     _detect_transitions,
-    _reduce_autonomy,
     classify_severity,
 )
+
+# Guards the parametrize over these types below: an empty set would collect
+# no case and pass.
+assert sorted(V2_JUDGMENT_SLO_TYPES)
 
 
 def _manifest_with_judgment_slos():
@@ -423,31 +427,34 @@ class TestDetectTransitions:
 
 
 class TestReduceAutonomy:
+    """The cases _reduce_autonomy pinned, on Reaction.apply, which replaced it
+    (opensrm-3g06). Its steps of -1 and -2 were "to observer" and "to advisor"."""
+
     def test_one_step(self):
-        assert _reduce_autonomy("fully_autonomous", 1) == "autonomous"
+        assert Reaction(steps=1).apply("fully_autonomous") == "autonomous"
 
     def test_two_steps(self):
-        assert _reduce_autonomy("fully_autonomous", 2) == "limited_autonomous"
+        assert Reaction(steps=2).apply("fully_autonomous") == "limited_autonomous"
 
     def test_drop_to_observer(self):
-        assert _reduce_autonomy("autonomous", -1) == "observer"
+        assert Reaction(level="observer").apply("autonomous") == "observer"
 
     def test_drop_to_advisor(self):
-        assert _reduce_autonomy("autonomous", -2) == "advisor"
+        assert Reaction(level="advisor").apply("autonomous") == "advisor"
 
     def test_observer_stays_observer(self):
-        assert _reduce_autonomy("observer", 1) == "observer"
+        assert Reaction(steps=1).apply("observer") == "observer"
 
     def test_never_promotes_from_observer(self):
-        """One-way ratchet: observer stays observer even with steps=-2 (advisor)."""
-        assert _reduce_autonomy("observer", -2) == "observer"
+        """One-way ratchet: observer stays observer when the reaction is "to advisor"."""
+        assert Reaction(level="advisor").apply("observer") == "observer"
 
     def test_never_promotes_from_advisor(self):
-        """advisor + steps=-2 stays advisor (not promoted)."""
-        assert _reduce_autonomy("advisor", -2) == "advisor"
+        """advisor stays advisor under "to advisor" (not promoted)."""
+        assert Reaction(level="advisor").apply("advisor") == "advisor"
 
     def test_unknown_to_advisor(self):
-        assert _reduce_autonomy("unknown_level", 1) == "advisor"
+        assert Reaction(steps=1).apply("unknown_level") == "advisor"
 
 
 class TestClassifySeverity:

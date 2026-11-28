@@ -157,6 +157,54 @@ from the A1 counters, by the measure module and by `evaluate-once`.
 Not changed: the `reversal_rate` judgment SLO type, the manifest keys that
 declare it, and the SLO's name in verdicts and alerts.
 
+## 4.5: the autonomy ratchet is an operator setting
+
+Which breaches reduce a service's autonomy, and by how much, can now be set
+(opensrm-3g06). With nothing set, measure behaves as before.
+
+All are read once at startup: restart the worker to change them.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MEASURE_SLO_AUTONOMY` | on (`off`/`false`/`no`/`0` disable) | Judgment SLO breaches feed the autonomy ratchet. |
+| `MEASURE_THRESHOLD_AUTONOMY` | off (`1`/`true`/`yes`/`on` enable) | Judgment threshold breaches feed it (unchanged, from 3.0). |
+| `MEASURE_AUTONOMY_LOW` | `1` | Reaction to one open breach of severity low. |
+| `MEASURE_AUTONOMY_HIGH` | `2` | Reaction to one open breach of severity high. Every threshold breach is high. |
+| `MEASURE_AUTONOMY_CRITICAL` | `observer` | Reaction to one open breach of severity critical. |
+| `MEASURE_AUTONOMY_MULTIPLE` | `advisor` | Reaction when a service has several breaches open and none is critical. |
+| `MEASURE_AUTONOMY_MULTIPLE_CRITICAL` | `observer` | The same, when one of them is critical. |
+
+- **A reaction is a number or a level.** `0` to `4` is how many levels to
+  drop down the ladder `fully_autonomous` → `autonomous` →
+  `limited_autonomous` → `advisor` → `observer`. `autonomous`, `limited_autonomous`, `advisor` or `observer`
+  is the level to drop to; a service already at or below it stays where it
+  is. Anything else is logged as `measure_env_invalid` and the default is
+  used.
+- **`0` switches one reaction off.** The breach is still reported
+  (`quality_breach`) and still counts as an open breach if another opens
+  beside it, but it sends no `autonomy_change`.
+- **The reactions are independent.** Nothing makes `MULTIPLE` at least as
+  strong as `HIGH`: set them together.
+- **`MEASURE_SLO_AUTONOMY` warns about a value it does not know.** `on`,
+  `true`, `yes` and `1` are on; `off`, `false`, `no` and `0` are off; unset
+  or blank is on. Anything else is logged as `measure_env_invalid` and the
+  signal stays on, so a mistyped "off" is visible in the log and not taken
+  for one.
+- **With `MEASURE_SLO_AUTONOMY` off**, SLO breaches are reported and open
+  cases as before, and do not count in governance, not even beside a
+  threshold breach. With both signals off the ratchet never moves.
+- **Turning a signal on does not apply the ratchet to breaches already
+  open.** An SLO breach that opened while its signal was off stays out of
+  governance until it recovers; its next breach counts. A breach governed
+  before the signal went off counts again once it is back on, without a
+  second `autonomy_change`. Threshold breaches have behaved this way since
+  3.0.
+- **The ratchet is still one-way.** No setting raises autonomy, and recovery
+  does not restore it. A recovered SLO that breaches again reduces again.
+- The settings are for the whole deployment. There is no per-service
+  override, and the severity boundaries (200% and 500% of the error budget)
+  are not settings (opensrm-376a).
+
 ## 4.4: respond resolves the case of a resolved incident
 
 Respond opens a case in core for each incident and used to leave it open
