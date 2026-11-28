@@ -16,6 +16,11 @@ from nthlayer_workers.measure.worker import (
 )
 
 
+# Guards the parametrize over these types below: an empty set would collect
+# no case and pass.
+assert V2_JUDGMENT_SLO_TYPES
+
+
 def _manifest_with_judgment_slos():
     return APIResult(ok=True, status_code=200, data=[
         {

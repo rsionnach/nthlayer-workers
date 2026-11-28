@@ -7,6 +7,8 @@ breaches floor at advisor, or at observer when one is critical.
 
 from __future__ import annotations
 
+from dataclasses import fields
+
 import pytest
 
 from nthlayer_workers.measure.governance.ratchet import (
@@ -22,6 +24,13 @@ _REACTION_VARS = {
     "multiple": "MEASURE_AUTONOMY_MULTIPLE",
     "multiple_critical": "MEASURE_AUTONOMY_MULTIPLE_CRITICAL",
 }
+
+
+_FIELDS = ["critical", "high", "low", "multiple", "multiple_critical"]
+
+
+def test_every_reaction_has_a_variable():
+    assert sorted(_REACTION_VARS) == _FIELDS == sorted(f.name for f in fields(Reactions))
 
 
 @pytest.fixture(autouse=True)
@@ -96,7 +105,10 @@ class TestApply:
     def test_an_unknown_level_falls_to_advisor(self, reaction):
         assert reaction.apply("unknown_level") == "advisor"
 
-    @pytest.mark.parametrize("current", [*AUTONOMY_LADDER, "unknown_level"])
+    @pytest.mark.parametrize("current", [
+        "fully_autonomous", "autonomous", "limited_autonomous", "advisor", "observer",
+        "unknown_level",
+    ])
     def test_no_reaction_leaves_the_level_alone(self, current):
         assert Reaction().apply(current) == current
 
@@ -131,7 +143,7 @@ class TestDefaults:
 
 
 class TestFromEnv:
-    @pytest.mark.parametrize("field", sorted(_REACTION_VARS))
+    @pytest.mark.parametrize("field", _FIELDS)
     def test_each_variable_sets_its_own_reaction_and_no_other(self, monkeypatch, field):
         # 3 is no default, so the changed field is told apart from all others.
         monkeypatch.setenv(_REACTION_VARS[field], "3")
@@ -140,12 +152,12 @@ class TestFromEnv:
             expected = Reaction(steps=3) if name == field else getattr(Reactions(), name)
             assert getattr(got, name) == expected
 
-    @pytest.mark.parametrize("field", sorted(_REACTION_VARS))
+    @pytest.mark.parametrize("field", _FIELDS)
     def test_a_level_name_is_accepted_for_every_reaction(self, monkeypatch, field):
         monkeypatch.setenv(_REACTION_VARS[field], "limited_autonomous")
         assert getattr(Reactions.from_env(), field) == Reaction(level="limited_autonomous")
 
-    @pytest.mark.parametrize("field", sorted(_REACTION_VARS))
+    @pytest.mark.parametrize("field", _FIELDS)
     @pytest.mark.parametrize("raw", ["", "9", "bogus", "fully_autonomous"])
     def test_an_invalid_value_keeps_the_default(self, monkeypatch, field, raw):
         monkeypatch.setenv(_REACTION_VARS[field], raw)
