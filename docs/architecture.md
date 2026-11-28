@@ -262,20 +262,50 @@ SLO assessment, drift, discovery, gate, portfolio, verification.
    HEALTHY → BREACH transitions → emit `quality_breach` verdict
    (`id="vrd-breach-{service}-{slo_name}-{uuid8}"`, includes
    `severity` field `"low"|"high"|"critical"`).
-3. Per new breach: call `_evaluate_governance()` once → emit
+3. Per service with a new breach: `_compute_governance()` once → emit
    `autonomy_change` verdict (`id="vrd-auto-{service}-{uuid8}"`) if
    reduced.
 
 State shape: `{slo_status: {slo_key: "breach"|"healthy"},
 breach_decisions: {slo_key: {decided, decided_at, autonomy_action}},
 autonomy_levels: {service: level}, breach_severities: {slo_key:
-"low"|"high"|"critical"}}` (no cursor).
+"low"|"high"|"critical"}, slo_ungoverned: [slo_key]}` (no cursor), plus
+the threshold phase's keys.
 
 Five autonomy levels [P3-C.2]: fully_autonomous → autonomous →
 limited_autonomous → advisor → observer. Severity-based reduction
-rules (deterministic, no LLM in v1.5): low → drop 1 level,
+rules (deterministic, no LLM in v1.5), by default: low → drop 1 level,
 high → drop 2 levels, critical → drop to observer. Multi-breach: any
 critical → observer; else → advisor.
+
+**The ratchet is an operator setting** [opensrm-3g06]. Read once at
+startup, for the whole deployment; the table is in
+`docs/upgrading-4.0.md` ("4.5").
+
+- `governance/ratchet.py` holds the ladder (`AUTONOMY_LADDER`), `Reaction`
+  (drop N levels, or drop to a level; `apply()` never returns a level above
+  the current one, and an unknown level falls to advisor) and `Reactions`
+  (one reaction each for low, high, critical, several breaches, several
+  with a critical; `from_env()` reads `MEASURE_AUTONOMY_*`, and an invalid
+  value keeps the default with a `measure_env_invalid` warning). They
+  replaced `_reduce_autonomy` and its `(action, steps)` encoding.
+  `MeasureModule.reactions` is the configured set.
+- A reaction of `0` decides the breach (`autonomy_action: "no_change"`) and
+  sends no `autonomy_change`; the breach still counts as open beside a
+  later one.
+- `MeasureModule.slo_autonomy` (`MEASURE_SLO_AUTONOMY`, default on) is the
+  SLO signal, beside `threshold_autonomy`. `_feeds_ratchet()` decides what
+  Phase 3 counts: threshold keys whenever they were injected, SLO keys only
+  with the signal on.
+- `_slo_ungoverned` holds the SLO breaches that opened while the signal was
+  off. They stay out of governance until they are no longer in breach, also
+  after the signal is turned on, so enabling it never applies the ratchet
+  to a breach already open (the rule threshold breaches follow through
+  `_breach_decisions`). It is persisted (`slo_ungoverned`); on restore only
+  keys whose restored status is breach are kept.
+- Not settings: the severity boundaries and a breach count before reacting
+  (opensrm-376a), per-service values, and any restore. The spec's
+  `breach_actions.reduce_autonomy` is not read (opensrm-cur7).
 
 Severity per judgment SLO type via `classify_severity()` (module-level
 in `measure/worker.py`):
@@ -295,7 +325,7 @@ quality scoring of agent outputs — separate from SLO governance).
 
 Cold start treats all SLOs as "unknown" (one false positive per
 pre-existing breach acceptable). Governance called once per breach via
-`_compute_governance()` → returns `(action, steps)` tuple.
+`_compute_governance()` → returns the `Reaction`.
 `_breach_decisions` and `_breach_severities` cleared on HEALTHY
 recovery. `_autonomy_levels` is a **one-way ratchet** — NOT cleared on
 recovery. Transient Prometheus failure carries forward previous status
