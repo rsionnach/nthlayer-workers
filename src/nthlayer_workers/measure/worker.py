@@ -113,14 +113,15 @@ class MeasureModule:
         (otherwise just retire removed entries) → judgment_threshold_evaluation
         assessments and, on a firing breach, quality_breach verdicts (high)
     2. Detect SLO breach transitions → quality_breach verdicts
+    2a. With slo_autonomy off (MEASURE_SLO_AUTONOMY, default on): SLO
+        breaches stay out of governance, and one that opens is remembered
+        so that it stays out until it recovers
     2b. With threshold_autonomy (MEASURE_THRESHOLD_AUTONOMY, default off):
         inject new threshold breaches (as "high") and re-inject open,
         already-governed ones so they count like open SLO breaches
-    2c. With slo_autonomy off (MEASURE_SLO_AUTONOMY, default on): SLO
-        breaches stay out of governance, and one that opens is remembered
-        so that it stays out until it recovers
     3. Governance on new breaches, reacting as `reactions` says →
-       autonomy_change verdicts (once per breach, none for a reaction of 0);
+       autonomy_change verdicts (at most one per service with a new breach,
+       none for a reaction of 0);
        then release threshold keys that re-armed or retired
     """
 
@@ -316,7 +317,7 @@ class MeasureModule:
                     wrap_verdict(breach_verdict, component="measure")
                 )
 
-            # Phase 2c: with the SLO signal off, this cycle's SLO breaches
+            # Phase 2a: with the SLO signal off, this cycle's SLO breaches
             # stay out of governance. It has to run before Phase 2b, while
             # new_breaches holds no threshold key yet.
             if not self.slo_autonomy:

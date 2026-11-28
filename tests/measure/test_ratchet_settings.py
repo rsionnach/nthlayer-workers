@@ -4,8 +4,10 @@ Which signals feed the ratchet (MEASURE_SLO_AUTONOMY beside
 MEASURE_THRESHOLD_AUTONOMY) and how far each kind of breach moves it
 (MEASURE_AUTONOMY_*). With nothing set, behaviour is what it was before.
 
-Manifest entries are the shape core's /manifests serves: `slos` entries with
-name / target (0-100) / judgment_type / window / indicator_query, and
+Manifest entries are a subset of what core's /manifests serves, holding the
+keys measure reads: `slos` entries with name / target (0-100) /
+judgment_type / window / indicator_query (core also sends slo_type, and
+team, tier, namespace, source_format and dependencies per manifest), and
 `judgment_thresholds` entries as in tests/measure/thresholds. Severity comes
 from budget consumption against target 98.5 (budget 1.5 points): an SLI of
 0.98 consumes 33% (low), 0.92 consumes 433% (high), 0.80 consumes 1233%
