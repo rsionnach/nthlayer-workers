@@ -263,10 +263,12 @@ class TestAResolvedVerdictIsLeftAlone:
         client.resolve_outcome = AsyncMock(side_effect=_resolve)
         module = LearnOutcomeModule(client=client, clock=_Clock(_T0 + timedelta(hours=2)))
 
-        await module.process_cycle()
+        with structlog.testing.capture_logs() as logs:
+            await module.process_cycle()
 
         assert core.posted("confirmed") == ["vrd-2"]
         assert [s["data"]["verdict_id"] for s in core.signals] == ["vrd-2"]
+        assert logs == []
 
     async def test_a_verdict_overridden_in_place_is_still_skipped(self, breach):
         core = _Core([_at(breach, "vrd-1", _T0)])
@@ -547,11 +549,13 @@ class TestInputsThatCannotBeWorked:
         core = _Core([odd, _at(breach, "vrd-2", _T0 + timedelta(minutes=1))])
         client = core.client()
         client.get_verdicts = AsyncMock(return_value=_ok([core.verdicts["vrd-2"], odd]))
-        module = LearnOutcomeModule(client=client, clock=_Clock(_T0 + timedelta(days=8)))
+        # Exactly the threshold after 12:00 UTC: read with any other offset,
+        # the stamp is not yet past expiry. vrd-2 is a minute short of it.
+        module = LearnOutcomeModule(client=client, clock=_Clock(_T0 + timedelta(days=7)))
 
         await module.process_cycle()
 
-        assert core.posted("expired") == ["vrd-odd", "vrd-2"]
+        assert core.posted("expired") == ["vrd-odd"]
 
     @pytest.mark.parametrize("stamp", ["yesterday", "", None, 20261101])
     async def test_a_created_at_that_is_not_a_time_is_never_expired_and_holds_nothing(self, breach, stamp):
@@ -687,7 +691,41 @@ class TestWhereASweepStops:
         assert core.posted("expired") == ["vrd-1"]
 
 
+class TestTheCursorNeverMovesBack:
+    async def test_a_halt_at_a_verdict_older_than_the_cursor_leaves_the_cursor(self, breach):
+        """Core compares created_at as text, so a stamp written with ``Z`` can
+        come back for a cursor it is earlier than: ``12:00:00Z`` sorts after
+        ``12:00:00.5+00:00``. A sweep that stops there stays where it was."""
+        cursor = _T0 + timedelta(milliseconds=500)
+        core = _Core([{**breach, "id": "vrd-z", "created_at": "2026-11-01T12:00:00Z"}])
+        core.lineage_down = True
+        module = _module(core, _Clock(_T0 + timedelta(hours=2)), expiry_threshold_days=0)
+        await module.restore_state({"cursor": cursor.isoformat()})
+
+        await module.process_cycle()
+
+        assert len(core.queries) == 1
+        assert await module.get_state() == {"cursor": cursor.isoformat()}
+
+
 class TestNarrowingWithNoCursor:
+    async def test_stepping_back_past_the_first_representable_date_gives_up(self, breach):
+        """No cursor and a full page however far back the window ends: the
+        step back runs out of calendar. Nothing is read and no cursor is set."""
+        verdicts = [
+            {**breach, "id": f"vrd-{n:05d}", "created_at": "0001-01-01T00:00:00+00:00"}
+            for n in range(_CORE_LIMIT_CAP)
+        ]
+        core = _Core(verdicts)
+        module = _module(core, _Clock(_T0), expiry_threshold_days=0)
+
+        with structlog.testing.capture_logs() as logs:
+            await module.process_cycle()
+
+        assert core.lineage_reads == []
+        assert await module.get_state() == {}
+        assert [e["event"] for e in logs] == ["outcome_window_unnarrowable"]
+
     async def test_a_first_run_over_a_long_backlog_starts_at_its_old_end(self, breach):
         """30 days of verdicts and no cursor: one step back of a day leaves the
         page full, so the step has to grow until the window's end is early
