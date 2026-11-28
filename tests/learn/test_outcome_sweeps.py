@@ -547,9 +547,11 @@ class TestInputsThatCannotBeWorked:
     @pytest.mark.parametrize(
         ("past_the_stamp", "expired"),
         [
-            # Read as later than 12:00 UTC, the stamp is not yet 7 days old here.
+            # Exactly 7 days after 12:00 UTC: expired. A reading later than
+            # UTC would not expire it yet.
             pytest.param(timedelta(days=7), ["vrd-odd"], id="at_the_threshold"),
-            # Read as earlier than 12:00 UTC, it already is here.
+            # One second short: not expired. A reading earlier than UTC would
+            # already expire it.
             pytest.param(timedelta(days=7, seconds=-1), [], id="a_second_short"),
         ],
     )
