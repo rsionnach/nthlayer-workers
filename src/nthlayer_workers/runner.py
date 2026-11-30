@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
 import structlog
-from nthlayer_common.api_client import CoreAPIClient
+from nthlayer_common.api_client import APIResult, CoreAPIClient
 
 logger = structlog.get_logger()
 
@@ -216,9 +216,10 @@ def _saved_keys(state: object) -> list[str]:
                   if key != "component" and value is not None)
 
 
-def _log_save_failure(event: str, module: str, result: Any) -> None:
-    """A PUT core answered with an error, or never answered. Core refuses a
-    state it cannot return as sent (422), so the module would restore
-    nothing after a restart: say so, with core's reason."""
+def _log_save_failure(event: str, module: str, result: APIResult) -> None:
+    """A PUT core answered with an error (status_code 422 when core cannot
+    return the state as sent), or never answered (status_code 0). Either
+    way core still holds the module's previous save, so after a restart the
+    module would restore that older state: say so, with core's reason."""
     logger.warning(event, module=module, status_code=result.status_code,
                    error=result.error, detail=result.detail)

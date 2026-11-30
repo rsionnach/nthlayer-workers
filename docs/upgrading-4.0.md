@@ -178,12 +178,12 @@ incidents, correlate's windows and every module's cursor started afresh.
   could not return as sent, for example one nested more than 512 levels. A
   `status_code` of 0 means core never answered. The module keeps running; its
   next cycle saves again.
-- State saved while core was 4.0.12 or earlier is lost: it was never kept.
-  From the first save core 4.0.13 receives, it is kept, whichever runs it:
-  this release or the previous one, after a cycle or in the save every
-  worker makes at shutdown. So with core upgraded first, workers restarted
-  afterwards restore state at once; with workers upgraded first, they
-  restore state from the first restart after core is upgraded.
+- **Upgrade core first.** Workers restarted afterwards restore state at
+  once: the running workers' next save, after a cycle or the one every
+  worker makes at shutdown, already reaches core 4.0.13 and is kept,
+  whichever workers release makes it. Upgrade workers first and they
+  restore state from the first restart after core is upgraded. State saved
+  while core was 4.0.12 or earlier is lost either way: it was never kept.
 
 ## 4.5: the autonomy ratchet is an operator setting
 
