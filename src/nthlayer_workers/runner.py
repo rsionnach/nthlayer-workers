@@ -139,7 +139,8 @@ class ModuleRunner:
             state = result.data if result.ok else None
             try:
                 await reg.module.restore_state(state)
-                logger.info("state_restored", module=name, had_state=state is not None)
+                keys = _saved_keys(state)
+                logger.info("state_restored", module=name, had_state=bool(keys), keys=keys)
             except Exception:
                 logger.exception("state_restore_failed", module=name)
 
@@ -160,7 +161,9 @@ class ModuleRunner:
 
         try:
             state = await reg.module.get_state()
-            await self.client.put_component_state(name, state)
+            result = await self.client.put_component_state(name, state)
+            if not result.ok:
+                _log_save_failure("state_persist_failed", name, result)
         except Exception:
             logger.exception("state_persist_failed", module=name)
 
@@ -171,7 +174,9 @@ class ModuleRunner:
         for reg in self._modules:
             try:
                 state = await reg.module.get_state()
-                await self.client.put_component_state(reg.module.name, state)
+                result = await self.client.put_component_state(reg.module.name, state)
+                if not result.ok:
+                    _log_save_failure("shutdown_persist_failed", reg.module.name, result)
             except Exception:
                 logger.exception("shutdown_persist_failed", module=reg.module.name)
 
@@ -195,3 +200,25 @@ class ModuleRunner:
 
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(sig, _handle_signal, sig)
+
+
+def _saved_keys(state: object) -> list[str]:
+    """The keys a module's restored state actually holds, sorted: every key
+    but `component` (core adds it on read) whose value is not null.
+
+    A row written by nthlayer-core 4.0.12 or earlier reads as `component`
+    plus three null columns: core had dropped everything the module sent
+    (opensrm-youu). Counting the row as state would log had_state=True for a
+    module that restored nothing, which is how the bug went unnoticed."""
+    if not isinstance(state, dict):
+        return []
+    return sorted(key for key, value in state.items()
+                  if key != "component" and value is not None)
+
+
+def _log_save_failure(event: str, module: str, result: Any) -> None:
+    """A PUT core answered with an error, or never answered. Core refuses a
+    state it cannot return as sent (422), so the module would restore
+    nothing after a restart: say so, with core's reason."""
+    logger.warning(event, module=module, status_code=result.status_code,
+                   error=result.error, detail=result.detail)

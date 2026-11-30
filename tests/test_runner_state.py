@@ -1,0 +1,252 @@
+"""The runner's half of component state (opensrm-youu).
+
+Core used to drop every key a module saved and answer 200, so no module
+restored anything and nothing said so. Core 4.0.13 stores the whole state;
+the runner now says when a save fails and whether a restore found anything.
+
+The core responses below are the shapes nthlayer-core sends and
+nthlayer_common.api_client.CoreAPIClient turns into APIResult:
+- GET after a save by core 4.0.13: the saved object plus `component`
+  (core store.get_component_state).
+- GET of a row written by core 4.0.12 or earlier: `component`,
+  `last_cursor`, `hysteresis_state`, `dedup_cache`, the last three null for
+  a worker module (tests/fixtures/released-4.0.12.sqlite3 in nthlayer-core).
+- 404 `{"error": "not_found", "detail": {"component": name}}` when nothing
+  was ever saved.
+- 422 `{"error": "invalid_json" | "reserved_key", "detail": {...}}` for a
+  state core refuses (server.put_component_state).
+- After retries, `APIResult(ok=False, status_code=0, error="connection_failed")`
+  (CoreAPIClient._request).
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+import structlog
+from nthlayer_common.api_client import APIResult
+
+from nthlayer_workers.runner import ModuleRunner, RegisteredModule
+
+
+class _Module:
+    def __init__(self, name: str = "measure", state: dict[str, Any] | None = None,
+                 fail_get_state: bool = False):
+        self._name = name
+        self.state = state if state is not None else {"cursor": "c-1", "levels": {"svc": "advisor"}}
+        self.fail_get_state = fail_get_state
+        self.restored: Any = "never called"
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    async def restore_state(self, state: dict[str, Any] | None) -> None:
+        self.restored = state
+
+    async def process_cycle(self) -> None:
+        return None
+
+    async def get_state(self) -> dict[str, Any]:
+        if self.fail_get_state:
+            raise RuntimeError("get_state broke")
+        return self.state
+
+
+def _runner(client: AsyncMock, *modules: _Module) -> ModuleRunner:
+    runner = ModuleRunner(core_url="http://core", client=client)
+    for module in modules:
+        runner.register(module, interval_seconds=60)
+    return runner
+
+
+def _events(logs: list[dict], name: str) -> list[dict]:
+    return [entry for entry in logs if entry["event"] == name]
+
+
+_NOT_FOUND = APIResult(ok=False, status_code=404, error="not_found",
+                       detail={"component": "measure"})
+_REFUSED = APIResult(ok=False, status_code=422, error="invalid_json",
+                     detail={"message": "component state is nested deeper than 512 levels"})
+_RESERVED = APIResult(ok=False, status_code=422, error="reserved_key",
+                      detail={"key": "component", "message": "the read adds it"})
+_UNREACHABLE = APIResult(ok=False, status_code=0, error="connection_failed",
+                         detail={"message": "All 4 attempts failed: refused"})
+_STORED = APIResult(ok=True, status_code=200, data={"ok": True, "component": "measure"})
+
+
+# ---------------------------------------------------------------------------
+# Saving
+# ---------------------------------------------------------------------------
+
+
+class TestSaveAfterACycle:
+    async def test_a_stored_save_logs_no_failure(self):
+        client = AsyncMock()
+        client.put_component_state.return_value = _STORED
+        module = _Module()
+        runner = _runner(client, module)
+        with structlog.testing.capture_logs() as logs:
+            await runner._run_module(runner._modules[0])
+        client.put_component_state.assert_awaited_once_with("measure", module.state)
+        assert _events(logs, "state_persist_failed") == []
+
+    @pytest.mark.parametrize("result", [_REFUSED, _RESERVED, _UNREACHABLE],
+                             ids=["refused", "reserved-key", "unreachable"])
+    async def test_a_failed_save_is_logged_with_why(self, result):
+        client = AsyncMock()
+        client.put_component_state.return_value = result
+        runner = _runner(client, _Module())
+        with structlog.testing.capture_logs() as logs:
+            await runner._run_module(runner._modules[0])
+        assert _events(logs, "state_persist_failed") == [{
+            "event": "state_persist_failed", "log_level": "warning",
+            "module": "measure", "status_code": result.status_code,
+            "error": result.error, "detail": result.detail,
+        }]
+
+    async def test_a_failed_save_does_not_stop_the_schedule(self):
+        client = AsyncMock()
+        client.put_component_state.return_value = _REFUSED
+        runner = _runner(client, _Module())
+        reg: RegisteredModule = runner._modules[0]
+        assert reg.last_run == 0.0
+        await runner._run_module(reg)
+        assert reg.last_run > 0.0
+
+    async def test_an_exception_while_saving_is_still_logged_as_before(self):
+        client = AsyncMock()
+        runner = _runner(client, _Module(fail_get_state=True))
+        with structlog.testing.capture_logs() as logs:
+            await runner._run_module(runner._modules[0])
+        client.put_component_state.assert_not_awaited()
+        failed = _events(logs, "state_persist_failed")
+        assert [(e["log_level"], e["module"]) for e in failed] == [("error", "measure")]
+
+
+class TestSaveAtShutdown:
+    async def test_each_module_s_failure_is_logged_and_the_rest_still_save(self):
+        client = AsyncMock()
+        client.put_component_state.side_effect = [_REFUSED, _STORED, _UNREACHABLE]
+        modules = [_Module("measure"), _Module("correlate"), _Module("respond")]
+        runner = _runner(client, *modules)
+        with structlog.testing.capture_logs() as logs:
+            await runner._persist_all_state()
+        assert [call.args[0] for call in client.put_component_state.await_args_list] == [
+            "measure", "correlate", "respond"]
+        assert _events(logs, "shutdown_persist_failed") == [
+            {"event": "shutdown_persist_failed", "log_level": "warning", "module": "measure",
+             "status_code": 422, "error": "invalid_json", "detail": _REFUSED.detail},
+            {"event": "shutdown_persist_failed", "log_level": "warning", "module": "respond",
+             "status_code": 0, "error": "connection_failed", "detail": _UNREACHABLE.detail},
+        ]
+
+    async def test_all_stored_logs_no_failure(self):
+        client = AsyncMock()
+        client.put_component_state.return_value = _STORED
+        runner = _runner(client, _Module("measure"), _Module("learn"))
+        with structlog.testing.capture_logs() as logs:
+            await runner._persist_all_state()
+        assert _events(logs, "shutdown_persist_failed") == []
+
+
+# ---------------------------------------------------------------------------
+# Restoring
+# ---------------------------------------------------------------------------
+
+
+def _restored_event(logs: list[dict]) -> dict:
+    (event,) = _events(logs, "state_restored")
+    return event
+
+
+class TestRestore:
+    async def test_a_saved_state_is_passed_on_and_logged_by_its_keys(self):
+        saved = {"slo_status": {"svc:a": "breach"}, "autonomy_levels": {"svc": "advisor"},
+                 "threshold_last_run": None, "component": "measure"}
+        client = AsyncMock()
+        client.get_component_state.return_value = APIResult(ok=True, status_code=200, data=saved)
+        module = _Module()
+        runner = _runner(client, module)
+        with structlog.testing.capture_logs() as logs:
+            await runner._restore_all_state()
+        assert module.restored == saved
+        assert _restored_event(logs) == {
+            "event": "state_restored", "log_level": "info", "module": "measure",
+            "had_state": True, "keys": ["autonomy_levels", "slo_status"],
+        }
+
+    async def test_a_row_core_kept_nothing_of_reads_as_no_state(self):
+        """What every worker got back from core 4.0.12: the row exists, but
+        none of the module's keys were kept."""
+        legacy = {"component": "measure", "last_cursor": None,
+                  "hysteresis_state": None, "dedup_cache": None}
+        client = AsyncMock()
+        client.get_component_state.return_value = APIResult(ok=True, status_code=200, data=legacy)
+        module = _Module()
+        runner = _runner(client, module)
+        with structlog.testing.capture_logs() as logs:
+            await runner._restore_all_state()
+        assert module.restored == legacy
+        assert _restored_event(logs)["had_state"] is False
+        assert _restored_event(logs)["keys"] == []
+
+    async def test_an_empty_saved_state_is_no_state(self):
+        client = AsyncMock()
+        client.get_component_state.return_value = APIResult(
+            ok=True, status_code=200, data={"component": "measure"})
+        runner = _runner(client, _Module())
+        with structlog.testing.capture_logs() as logs:
+            await runner._restore_all_state()
+        assert (_restored_event(logs)["had_state"], _restored_event(logs)["keys"]) == (False, [])
+
+    @pytest.mark.parametrize("value", [0, False, "", [], {}])
+    async def test_a_saved_falsy_value_still_counts(self, value):
+        """Only null is "nothing saved": a 0 cursor or an empty map is state."""
+        client = AsyncMock()
+        client.get_component_state.return_value = APIResult(
+            ok=True, status_code=200, data={"cursor": value, "component": "measure"})
+        runner = _runner(client, _Module())
+        with structlog.testing.capture_logs() as logs:
+            await runner._restore_all_state()
+        assert (_restored_event(logs)["had_state"], _restored_event(logs)["keys"]) == (
+            True, ["cursor"])
+
+    @pytest.mark.parametrize("result", [_NOT_FOUND, _UNREACHABLE], ids=["never-saved", "unreachable"])
+    async def test_no_row_restores_none(self, result):
+        client = AsyncMock()
+        client.get_component_state.return_value = result
+        module = _Module()
+        runner = _runner(client, module)
+        with structlog.testing.capture_logs() as logs:
+            await runner._restore_all_state()
+        assert module.restored is None
+        assert (_restored_event(logs)["had_state"], _restored_event(logs)["keys"]) == (False, [])
+
+    @pytest.mark.parametrize("data", [["not", "a", "dict"], "text", None, 7])
+    async def test_a_body_that_is_not_an_object_is_logged_as_no_state(self, data):
+        client = AsyncMock()
+        client.get_component_state.return_value = APIResult(ok=True, status_code=200, data=data)
+        module = _Module()
+        runner = _runner(client, module)
+        with structlog.testing.capture_logs() as logs:
+            await runner._restore_all_state()
+        assert module.restored == data       # passed on as before; the module decides
+        assert (_restored_event(logs)["had_state"], _restored_event(logs)["keys"]) == (False, [])
+
+    async def test_every_module_is_restored_with_its_own_state(self):
+        client = AsyncMock()
+        client.get_component_state.side_effect = [
+            APIResult(ok=True, status_code=200, data={"cursor": "x", "component": "learn"}),
+            _NOT_FOUND,
+        ]
+        learn, respond = _Module("learn"), _Module("respond")
+        runner = _runner(client, learn, respond)
+        with structlog.testing.capture_logs() as logs:
+            await runner._restore_all_state()
+        assert learn.restored == {"cursor": "x", "component": "learn"}
+        assert respond.restored is None
+        assert [(e["module"], e["had_state"]) for e in _events(logs, "state_restored")] == [
+            ("learn", True), ("respond", False)]
