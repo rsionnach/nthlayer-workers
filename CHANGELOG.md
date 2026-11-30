@@ -6,6 +6,25 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [4.5.0](https://github.com/rsionnach/nthlayer-workers/compare/v4.4.0...v4.5.0) (2026-11-30)
+
+
+### Features
+
+* operator settings for the autonomy ratchet (opensrm-3g06) ([e71f4ba](https://github.com/rsionnach/nthlayer-workers/commit/e71f4baf579d3799be1a913c2ee69e70bd967ee8))
+
+
+### Bug Fixes
+
+* learn.outcome reaches expiry, resolves once (opensrm-lpbi) ([9ea6f10](https://github.com/rsionnach/nthlayer-workers/commit/9ea6f103891c4531e5e807830b063d9847c59b6d))
+* require nthlayer-common 5.12.4 (opensrm-lpbi) ([ab56867](https://github.com/rsionnach/nthlayer-workers/commit/ab56867fb328dcae14e8c30d25792d95905d173c))
+* the runner says when state is not saved or restored (opensrm-youu) ([5ab4128](https://github.com/rsionnach/nthlayer-workers/commit/5ab41286a6775e4c32b6c28d2bea6dc8fe088f3d))
+
+
+### Documentation
+
+* advisory wording from the gate · opensrm-lpbi ([3b7f01a](https://github.com/rsionnach/nthlayer-workers/commit/3b7f01a6e33c3ce46680d374d2b01d7f855386a5))
+
 ## [4.4.0](https://github.com/rsionnach/nthlayer-workers/compare/v4.3.0...v4.4.0) (2026-11-25)
 
 
