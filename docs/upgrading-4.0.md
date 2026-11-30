@@ -157,6 +157,34 @@ from the A1 counters, by the measure module and by `evaluate-once`.
 Not changed: the `reversal_rate` judgment SLO type, the manifest keys that
 declare it, and the SLO's name in verdicts and alerts.
 
+## 4.5: worker state survives a restart, with nthlayer-core 4.0.13
+
+Every worker module saves its state to core after each cycle and restores it
+at startup. Core up to 4.0.12 kept only three keys of what a module sent
+(`last_cursor`, `hysteresis_state`, `dedup_cache`), none of which any module
+writes, and answered 200: no module restored anything after a restart, and
+nothing said so (opensrm-youu). Measure's autonomy levels, respond's open
+incidents, correlate's windows and every module's cursor started afresh.
+
+- **Upgrade core to 4.0.13** for state to survive. It stores the whole state.
+  With an older core this release behaves as before, except that the logs now
+  show it (below).
+- `state_restored` carries `keys`, the keys the module's saved state holds,
+  and `had_state` is true only when there are any. Against core 4.0.12 or
+  earlier every module logs `had_state: false`.
+- A save core answers with an error now logs `state_persist_failed` (after a
+  cycle) or `shutdown_persist_failed` (at shutdown) at warning, with
+  `status_code`, `error` and `detail`. Core 4.0.13 refuses with 422 a state it
+  could not return as sent, for example one nested more than 512 levels. A
+  `status_code` of 0 means core never answered. The module keeps running; its
+  next cycle saves again.
+- **Upgrade core first.** Workers restarted afterwards restore state at
+  once: the running workers' next save, after a cycle or the one every
+  worker makes at shutdown, already reaches core 4.0.13 and is kept,
+  whichever workers release makes it. Upgrade workers first and they
+  restore state from the first restart after core is upgraded. State saved
+  while core was 4.0.12 or earlier is lost either way: it was never kept.
+
 ## 4.5: the autonomy ratchet is an operator setting
 
 Which breaches reduce a service's autonomy, and by how much, can now be set

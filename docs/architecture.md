@@ -31,8 +31,15 @@ instance_id, tick_interval=1.0, injectable client)`.
 3. Heartbeat only when ≥1 module ran in the tick.
 4. SIGTERM / SIGINT shutdown → `persist_all_state` + final heartbeat.
 
-State restored via `result.ok` check on `get_component_state`. State
-persisted via `CoreAPIClient.put_component_state` after each cycle.
+State restored via `result.ok` check on `get_component_state`; the module
+gets the body as core sent it (with core 4.0.13, the saved object plus
+`component`). `state_restored` logs `keys`, the saved keys with a non-null
+value other than `component`, and `had_state` is whether there are any, so
+a row core kept nothing of (core 4.0.12 and earlier) reads as no state
+[opensrm-youu]. State persisted via `CoreAPIClient.put_component_state`
+after each cycle and at shutdown; a result that is not ok is logged
+(`state_persist_failed` / `shutdown_persist_failed`, warning, with
+`status_code`, `error`, `detail`) and the runner carries on.
 Cycle failures are swallowed (runner continues).
 
 ### `cli.py` — serve / gate
