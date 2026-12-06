@@ -41,7 +41,7 @@ _EMPTY = {"status": "success", "data": {"resultType": "vector", "result": []}}
 # string): use it to make every query answer the same way.
 _ANY = ""
 # The feedback-latency query reads the histogram's buckets.
-_BUCKETS = "gen_ai_feedback_latency_seconds_bucket"
+_BUCKETS = "nthlayer_feedback_latency_seconds_bucket"
 
 
 def _provider(responses):
@@ -68,7 +68,7 @@ def _cal(**bounds):
 
 
 async def test_ece_and_brier_land_on_their_own_bounds():
-    p = _provider([("gen_ai_calibration_ece", _vector(0.2)), ("gen_ai_calibration_brier", _vector(0.03))])
+    p = _provider([("nthlayer_calibration_ece", _vector(0.2)), ("nthlayer_calibration_brier", _vector(0.03))])
     s = await sample(p, "svc", _cal(maximum_expected_calibration_error=0.05, maximum_brier_score=0.1), now=NOW)
     assert s.bounds == {"maximum_expected_calibration_error": 0.2, "maximum_brier_score": 0.03}
 
@@ -86,7 +86,7 @@ async def test_gauge_query_takes_the_max_across_series():
     p = _provider([])
     await sample(p, "svc", _cal(maximum_expected_calibration_error=0.05, maximum_brier_score=0.1), now=NOW)
     assert [q.split("{")[0] for q in _queries(p)] == [
-        "max(gen_ai_calibration_ece", "max(gen_ai_calibration_brier"]
+        "max(nthlayer_calibration_ece", "max(nthlayer_calibration_brier"]
 
 
 async def test_mismatched_bins_label_is_no_data():
@@ -160,7 +160,7 @@ async def test_one_bucket_query_serves_both_quantiles():
     await sample(p, "svc", _lat(), now=NOW)
     bucket_queries = [q for q in _queries(p) if _BUCKETS in q]
     assert bucket_queries == [
-        'sum by (le) (increase(gen_ai_feedback_latency_seconds_bucket{service="svc"}[30d]))'
+        'sum by (le) (increase(nthlayer_feedback_latency_seconds_bucket{service="svc"}[30d]))'
     ]
     assert not any("histogram_quantile" in q for q in _queries(p))
 
