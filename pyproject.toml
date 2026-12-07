@@ -102,6 +102,10 @@ where = ["src"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+# Where tests/conftest.py finds the OpenSRM spec checkout, relative to this
+# directory. OPENSRM_SPEC_DIR (absolute) overrides it. A missing checkout
+# fails the tests that read it; it never skips them (opensrm-47tt).
+opensrm_spec_dir = "../opensrm"
 
 # Ruff configuration (opensrm-d96q floor). Explicit defaults so future
 # violations show up as new findings rather than blending in. Tightening

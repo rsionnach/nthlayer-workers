@@ -20,6 +20,7 @@ from nthlayer_common.manifest import (
 from nthlayer_workers.measure.thresholds.phase import breach_readout, outcome_signature
 from nthlayer_workers.measure.thresholds.state import bounds_digest, threshold_key
 from nthlayer_workers.measure.worker import MeasureModule
+from tests.conftest import opensrm_spec_dir
 
 _CAL = {"type": "calibration", "measurement": {"bins": 10, "window": "30d"},
         "bounds": {"maximum_expected_calibration_error": 0.05}}
@@ -252,12 +253,14 @@ async def test_an_unknown_threshold_state_version_discards_only_threshold_state(
     assert m._threshold_last_run == NOW
 
 
-_SPEC_V2 = Path(__file__).resolve().parents[4] / "opensrm" / "spec" / "v2"
+def _spec_v2() -> Path:
+    """The spec's v2 directory, from tests/conftest.py (never a skip)."""
+    return opensrm_spec_dir() / "spec" / "v2"
 
 
 async def test_served_shape_drives_a_cycle():
     """Exactly what core 3.0 serves: threshold_to_v2_entry of the spec examples."""
-    src = _SPEC_V2 / "examples" / "judgment-thresholds" / "all-five-types.yaml"
+    src = _spec_v2() / "examples" / "judgment-thresholds" / "all-five-types.yaml"
     assert src.is_file(), src
     served = [threshold_to_v2_entry(t) for t in
               (threshold_from_v2_entry(e)
@@ -309,7 +312,7 @@ async def test_breach_verdict_names_its_breaching_bounds_and_summarises():
 
 def _spec_threshold(threshold_type):
     """The spec example's entry of this type, parsed as core serves it."""
-    src = _SPEC_V2 / "examples" / "judgment-thresholds" / "all-five-types.yaml"
+    src = _spec_v2() / "examples" / "judgment-thresholds" / "all-five-types.yaml"
     (entry,) = [e for e in yaml.safe_load(src.read_text())["spec"]["judgment_threshold"]
                 if e["type"] == threshold_type]
     return threshold_from_v2_entry(entry)
