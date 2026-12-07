@@ -354,20 +354,22 @@ class TestOldestFirstAndTruncation:
         assert _instant((await module.get_state())["cursor"]) == clock.now - timedelta(hours=1)
 
     async def test_a_full_page_inside_one_instant_is_not_passed(self, breach):
-        """More than a page of verdicts sharing one created_at cannot be
-        narrowed. The cursor stays behind them rather than dropping some."""
+        """A page of verdicts sharing one created_at, and no cursor: no cursor
+        can step past them without dropping some. Nothing is read, no cursor
+        is set, and every cycle says so [opensrm-6imd]."""
         verdicts = [_at(breach, f"vrd-{n:05d}", _T0) for n in range(_CORE_LIMIT_CAP)]
         core = _Core(verdicts)
         clock = _Clock(_T0 + timedelta(hours=3))
         module = _module(core, clock, expiry_threshold_days=0)
 
-        for _ in range(4):
-            await module.process_cycle()
-            clock.now += timedelta(minutes=1)
+        with structlog.testing.capture_logs() as logs:
+            for _ in range(4):
+                await module.process_cycle()
+                clock.now += timedelta(minutes=1)
 
         assert core.lineage_reads == []
-        cursor = (await module.get_state()).get("cursor")
-        assert cursor is None or _instant(cursor) <= _T0
+        assert await module.get_state() == {}
+        assert [e["event"] for e in logs] == ["outcome_page_unadvanceable"] * 4
 
 
 class TestExpiryCap:
@@ -803,6 +805,23 @@ class TestFullPages:
 
         assert core.lineage_reads == []
         assert await module.get_state() == {"cursor": cursor.isoformat()}
+        assert [e["event"] for e in logs] == ["outcome_page_unadvanceable"]
+
+    async def test_a_tail_one_microsecond_above_the_cursor_is_not_passed(self, breach):
+        """999 verdicts at the cursor's instant and the page's last a microsecond
+        later: the page would end at the cursor itself, so the next read would
+        return this page again. It is not read, and the cursor stays."""
+        at_cursor = [_at(breach, f"vrd-a{n:04d}", _T0) for n in range(999)]
+        tail = [_at(breach, f"vrd-b{n}", _T0 + timedelta(microseconds=1)) for n in range(2)]
+        core = _Core(at_cursor + tail)
+        module = _module(core, _Clock(_T0 + timedelta(days=1)), expiry_threshold_days=0)
+        await module.restore_state({"cursor": _T0.isoformat()})
+
+        with structlog.testing.capture_logs() as logs:
+            await module.process_cycle()
+
+        assert core.lineage_reads == []
+        assert await module.get_state() == {"cursor": _T0.isoformat()}
         assert [e["event"] for e in logs] == ["outcome_page_unadvanceable"]
 
     @pytest.mark.parametrize("last", [
