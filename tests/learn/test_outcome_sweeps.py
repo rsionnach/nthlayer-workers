@@ -750,10 +750,28 @@ class TestFullPages:
 
         await module.process_cycle()
         assert core.lineage_reads == [v["id"] for v in older]
-        assert _instant((await module.get_state())["cursor"]) == tied_at
+        assert _instant((await module.get_state())["cursor"]) == tied_at - timedelta(microseconds=1)
 
         await module.process_cycle()
         assert core.lineage_reads == [v["id"] for v in older + tied]
+
+    @pytest.mark.parametrize("stamp", [
+        "2026-11-01T13:00:00.5+00:00",  # RFC 3339: a fraction of any length
+        "2026-11-01T13:00:00+0000",     # ISO 8601 basic offset
+    ])
+    async def test_a_cut_tail_written_otherwise_than_isoformat_is_not_passed(self, breach, stamp):
+        """Core compares created_at as text, as its producer wrote it. A tail
+        stamped 13:00:00.5+00:00 sorts below 13:00:00.500000+00:00, so a next
+        read starting at the tail's own rendered instant would miss it."""
+        older = [_at(breach, f"vrd-a{n:04d}", _T0 + n * timedelta(seconds=1)) for n in range(998)]
+        tied = [{**breach, "id": f"vrd-b{n}", "created_at": stamp} for n in range(5)]
+        core = _Core(older + tied)
+        module = _module(core, _Clock(_T0 + timedelta(days=1)), expiry_threshold_days=0)
+
+        for _ in range(2):
+            await module.process_cycle()
+
+        assert [vid for vid in core.lineage_reads if vid.startswith("vrd-b")] == [v["id"] for v in tied]
 
     async def test_a_full_page_at_the_cursors_own_instant_is_given_up_on(self, breach):
         """Every verdict of the page shares the cursor's instant: no cursor
@@ -787,7 +805,12 @@ class TestFullPages:
         assert await module.get_state() == {"cursor": cursor.isoformat()}
         assert [e["event"] for e in logs] == ["outcome_page_unadvanceable"]
 
-    @pytest.mark.parametrize("last", ["junk", {"id": "vrd-last", "created_at": "not-a-time"}])
+    @pytest.mark.parametrize("last", [
+        "junk",
+        {"id": "vrd-last", "created_at": "not-a-time"},
+        # One microsecond before it is not a datetime.
+        {"id": "vrd-last", "created_at": "0001-01-01T00:00:00+00:00"},
+    ])
     async def test_a_full_page_whose_last_row_has_no_time_is_not_passed(self, breach, last):
         page = [_at(breach, f"vrd-{n:05d}", _T0 + n * timedelta(seconds=1)) for n in range(999)]
         core = _Core([])
@@ -813,7 +836,7 @@ class TestFullPages:
         await module.process_cycle()
 
         assert core.lineage_reads == [v["id"] for v in page]
-        assert _instant((await module.get_state())["cursor"]) == _T0 + timedelta(hours=1)
+        assert _instant((await module.get_state())["cursor"]) == _T0 + timedelta(hours=1) - timedelta(microseconds=1)
 
     async def test_a_first_run_over_a_long_backlog_starts_at_its_old_end(self, breach):
         """3000 verdicts and no cursor: the first page is the oldest 1000."""

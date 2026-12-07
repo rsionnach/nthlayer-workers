@@ -1029,9 +1029,10 @@ opensrm-jmy.6.
   moves the cursor to the end of the window it read, whether or not the
   window held a candidate. It asks `GET /verdicts` for `order=asc`
   (core 4.1.0, by `created_at` then `id`), at most 1000. A full page
-  ends at its last `created_at`: the verdicts sharing that instant are
-  left to the next read, which starts there because core's bounds are
-  inclusive. A full page all at one instant, or ending at or before the
+  stops short of its last `created_at`: the verdicts sharing that instant
+  are left to the next read, which starts a microsecond before it (core
+  compares the text producers wrote, and `13:00:00.5+00:00` sorts below
+  the bound `13:00:00.500000+00:00`). A full page all at one instant, or ending at or before the
   cursor, is not read (`outcome_page_unadvanceable`), and a core that
   does not echo the order (`order_not_applied`, older than 4.1.0) reads
   nothing (opensrm-6imd). If core does not answer a lineage read
