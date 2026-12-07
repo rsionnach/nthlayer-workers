@@ -177,15 +177,21 @@ histogram read through its `_bucket` series over 30 days.
 - **Export the new names.** There is no fallback. A series still exported
   as `gen_ai_*` is read as no data: the bound is not evaluable (`no_data`),
   so it can neither breach nor recover, and never reaches the autonomy
-  ratchet.
+  ratchet. Nothing errors.
+- **Check the cut-over.** For each service with a judgment threshold,
+  query `nthlayer_calibration_ece{service="<svc>"}` (and
+  `nthlayer_feedback_latency_seconds_bucket{service="<svc>"}` for a
+  latency bound) in Prometheus and confirm it returns a series. A missed
+  rename shows as a `no_data` sample whose reason reads
+  `no nthlayer_calibration_ece series with …` (or
+  `no nthlayer_feedback_latency_seconds_bucket series with …`).
 - **Earlier releases are affected too.** The names come from
   nthlayer-common's `THRESHOLD_SERIES`, which changed in common 5.15.0.
   Workers 4.4 and 4.5 accept any common below 6, so a fresh install of
-  either resolves 5.15.0 and reads the new names. This release declares
-  `nthlayer-common>=5.15.0`, so the names follow from the workers version
-  alone.
-- To keep reading the old names on 4.4 or 4.5, pin `nthlayer-common<5.15`.
-  This release cannot read them.
+  either resolves 5.15.0 or later and reads the new names. To keep reading
+  the old names on 4.4 or 4.5, pin `nthlayer-common<5.15`.
+- This release declares `nthlayer-common>=5.15.0`, so the names follow
+  from the workers version alone; it cannot read the old names.
 - nthlayer-generate 5.0.0's judgment recording rules use the same names
   (nthlayer-common's `docs/upgrading-5.15.md`).
 
