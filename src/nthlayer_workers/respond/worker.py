@@ -18,6 +18,7 @@ from datetime import UTC, datetime, timedelta
 import structlog
 from nthlayer_common.api_client import CoreAPIClient
 
+from nthlayer_workers.respond import measure_verdict
 from nthlayer_workers.respond.config import RespondConfig
 from nthlayer_workers.respond.context_store import (
     incident_context_from_dict,
@@ -528,16 +529,17 @@ class RespondModule:
         # Fallback path: anchor directly on the breach verdict (no snapshot
         # exists when correlate is degraded).
         # See docs/superpowers/decisions/eager-case-creation.md
-        breach_data = breach.get("data") or {}
-        # Quality_breach verdicts are emitted by measure as raw dicts (no
-        # judgment.reasoning). Briefing is composed from breach.data fields
-        # — richer content lands once the triage verdict completes and the
-        # bench brief logic walks descendants.
-        if "threshold_key" in breach_data:
+        breach_data = measure_verdict.payload(breach)
+        # The briefing is the breach's own one-line summary, composed from its
+        # values when it has none; richer content lands once the triage
+        # verdict completes and the bench brief logic walks descendants.
+        line = measure_verdict.summary(breach)
+        if line is not None:
+            briefing = line
+        elif "threshold_key" in breach_data:
             # A judgment-threshold breach (opensrm-g32d) has no SLO, target or
-            # current value; measure writes a one-line summary instead.
-            summary = breach_data.get("summary")
-            briefing = summary if isinstance(summary, str) and summary else (
+            # current value.
+            briefing = (
                 f"{breach_data.get('threshold_type', 'unknown')} threshold breach on {service}"
             )
         else:

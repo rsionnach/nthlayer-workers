@@ -151,6 +151,34 @@ class TestEvaluation:
         assert assessments[0]["data"]["status"] == "breach"
 
     @patch("nthlayer_workers.measure.worker.PrometheusProvider")
+    async def test_breach_verdict_names_this_cycles_evaluation_as_evidence(self, mock_prov_cls):
+        """opensrm-bdpr: the assessment the breach was judged on is an
+        evidence relation, not a parent."""
+        mock_prov = AsyncMock()
+        mock_prov.get_sli_value = AsyncMock(return_value=0.92)
+        mock_prov.aclose = AsyncMock()
+        mock_prov_cls.return_value = mock_prov
+
+        client = AsyncMock()
+        client.get_manifests = AsyncMock(return_value=_manifest_with_judgment_slos())
+        submitted, verdicts = [], []
+        client.submit_assessment = AsyncMock(
+            side_effect=lambda a: (submitted.append(a["data"]), APIResult(ok=True, status_code=201, data={}))[1]
+        )
+        client.submit_verdict = AsyncMock(
+            side_effect=lambda v: (verdicts.append(v["data"]), APIResult(ok=True, status_code=201, data={}))[1]
+        )
+
+        await MeasureModule(client=client, prometheus_url="http://prom:9090").process_cycle()
+
+        (evaluation,) = [a for a in submitted if a["kind"] == "judgment_slo_evaluation"]
+        (breach,) = [v for v in verdicts if v["type"] == "quality_breach"]
+        assert breach["relations"] == [
+            {"kind": "evidence", "id": evaluation["id"], "target_kind": "assessment"}]
+        assert breach["parent_ids"] == []
+        assert breach["metadata"]["custom"]["slo_key"] == f"{breach['service']}:{breach['metadata']['custom']['slo_name']}"
+
+    @patch("nthlayer_workers.measure.worker.PrometheusProvider")
     async def test_no_judgment_slos_no_assessment(self, mock_prov_cls):
         mock_prov = AsyncMock()
         mock_prov.aclose = AsyncMock()
@@ -270,8 +298,8 @@ class TestAutonomyGovernance:
 
         auto_verdicts = [v for v in verdicts if v.get("type") == "autonomy_change"]
         assert len(auto_verdicts) == 1
-        assert auto_verdicts[0]["data"]["previous_level"] == "fully_autonomous"
-        assert auto_verdicts[0]["data"]["new_level"] == "limited_autonomous"
+        assert auto_verdicts[0]["metadata"]["custom"]["previous_level"] == "fully_autonomous"
+        assert auto_verdicts[0]["metadata"]["custom"]["new_level"] == "limited_autonomous"
 
     @patch("nthlayer_workers.measure.worker.PrometheusProvider")
     async def test_subsequent_cycles_no_governance(self, mock_prov_cls):
@@ -335,8 +363,8 @@ class TestRebreachAfterRecovery:
         auto_verdicts = [v for v in verdicts if v.get("type") == "autonomy_change"]
         assert len(auto_verdicts) == 1
         # Ratchet continues from supervised → advisory_only
-        assert auto_verdicts[0]["data"]["previous_level"] == "limited_autonomous"
-        assert auto_verdicts[0]["data"]["new_level"] == "observer"
+        assert auto_verdicts[0]["metadata"]["custom"]["previous_level"] == "limited_autonomous"
+        assert auto_verdicts[0]["metadata"]["custom"]["new_level"] == "observer"
 
 
 # ---------------------------------------------------------------------------

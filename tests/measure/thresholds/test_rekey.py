@@ -290,12 +290,12 @@ async def test_a_hanging_provider_cannot_hold_the_cycle(monkeypatch):
         await asyncio.wait_for(m.process_cycle(), 5)
     assert time.monotonic() - started < 2
     breaches = [x for x in v if x["type"] == "quality_breach"]
-    assert {x["data"].get("slo_name") for x in breaches if "slo_name" in x["data"]} == {"rr"}
-    assert [x["data"]["threshold_key"] for x in breaches if "threshold_key" in x["data"]] == [s1_key]
+    assert {x["metadata"]["custom"].get("slo_name") for x in breaches if "slo_name" in x["metadata"]["custom"]} == {"rr"}
+    assert [x["metadata"]["custom"]["threshold_key"] for x in breaches if "threshold_key" in x["metadata"]["custom"]] == [s1_key]
     # The accepted threshold breach entered governance.
     assert _governed(m, s1_key)
     autonomy = [x for x in v if x["type"] == "autonomy_change"]
-    assert len(autonomy) == 1 and autonomy[0]["data"]["breaching_slo_count"] == 2
+    assert len(autonomy) == 1 and autonomy[0]["metadata"]["custom"]["breaching_slo_count"] == 2
 
 
 # --- Stored identity refreshed every cycle (R5 edge-cases re-check) ---------

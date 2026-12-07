@@ -176,7 +176,7 @@ class TestDefaultReactions:
         m = w.module()
         await w.cycle(m)
         assert _level(m) == expected
-        assert [c["data"]["new_level"] for c in w.changes()] == [expected]
+        assert [c["metadata"]["custom"]["new_level"] for c in w.changes()] == [expected]
 
     @pytest.mark.parametrize("second,expected", [(_LOW, "advisor"), (_CRITICAL, "observer")])
     async def test_several_breaches(self, second, expected):
@@ -185,7 +185,7 @@ class TestDefaultReactions:
         m = w.module()
         await w.cycle(m)
         assert _level(m) == expected
-        assert [c["data"]["breaching_slo_count"] for c in w.changes()] == [2]
+        assert [c["metadata"]["custom"]["breaching_slo_count"] for c in w.changes()] == [2]
 
 
 class TestConfiguredReactions:
@@ -205,7 +205,7 @@ class TestConfiguredReactions:
         await w.cycle(m)
         assert _level(m) == expected
         change, = w.changes()
-        assert (change["data"]["previous_level"], change["data"]["new_level"]) == (
+        assert (change["metadata"]["custom"]["previous_level"], change["metadata"]["custom"]["new_level"]) == (
             "fully_autonomous", expected)
 
     @pytest.mark.parametrize("var,second,value,expected", [
@@ -296,7 +296,7 @@ class TestReactionOfZero:
         w.sli["b"] = _LOW
         await w.cycle(m)
         change, = w.changes()
-        assert change["data"]["breaching_slo_count"] == 2
+        assert change["metadata"]["custom"]["breaching_slo_count"] == 2
         assert _level(m) == "advisor"
 
     async def test_an_unknown_level_is_left_alone(self, monkeypatch):
@@ -328,7 +328,7 @@ class TestRecoveryAndRebreach:
         w.sli["a"] = _LOW
         await w.cycle(m)
         assert _level(m) == "limited_autonomous"
-        assert [(c["data"]["previous_level"], c["data"]["new_level"]) for c in w.changes()] == [
+        assert [(c["metadata"]["custom"]["previous_level"], c["metadata"]["custom"]["new_level"]) for c in w.changes()] == [
             ("fully_autonomous", "autonomous"), ("autonomous", "limited_autonomous")]
         assert len(w.of_type("quality_breach")) == 2
 
@@ -340,7 +340,7 @@ class TestRecoveryAndRebreach:
         for sli in (_LOW, _HEALTHY, _LOW):
             w.sli["a"] = sli
             await w.cycle(m)
-        assert [c["data"]["new_level"] for c in w.changes()] == ["limited_autonomous", "observer"]
+        assert [c["metadata"]["custom"]["new_level"] for c in w.changes()] == ["limited_autonomous", "observer"]
 
     async def test_a_level_reaction_above_the_current_level_never_raises_it(self, monkeypatch):
         monkeypatch.setenv("MEASURE_AUTONOMY_LOW", "autonomous")
@@ -366,7 +366,7 @@ class TestSloSignalOff:
         await w.cycle(m)
         await w.cycle(m)
         breach, = w.of_type("quality_breach")
-        assert breach["data"]["severity"] == "critical"
+        assert breach["metadata"]["custom"]["severity"] == "critical"
         assert w.changes() == []
         assert m._autonomy_levels == {}
         assert m._breach_decisions == {}
@@ -391,12 +391,16 @@ class TestSloSignalOff:
         m = w.module()
         await w.cycle(m)
         change, = w.changes()
-        assert change["data"]["breaching_slo_count"] == 1
+        assert change["metadata"]["custom"]["breaching_slo_count"] == 1
         assert _level(m) == "limited_autonomous"       # one high breach: 2 levels
         # Its lineage is the threshold's breach verdict only.
         threshold_breach, = (
-            v for v in w.of_type("quality_breach") if "threshold_key" in v["data"])
+            v for v in w.of_type("quality_breach") if "threshold_key" in v["metadata"]["custom"])
+        # Named twice until core reads relations (opensrm-hq2z): as chain
+        # lineage, and as the cause relation.
         assert change["parent_ids"] == [threshold_breach["id"]]
+        assert change["relations"] == [
+            {"kind": "cause", "id": threshold_breach["id"], "target_kind": "verdict"}]
         assert "svc:a" not in m._breach_decisions
 
     async def test_recovery_forgets_the_breach(self, monkeypatch):
@@ -433,7 +437,7 @@ class TestSloSignalTurnedOn:
         w.sli["b"] = _LOW
         await w.cycle(on)
         change, = w.changes()
-        assert change["data"]["breaching_slo_count"] == 1   # judged alone: low
+        assert change["metadata"]["custom"]["breaching_slo_count"] == 1   # judged alone: low
         assert _level(on) == "autonomous"
         assert "svc:a" not in on._breach_decisions
 
@@ -464,7 +468,7 @@ class TestSloSignalTurnedOn:
         w.sli["c"] = _LOW
         await w.cycle(on)
         last = w.changes()[-1]
-        assert last["data"]["breaching_slo_count"] == 2     # a and c, not b
+        assert last["metadata"]["custom"]["breaching_slo_count"] == 2     # a and c, not b
         assert _level(on) == "advisor"
 
     async def test_while_off_a_governed_slo_breach_stops_counting(self):
@@ -477,7 +481,7 @@ class TestSloSignalTurnedOn:
         w.clock.t += 900                               # the next threshold run is due
         await w.cycle(off)
         _, last = w.changes()
-        assert last["data"]["breaching_slo_count"] == 1     # the threshold alone
+        assert last["metadata"]["custom"]["breaching_slo_count"] == 1     # the threshold alone
         assert _level(off) == "advisor"                     # autonomous, then one high: 2 levels
         assert off._breach_decisions["svc:a"]["decided"] is True   # kept for when it is on again
 

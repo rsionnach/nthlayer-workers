@@ -11,6 +11,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
+from nthlayer_workers.respond import measure_verdict
 from nthlayer_workers.respond.config import RespondConfig
 from nthlayer_workers.respond.types import (
     IncidentContext,
@@ -112,7 +113,7 @@ def open_from_breach(
         # Static reason — threshold is logged separately by _ingest_orphan_breaches
         # so the metadata string stays stable if the threshold is configurable
         "fallback_reason": "no_correlation_snapshot",
-        "severity": breach.get("severity") or breach.get("data", {}).get("severity"),
+        "severity": breach.get("severity") or measure_verdict.payload(breach).get("severity"),
         "escalation_threshold": config.escalation_threshold,
     }
 

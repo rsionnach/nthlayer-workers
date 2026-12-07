@@ -273,6 +273,15 @@ SLO assessment, drift, discovery, gate, portfolio, verification.
    `autonomy_change` verdict (`id="vrd-auto-{service}-{uuid8}"`) if
    reduced.
 
+Since 5.0.0 (opensrm-bdpr) every verdict measure sends is
+`nthlayer_common.verdicts.Verdict.to_dict`, built in
+`measure/verdict_shape.py`: values in `metadata.custom`, the human line in
+`subject.summary`, the evaluated assessment as an `evidence` relation
+(`parent_ids` empty), and an `autonomy_change`'s breaches as `cause`
+relations and, until core reads relations (opensrm-gz58; opensrm-hq2z drops
+the copy), in `parent_ids`.
+Keys per verdict: `docs/upgrading-5.0.md`.
+
 State shape: `{slo_status: {slo_key: "breach"|"healthy"},
 breach_decisions: {slo_key: {decided, decided_at, autonomy_action}},
 autonomy_levels: {service: level}, breach_severities: {slo_key:
@@ -766,7 +775,11 @@ per core (no lease; multi-instance HA is v2). Pre-designed split:
   `event_count` / `affected_services` / `escalation_threshold`).
 - `open_from_breach(breach, config, *, tiers) -> IncidentContext`
   (`trigger_source="nthlayer-measure-fallback"`,
-  `metadata.fallback_reason="no_correlation_snapshot"`).
+  `metadata.fallback_reason="no_correlation_snapshot"`). The breach's
+  severity and the case briefing are read through `respond/measure_verdict.py`,
+  which reads a 5.0 verdict from `metadata.custom` / `subject.summary` and a
+  stored 4.x verdict from `data`, deciding by shape, never key by key
+  (opensrm-bdpr; the fallback goes under opensrm-dcyy).
   Both set `IncidentContext.service` (the snapshot's
   `data.domain.service`, else its first affected service; the breach's
   `service`; `"unknown"` when none is named; the worker opens the case

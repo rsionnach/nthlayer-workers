@@ -88,6 +88,8 @@ async def test_on_feeds_the_ratchet_as_a_high_breach(monkeypatch, env):
     breaches = [v for v in verdicts if v["type"] == "quality_breach"]
     assert len(breaches) == 1
     assert changes[0]["parent_ids"] == [breaches[0]["id"]]
+    assert changes[0]["relations"] == [
+        {"kind": "cause", "id": breaches[0]["id"], "target_kind": "verdict"}]
 
 
 async def test_enabling_later_does_not_ratchet_an_open_breach(monkeypatch):
@@ -116,7 +118,7 @@ async def test_breach_opened_while_off_does_not_count_once_enabled(monkeypatch):
     prov.get_sli_value = AsyncMock(return_value=0.98)
     await _cycle(m, prov)
     changes = [v for v in verdicts if v["type"] == "autonomy_change"]
-    assert len(changes) == 1 and changes[0]["data"]["breaching_slo_count"] == 1
+    assert len(changes) == 1 and changes[0]["metadata"]["custom"]["breaching_slo_count"] == 1
     assert m._threshold_governed == set()
 
 async def test_open_threshold_breach_counts_in_later_governance(monkeypatch):
@@ -140,7 +142,7 @@ async def test_open_threshold_breach_counts_in_later_governance(monkeypatch):
     assert prov.query.await_count == queries_before  # the threshold phase did not run...
     assert m._autonomy_levels["svc"] == "advisor"    # ...yet its open breach counted
     last_change = [v for v in verdicts if v["type"] == "autonomy_change"][-1]
-    assert last_change["data"]["breaching_slo_count"] == 2
+    assert last_change["metadata"]["custom"]["breaching_slo_count"] == 2
 
 
 async def test_open_slo_breach_keeps_its_governance_memory(monkeypatch):
@@ -254,7 +256,7 @@ async def test_flapping_threshold_stays_governed_and_counts(monkeypatch):
              "indicator_query": "q"}]}]))
     prov.get_sli_value = AsyncMock(return_value=0.98)
     await _cycle(m, prov)
-    assert [v for v in verdicts if v["type"] == "autonomy_change"][-1]["data"][
+    assert [v for v in verdicts if v["type"] == "autonomy_change"][-1]["metadata"]["custom"][
         "breaching_slo_count"] == 2
     changes_before = len([v for v in verdicts if v["type"] == "autonomy_change"])
     prov.query = AsyncMock(return_value=_BREACH)
@@ -264,7 +266,7 @@ async def test_flapping_threshold_stays_governed_and_counts(monkeypatch):
     assert _threshold_decisions(m) == governed
     assert len([v for v in verdicts if v["type"] == "autonomy_change"]) == changes_before
     assert len([v for v in verdicts if v["type"] == "quality_breach"
-                and "threshold_key" in v["data"]]) == 1
+                and "threshold_key" in v["metadata"]["custom"]]) == 1
 
 
 async def test_smuggled_slo_key_in_threshold_governed_is_dropped(monkeypatch):

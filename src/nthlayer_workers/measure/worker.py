@@ -44,6 +44,10 @@ from nthlayer_workers.measure.thresholds.phase import (
     run_threshold_phase,
 )
 from nthlayer_workers.measure.thresholds.state import REARM_INTERVALS, KeyState, as_timestamp
+from nthlayer_workers.measure.verdict_shape import (
+    autonomy_change_verdict,
+    slo_breach_verdict,
+)
 
 logger = structlog.get_logger()
 
@@ -298,21 +302,12 @@ class MeasureModule:
 
                 breach_id = f"vrd-breach-{service}-{slo_name}-{uuid.uuid4().hex[:8]}"
                 breach_verdict_ids[slo_key] = breach_id
-                breach_verdict = {
-                    "id": breach_id,
-                    "created_at": datetime.now(UTC).isoformat(),
-                    "type": "quality_breach",
-                    "service": service,
-                    "parent_ids": [evaluation_ids.get(slo_key, "")],
-                    "data": {
-                        "slo_name": slo_name,
-                        "slo_key": slo_key,
-                        "severity": severity,
-                        "judgment_type": judgment_type,
-                        "target": target,
-                        "current_value": current_value,
-                    },
-                }
+                breach_verdict = slo_breach_verdict(
+                    verdict_id=breach_id, service=service, slo_name=slo_name,
+                    slo_key=slo_key, severity=severity, judgment_type=judgment_type,
+                    target=target, current_value=current_value,
+                    evaluation_id=evaluation_ids.get(slo_key),
+                )
                 await self.client.submit_verdict(
                     wrap_verdict(breach_verdict, component="measure")
                 )
@@ -365,22 +360,13 @@ class MeasureModule:
                     new_level = reaction.apply(current_level)
                     self._autonomy_levels[service] = new_level
 
-                    verdict = {
-                        "id": f"vrd-auto-{service}-{uuid.uuid4().hex[:8]}",
-                        "created_at": now.isoformat(),
-                        "type": "autonomy_change",
-                        "service": service,
-                        "parent_ids": [breach_verdict_ids.get(k, "") for k in undecided if k in breach_verdict_ids],
-                        "data": {
-                            "previous_level": current_level,
-                            "new_level": new_level,
-                            "breaching_slo_count": len(breaching_keys),
-                            "reason": (
-                                f"Autonomy reduced: {len(breaching_keys)} "
-                                "SLO/threshold breach(es)"
-                            ),
-                        },
-                    }
+                    verdict = autonomy_change_verdict(
+                        verdict_id=f"vrd-auto-{service}-{uuid.uuid4().hex[:8]}",
+                        service=service, previous_level=current_level,
+                        new_level=new_level, breaching_slo_count=len(breaching_keys),
+                        breach_verdict_ids=[breach_verdict_ids[k] for k in undecided
+                                            if k in breach_verdict_ids],
+                    )
                     await self.client.submit_verdict(
                         wrap_verdict(verdict, component="measure")
                     )

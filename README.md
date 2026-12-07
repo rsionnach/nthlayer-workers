@@ -36,6 +36,7 @@ LLM-aware AI decision quality evaluation. One-way safety ratchet. 60 s cycle.
 - Per judgment SLO: queries Prometheus, submits `judgment_slo_evaluation` assessment.
 - On HEALTHY → BREACH transition: emits `quality_breach` verdict with severity (`low` / `high` / `critical`).
 - Severity-based deterministic governance reduces autonomy (`fully_autonomous → autonomous → limited_autonomous → advisor → observer`); emits `autonomy_change` verdict if reduced. Which breaches count and how far each one moves autonomy are operator settings (`MEASURE_SLO_AUTONOMY`, `MEASURE_THRESHOLD_AUTONOMY`, `MEASURE_AUTONOMY_*`; see `docs/upgrading-4.0.md`).
+- Since 5.0 both verdicts are `Verdict.to_dict` records: payload in `metadata.custom`, readable line in `subject.summary`, lineage as typed relations (see `docs/upgrading-5.0.md`).
 - Autonomy is a **one-way ratchet** — never restored without explicit human approval.
 - Quality scoring of agent outputs uses Instructor-backed structured LLM calls (`ModelEvaluator`).
 
