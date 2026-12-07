@@ -341,7 +341,7 @@ class TestOldestFirstAndTruncation:
         await module.process_cycle()
 
         assert core.lineage_reads == [v["id"] for v in verdicts]
-        assert len(core.queries) == 2  # one per sweep: nothing was narrowed
+        assert len(core.queries) == 2  # one query per sweep
 
     async def test_a_page_with_no_candidates_still_advances_the_cursor(self, breach):
         core = _Core([_at(breach, "vrd-1", _T0)])

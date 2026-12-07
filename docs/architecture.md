@@ -1032,10 +1032,11 @@ opensrm-jmy.6.
   stops short of its last `created_at`: the verdicts sharing that instant
   are left to the next read, which starts a microsecond before it (core
   compares the text producers wrote, and `13:00:00.5+00:00` sorts below
-  the bound `13:00:00.500000+00:00`). A full page all at one instant, or ending at or before the
-  cursor, is not read (`outcome_page_unadvanceable`), and a core that
-  does not echo the order (`order_not_applied`, older than 4.1.0) reads
-  nothing (opensrm-6imd). If core does not answer a lineage read
+  the bound `13:00:00.500000+00:00`). A full page all at one instant, or
+  ending at or before the cursor, is not read
+  (`outcome_page_unadvanceable`), and a core that does not echo the order
+  (`order_not_applied`, older than 4.1.0) reads nothing (opensrm-6imd).
+  If core does not answer a lineage read
   or a resolution (a transport failure or a 5xx), the sweep stops at
   that verdict and returns to it next cycle. A 4xx other than the 409
   below is core's answer for that verdict: it is logged and passed.

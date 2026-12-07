@@ -329,13 +329,13 @@ class LearnOutcomeModule:
             return page, cutoff
 
         # Core compares and orders created_at as text, so the verdicts that
-        # share the last one's are the page's tail.
+        # share the last verdict's created_at are the page's tail.
         last = page[-1].get("created_at") if isinstance(page[-1], dict) else None
         tail_at = _parse_timestamp(last)
         try:
             page_end = None if tail_at is None else tail_at - _BEFORE_TAIL
         except OverflowError:
-            page_end = None  # the first representable instant
+            page_end = None  # the tail is at the first representable instant
         head = list(page)
         while head and isinstance(head[-1], dict) and head[-1].get("created_at") == last:
             head.pop()
