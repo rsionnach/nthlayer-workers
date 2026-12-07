@@ -6,6 +6,25 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.0.0](https://github.com/rsionnach/nthlayer-workers/compare/v4.5.0...v5.0.0) (2026-12-07)
+
+
+### ⚠ BREAKING CHANGES
+
+* measure's verdicts no longer carry a top-level data key; readers of data.<key> must read metadata.custom.<key> and subject.summary.
+
+### Features
+
+* learn.outcome reads core oldest first (opensrm-6imd) ([3f21347](https://github.com/rsionnach/nthlayer-workers/commit/3f213470f24c8325c78add37d04272249579654a))
+* measure verdicts in the to_dict shape (opensrm-bdpr) ([95e84d7](https://github.com/rsionnach/nthlayer-workers/commit/95e84d7b48879508ddf4d570af84c4dbd594a225))
+* thresholds read the A1 §4.5 nthlayer_* series (opensrm-7pv8) ([0c882bc](https://github.com/rsionnach/nthlayer-workers/commit/0c882bcdae0002d2bfddfc8e0346e8de1b153392))
+
+
+### Documentation
+
+* advisory fixes from the opensrm-bdpr gate ([18bb98e](https://github.com/rsionnach/nthlayer-workers/commit/18bb98ee093675fa16c2ea80b360b752675229ec))
+* outcome sweeps need core 4.1.0 (opensrm-6imd) ([272a25e](https://github.com/rsionnach/nthlayer-workers/commit/272a25e4847e33ca852eaf6cde8db40dda6dca79))
+
 ## [4.5.0](https://github.com/rsionnach/nthlayer-workers/compare/v4.4.0...v4.5.0) (2026-11-30)
 
 
