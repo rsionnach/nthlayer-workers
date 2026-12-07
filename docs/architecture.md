@@ -1027,11 +1027,14 @@ opensrm-jmy.6.
 
   A sweep reads from its cursor to its age cutoff, oldest first, and
   moves the cursor to the end of the window it read, whether or not the
-  window held a candidate. Core serves `GET /verdicts` newest first and
-  at most 1000, so a full page has dropped the oldest: the window's end
-  is then halved towards the cursor until the page is not full, and the
-  cursor never passes a truncated page (`order=asc` in core would
-  replace this: opensrm-6imd). If core does not answer a lineage read
+  window held a candidate. It asks `GET /verdicts` for `order=asc`
+  (core 4.1.0, by `created_at` then `id`), at most 1000. A full page
+  ends at its last `created_at`: the verdicts sharing that instant are
+  left to the next read, which starts there because core's bounds are
+  inclusive. A full page all at one instant, or ending at or before the
+  cursor, is not read (`outcome_page_unadvanceable`), and a core that
+  does not echo the order (`order_not_applied`, older than 4.1.0) reads
+  nothing (opensrm-6imd). If core does not answer a lineage read
   or a resolution (a transport failure or a 5xx), the sweep stops at
   that verdict and returns to it next cycle. A 4xx other than the 409
   below is core's answer for that verdict: it is logged and passed.

@@ -82,15 +82,9 @@ def _resolves(descendant: dict, verdict_id: str) -> bool:
 # ---------------------------------------------------------------------------
 
 # The most verdicts core returns for one query (nthlayer-core server.py
-# LIMIT_CAP). Core serves newest first, so a page this long has dropped the
-# oldest of its window. order=asc in core would replace the narrowing
-# below [opensrm-6imd].
+# LIMIT_CAP). Asked for more, core answers with this many; it is also the size
+# of a page this sweep reads [opensrm-6imd].
 _PAGE_LIMIT = 1000
-# Queries one sweep may spend narrowing a truncated window.
-_MAX_NARROWINGS = 64
-# With no cursor there is no lower bound to halve towards, so the window's end
-# is stepped back from the cutoff by a span that starts here and doubles.
-_FIRST_STEP_BACK = timedelta(days=1)
 
 # Core's answer to a write whose id it already holds.
 _HTTP_CONFLICT = 409
@@ -291,51 +285,56 @@ class LearnOutcomeModule:
     async def _oldest_page(
         self, cursor: datetime | None, cutoff: datetime
     ) -> tuple[list[dict], datetime] | None:
-        """The oldest untruncated page from ``cursor``, oldest first, and where it ends.
+        """The oldest verdicts from ``cursor`` to ``cutoff``, oldest first, and where they end.
 
-        Core returns newest first and at most ``_PAGE_LIMIT``, so a full page
-        has dropped the oldest verdicts of its window. The window's end is
-        then brought down towards the cursor until the page is not full: the
-        verdicts next to the cursor are never passed over. None when core did
-        not answer or the window could not be narrowed.
+        Core serves them oldest first (``order=asc``: by ``created_at``, then
+        ``id``) and at most ``_PAGE_LIMIT`` [opensrm-6imd]. A page that is not
+        full is the whole window and ends at ``cutoff``. A full page may have
+        stopped part way through the verdicts of its last ``created_at``: they
+        are left for the next read, which starts at that instant because core's
+        bounds are inclusive, and the page ends there.
+
+        None when core did not answer, did not apply the order (a core older
+        than the parameter: ``order_not_applied``), or every verdict of a full
+        page shares one instant, which no cursor can step past.
         """
-        window_end = cutoff
-        step_back = _FIRST_STEP_BACK
-        for _ in range(_MAX_NARROWINGS):
-            result = await self.client.get_verdicts(
-                created_after=cursor.isoformat() if cursor else None,
-                created_before=window_end.isoformat(),
-                limit=_PAGE_LIMIT,
-            )
-            if not result.ok:
-                logger.warning("outcome_query_failed", status_code=result.status_code)
-                return None
-            page = result.data
-            if not isinstance(page, list):
-                # Not a page of verdicts: reading it as an empty window would
-                # move the cursor past everything in it.
-                logger.warning("outcome_query_unreadable", status_code=result.status_code)
-                return None
-            if len(page) < _PAGE_LIMIT:
-                return list(reversed(page)), window_end
-
-            if cursor is None:
-                try:
-                    window_end = cutoff - step_back
-                except OverflowError:
-                    break
-                step_back *= 2
-            elif window_end <= cursor:
-                break  # a full page inside one instant
-            else:
-                window_end = cursor + (window_end - cursor) / 2
-
-        logger.error(
-            "outcome_window_unnarrowable",
-            cursor=cursor.isoformat() if cursor else None,
-            window_end=window_end.isoformat(),
+        result = await self.client.get_verdicts(
+            created_after=cursor.isoformat() if cursor else None,
+            created_before=cutoff.isoformat(),
+            limit=_PAGE_LIMIT,
+            order="asc",
         )
-        return None
+        if not result.ok:
+            logger.warning(
+                "outcome_query_failed", status_code=result.status_code, error=result.error
+            )
+            return None
+        page = result.data
+        if not isinstance(page, list):
+            # Not a page of verdicts: reading it as an empty window would
+            # move the cursor past everything in it.
+            logger.warning("outcome_query_unreadable", status_code=result.status_code)
+            return None
+        if len(page) < _PAGE_LIMIT:
+            return page, cutoff
+
+        # Core compares and orders created_at as text, so the verdicts that
+        # share the last one's are the page's tail.
+        last = page[-1].get("created_at") if isinstance(page[-1], dict) else None
+        page_end = _parse_timestamp(last)
+        head = list(page)
+        while head and isinstance(head[-1], dict) and head[-1].get("created_at") == last:
+            head.pop()
+        # An end at or before the cursor would read this page again forever,
+        # or move the cursor back.
+        if page_end is None or not head or (cursor is not None and page_end <= cursor):
+            logger.error(
+                "outcome_page_unadvanceable",
+                cursor=cursor.isoformat() if cursor else None,
+                created_at=last,
+            )
+            return None
+        return head, page_end
 
     async def _examine(self, verdict: dict, *, expire: bool) -> _Step:
         """Read one pending verdict's lineage and record what it shows."""
