@@ -278,7 +278,8 @@ Since 5.0.0 (opensrm-bdpr) every verdict measure sends is
 `measure/verdict_shape.py`: values in `metadata.custom`, the human line in
 `subject.summary`, the evaluated assessment as an `evidence` relation
 (`parent_ids` empty), and an `autonomy_change`'s breaches as `cause`
-relations and, until core reads relations (opensrm-hq2z), in `parent_ids`.
+relations and, until core reads relations (opensrm-gz58; opensrm-hq2z drops
+the copy), in `parent_ids`.
 Keys per verdict: `docs/upgrading-5.0.md`.
 
 State shape: `{slo_status: {slo_key: "breach"|"healthy"},
