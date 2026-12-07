@@ -6,10 +6,10 @@ an id and a creation time. ``_Core`` adds to ``_FakeCore`` the three behaviours
 of nthlayer-core these sweeps depend on, each read from core's source rather
 than from learn:
 
-- ``GET /verdicts`` (``store.py`` ``query_verdicts``): ``created_at >=
+- ``GET /verdicts`` (``store.py`` ``query_verdicts``, core 4.1.0): ``created_at >=
   created_after`` and ``created_at <= created_before``, both inclusive,
-  ``ORDER BY created_at DESC LIMIT ?``: newest first, so a page that hits the
-  limit has dropped the oldest. The comparison is on text: the column holds
+  ``ORDER BY created_at <dir>, id <dir> LIMIT ?`` with ``<dir>`` from
+  ``order`` (``asc`` or ``desc``, default ``desc``). The comparison is on text: the column holds
   ``created_at`` as the producer sent it and each bound is normalised by
   ``_normalise_timestamp``. Every stamp here is the ``+00:00`` ISO form that
   measure writes, for which text order is time order. ``server.py`` caps ``limit`` at ``LIMIT_CAP``
@@ -26,9 +26,10 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 import structlog
-from nthlayer_common.api_client import APIResult
+from nthlayer_common.api_client import APIResult, CoreAPIClient
 
 from nthlayer_workers.learn.worker import LearnOutcomeModule
 from tests.learn.test_outcome_absent_key import _FakeCore, _measure_verdicts, _ok
@@ -72,9 +73,14 @@ class _Core(_FakeCore):
         self.lineage_down = False
         self.outcome_down = False
 
-    async def get_verdicts(self, *, created_after=None, created_before=None, limit=100, **_) -> APIResult:
+    async def get_verdicts(
+        self, *, created_after=None, created_before=None, limit=100, order=None, **_
+    ) -> APIResult:
         assert limit <= _CORE_LIMIT_CAP
-        self.queries.append({"created_after": created_after, "created_before": created_before})
+        assert order in (None, "asc", "desc")  # common raises on anything else
+        self.queries.append(
+            {"created_after": created_after, "created_before": created_before, "order": order}
+        )
         # Core compares text: created_at as its producer sent it against the
         # bound normalised to an ISO string, and orders by that text.
         after = None if created_after is None else _core_normalised(created_after)
@@ -84,7 +90,7 @@ class _Core(_FakeCore):
             if (after is None or v["created_at"] >= after)
             and (before is None or v["created_at"] <= before)
         ]
-        rows.sort(key=lambda v: v["created_at"], reverse=True)
+        rows.sort(key=lambda v: (v["created_at"], v["id"]), reverse=order != "asc")
         return _ok(rows[:limit])
 
     async def get_descendants(self, verdict_id: str) -> APIResult:
@@ -335,7 +341,7 @@ class TestOldestFirstAndTruncation:
         await module.process_cycle()
 
         assert core.lineage_reads == [v["id"] for v in verdicts]
-        assert len(core.queries) == 2  # one per sweep: nothing was narrowed
+        assert len(core.queries) == 2  # one query per sweep
 
     async def test_a_page_with_no_candidates_still_advances_the_cursor(self, breach):
         core = _Core([_at(breach, "vrd-1", _T0)])
@@ -348,20 +354,22 @@ class TestOldestFirstAndTruncation:
         assert _instant((await module.get_state())["cursor"]) == clock.now - timedelta(hours=1)
 
     async def test_a_full_page_inside_one_instant_is_not_passed(self, breach):
-        """More than a page of verdicts sharing one created_at cannot be
-        narrowed. The cursor stays behind them rather than dropping some."""
+        """A page of verdicts sharing one created_at, and no cursor: no cursor
+        can step past them without dropping some. Nothing is read, no cursor
+        is set, and every cycle says so [opensrm-6imd]."""
         verdicts = [_at(breach, f"vrd-{n:05d}", _T0) for n in range(_CORE_LIMIT_CAP)]
         core = _Core(verdicts)
         clock = _Clock(_T0 + timedelta(hours=3))
         module = _module(core, clock, expiry_threshold_days=0)
 
-        for _ in range(4):
-            await module.process_cycle()
-            clock.now += timedelta(minutes=1)
+        with structlog.testing.capture_logs() as logs:
+            for _ in range(4):
+                await module.process_cycle()
+                clock.now += timedelta(minutes=1)
 
         assert core.lineage_reads == []
-        cursor = (await module.get_state()).get("cursor")
-        assert cursor is None or _instant(cursor) <= _T0
+        assert await module.get_state() == {}
+        assert [e["event"] for e in logs] == ["outcome_page_unadvanceable"] * 4
 
 
 class TestExpiryCap:
@@ -720,44 +728,56 @@ class TestTheCursorNeverMovesBack:
         assert await module.get_state() == {"cursor": cursor.isoformat()}
 
 
-class TestNarrowingWithNoCursor:
-    async def test_stepping_back_past_the_first_representable_date_gives_up(self, breach):
-        """No cursor and a full page however far back the window ends: the
-        step back runs out of calendar. Nothing is read and no cursor is set."""
-        verdicts = [
-            {**breach, "id": f"vrd-{n:05d}", "created_at": "0001-01-01T00:00:00+00:00"}
-            for n in range(_CORE_LIMIT_CAP)
-        ]
-        core = _Core(verdicts)
-        module = _module(core, _Clock(_T0), expiry_threshold_days=0)
+class TestFullPages:
+    """Core serves oldest first [opensrm-6imd]; a full page ends at its last instant."""
 
-        with structlog.testing.capture_logs() as logs:
-            await module.process_cycle()
+    async def test_every_page_is_asked_for_oldest_first(self, breach):
+        core = _Core([_at(breach, "vrd-1", _T0)])
+        module = _module(core, _Clock(_T0 + timedelta(days=30)))
 
-        assert core.lineage_reads == []
-        assert await module.get_state() == {}
-        assert [e["event"] for e in logs] == ["outcome_window_unnarrowable"]
+        await module.process_cycle()
 
-    async def test_a_first_run_over_a_long_backlog_starts_at_its_old_end(self, breach):
-        """30 days of verdicts and no cursor: one step back of a day leaves the
-        page full, so the step has to grow until the window's end is early
-        enough. The first window that is not full may be empty (it ends
-        before the backlog begins); the cycle after it reads from there."""
-        step = timedelta(days=30) / 3000
-        verdicts = [_at(breach, f"vrd-{n:05d}", _T0 + n * step) for n in range(3000)]
-        core = _Core(verdicts)
-        clock = _Clock(_T0 + timedelta(days=31))
+        assert [q["order"] for q in core.queries] == ["asc", "asc"]
+
+    async def test_a_tie_cut_by_the_page_is_read_next_cycle_once(self, breach):
+        """998 verdicts, then five sharing one instant: the page of 1000 cuts
+        the five after two. All five are left to the next read, so none is
+        dropped and none is read twice."""
+        tied_at = _T0 + timedelta(hours=1)
+        older = [_at(breach, f"vrd-a{n:04d}", _T0 + n * timedelta(seconds=1)) for n in range(998)]
+        tied = [_at(breach, f"vrd-b{n}", tied_at) for n in range(5)]
+        core = _Core(older + tied)
+        clock = _Clock(_T0 + timedelta(days=1))
         module = _module(core, clock, expiry_threshold_days=0)
+
+        await module.process_cycle()
+        assert core.lineage_reads == [v["id"] for v in older]
+        assert _instant((await module.get_state())["cursor"]) == tied_at - timedelta(microseconds=1)
+
+        await module.process_cycle()
+        assert core.lineage_reads == [v["id"] for v in older + tied]
+
+    @pytest.mark.parametrize("stamp", [
+        "2026-11-01T13:00:00.5+00:00",  # RFC 3339: a fraction of any length
+        "2026-11-01T13:00:00+0000",     # ISO 8601 basic offset
+    ])
+    async def test_a_cut_tail_written_otherwise_than_isoformat_is_not_passed(self, breach, stamp):
+        """Core compares created_at as text, as its producer wrote it. A tail
+        stamped 13:00:00.5+00:00 sorts below 13:00:00.500000+00:00, so a next
+        read starting at the tail's own rendered instant would miss it."""
+        older = [_at(breach, f"vrd-a{n:04d}", _T0 + n * timedelta(seconds=1)) for n in range(998)]
+        tied = [{**breach, "id": f"vrd-b{n}", "created_at": stamp} for n in range(5)]
+        core = _Core(older + tied)
+        module = _module(core, _Clock(_T0 + timedelta(days=1)), expiry_threshold_days=0)
 
         for _ in range(2):
             await module.process_cycle()
-            clock.now += timedelta(minutes=1)
 
-        assert 0 < len(core.lineage_reads) < _CORE_LIMIT_CAP
-        assert core.lineage_reads == [v["id"] for v in verdicts[:len(core.lineage_reads)]]
+        assert [vid for vid in core.lineage_reads if vid.startswith("vrd-b")] == [v["id"] for v in tied]
 
     async def test_a_full_page_at_the_cursors_own_instant_is_given_up_on(self, breach):
-        """Nothing left to halve: the page is not processed and the cursor stays."""
+        """Every verdict of the page shares the cursor's instant: no cursor
+        steps past them. The page is not processed and the cursor stays."""
         verdicts = [_at(breach, f"vrd-{n:05d}", _T0) for n in range(_CORE_LIMIT_CAP)]
         core = _Core(verdicts)
         module = _module(core, _Clock(_T0 + timedelta(hours=3)), expiry_threshold_days=0)
@@ -768,7 +788,117 @@ class TestNarrowingWithNoCursor:
 
         assert core.lineage_reads == []
         assert await module.get_state() == {"cursor": _T0.isoformat()}
-        assert [e["event"] for e in logs] == ["outcome_window_unnarrowable"]
+        assert [e["event"] for e in logs] == ["outcome_page_unadvanceable"]
+
+    async def test_a_page_ending_at_or_before_the_cursor_does_not_move_it_back(self, breach):
+        """Core orders the text: 13:00+02:00 sorts after 12:30+00:00 and is
+        11:00 UTC, before the cursor. Moving there would read the page again."""
+        cursor = _T0
+        verdicts = [_at(breach, f"vrd-{n:05d}", _T0 + timedelta(minutes=30)) for n in range(999)]
+        verdicts.append({**breach, "id": "vrd-last", "created_at": "2026-11-01T13:00:00+02:00"})
+        core = _Core(verdicts)
+        module = _module(core, _Clock(_T0 + timedelta(days=1)), expiry_threshold_days=0)
+        await module.restore_state({"cursor": cursor.isoformat()})
+
+        with structlog.testing.capture_logs() as logs:
+            await module.process_cycle()
+
+        assert core.lineage_reads == []
+        assert await module.get_state() == {"cursor": cursor.isoformat()}
+        assert [e["event"] for e in logs] == ["outcome_page_unadvanceable"]
+
+    async def test_a_tail_one_microsecond_above_the_cursor_is_not_passed(self, breach):
+        """999 verdicts at the cursor's instant and the page's last a microsecond
+        later: the page would end at the cursor itself, so the next read would
+        return this page again. It is not read, and the cursor stays."""
+        at_cursor = [_at(breach, f"vrd-a{n:04d}", _T0) for n in range(999)]
+        tail = [_at(breach, f"vrd-b{n}", _T0 + timedelta(microseconds=1)) for n in range(2)]
+        core = _Core(at_cursor + tail)
+        module = _module(core, _Clock(_T0 + timedelta(days=1)), expiry_threshold_days=0)
+        await module.restore_state({"cursor": _T0.isoformat()})
+
+        with structlog.testing.capture_logs() as logs:
+            await module.process_cycle()
+
+        assert core.lineage_reads == []
+        assert await module.get_state() == {"cursor": _T0.isoformat()}
+        assert [e["event"] for e in logs] == ["outcome_page_unadvanceable"]
+
+    @pytest.mark.parametrize("last", [
+        "junk",
+        {"id": "vrd-last", "created_at": "not-a-time"},
+        # One microsecond before it is not a datetime.
+        {"id": "vrd-last", "created_at": "0001-01-01T00:00:00+00:00"},
+    ])
+    async def test_a_full_page_whose_last_row_has_no_time_is_not_passed(self, breach, last):
+        page = [_at(breach, f"vrd-{n:05d}", _T0 + n * timedelta(seconds=1)) for n in range(999)]
+        core = _Core([])
+        module = _module(core, _Clock(_T0 + timedelta(days=1)), expiry_threshold_days=0)
+        module.client.get_verdicts = AsyncMock(return_value=_ok([*page, last]))
+
+        with structlog.testing.capture_logs() as logs:
+            await module.process_cycle()
+
+        assert core.lineage_reads == []
+        assert await module.get_state() == {}
+        assert [e["event"] for e in logs] == ["outcome_page_unadvanceable"]
+
+    async def test_a_row_that_is_not_a_verdict_inside_the_tail_ends_it(self, breach):
+        """The tie at the page's end is trimmed back to the first row that is
+        not a verdict; that row is passed over like any other."""
+        page = [_at(breach, f"vrd-{n:05d}", _T0 + n * timedelta(seconds=1)) for n in range(998)]
+        last = _at(breach, "vrd-last", _T0 + timedelta(hours=1))
+        core = _Core([*page, last])
+        module = _module(core, _Clock(_T0 + timedelta(days=1)), expiry_threshold_days=0)
+        module.client.get_verdicts = AsyncMock(return_value=_ok([*page, "junk", last]))
+
+        await module.process_cycle()
+
+        assert core.lineage_reads == [v["id"] for v in page]
+        assert _instant((await module.get_state())["cursor"]) == _T0 + timedelta(hours=1) - timedelta(microseconds=1)
+
+    async def test_a_first_run_over_a_long_backlog_starts_at_its_old_end(self, breach):
+        """3000 verdicts and no cursor: the first page is the oldest 1000."""
+        step = timedelta(days=30) / 3000
+        verdicts = [_at(breach, f"vrd-{n:05d}", _T0 + n * step) for n in range(3000)]
+        core = _Core(verdicts)
+        module = _module(core, _Clock(_T0 + timedelta(days=31)), expiry_threshold_days=0)
+
+        await module.process_cycle()
+
+        assert core.lineage_reads == [v["id"] for v in verdicts[:999]]
+        assert core.queries[0]["created_after"] is None
+
+
+class TestACoreOlderThanTheOrderParameter:
+    async def test_a_page_without_the_order_echo_is_not_read(self, breach):
+        """nthlayer-common 5.16.0 checks X-Verdict-Order; a core older than
+        4.1.0 ignores ``order`` and sends no echo. Its newest-first page
+        must not be read as oldest first: nothing is examined and the
+        cursor stays [opensrm-6imd]."""
+        verdicts = [_at(breach, f"vrd-{n}", _T0 + n * timedelta(minutes=1)) for n in range(3)]
+        lineage_reads: list[str] = []
+
+        def _old_core(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/verdicts":
+                return httpx.Response(200, json=list(reversed(verdicts)))
+            lineage_reads.append(request.url.path)
+            return httpx.Response(200, json=[])
+
+        client = CoreAPIClient(base_url="http://core")
+        client._client = httpx.AsyncClient(
+            transport=httpx.MockTransport(_old_core), base_url="http://core"
+        )
+        module = LearnOutcomeModule(client=client, clock=_Clock(_T0 + timedelta(days=1)))
+        await module.restore_state({"cursor": _T0.isoformat()})
+
+        with structlog.testing.capture_logs() as logs:
+            await module.process_cycle()
+
+        assert lineage_reads == []
+        assert await module.get_state() == {"cursor": _T0.isoformat()}
+        failures = [e for e in logs if e["event"] == "outcome_query_failed"]
+        assert [e["error"] for e in failures] == ["order_not_applied", "order_not_applied"]
 
 
 class TestLineageSignals:

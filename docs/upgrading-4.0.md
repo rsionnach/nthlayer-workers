@@ -157,6 +157,27 @@ from the A1 counters, by the measure module and by `evaluate-once`.
 Not changed: the `reversal_rate` judgment SLO type, the manifest keys that
 declare it, and the SLO's name in verdicts and alerts.
 
+## 4.6: outcome sweeps read oldest first, with nthlayer-core 4.1.0
+
+learn.outcome's two sweeps (resolution and expiry) now ask core for
+verdicts oldest first, `GET /verdicts?order=asc`, instead of reading
+newest-first pages and narrowing a full one by halving (opensrm-6imd).
+
+- **Upgrade core to 4.1.0 first.** Core 4.0.x ignores `order` and serves
+  newest first. nthlayer-common 5.16.0 sees that core did not echo
+  `X-Verdict-Order` and refuses the page, so against an older core both
+  sweeps read nothing: no outcome is resolved or expired, and each cycle
+  logs `outcome_query_failed` at warning with `error: order_not_applied`.
+  The cursors stay where they are, and the sweeps resume where they left
+  off once core is upgraded.
+- A full page whose verdicts cannot move the cursor (every one at the
+  same `created_at`, the last with no readable time, or ending within a
+  microsecond of the cursor) logs `outcome_page_unadvanceable` at error
+  every cycle, and the sweep stays put rather than skipping verdicts.
+  Short of an unreadable time, that takes 1000 verdicts within a
+  microsecond or two.
+- Requires nthlayer-common 5.16.0.
+
 ## 4.6: judgment thresholds read the `nthlayer_*` series
 
 The threshold sampler reads three series by the names OpenSRM Addendum A1
