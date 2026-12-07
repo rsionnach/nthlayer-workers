@@ -157,6 +157,44 @@ from the A1 counters, by the measure module and by `evaluate-once`.
 Not changed: the `reversal_rate` judgment SLO type, the manifest keys that
 declare it, and the SLO's name in verdicts and alerts.
 
+## 4.6: judgment thresholds read the `nthlayer_*` series
+
+The threshold sampler reads three series by the names OpenSRM Addendum A1
+§4.5 gives them, and no longer by their `gen_ai_*` names (opensrm-7pv8). A1
+rule N1 reserves `gen_ai_` for upstream GenAI conventions; a series OpenSRM
+defines uses `nthlayer_`.
+
+| Threshold bound | Before | Now |
+|---|---|---|
+| `calibration.maximum_expected_calibration_error` | `gen_ai_calibration_ece` | `nthlayer_calibration_ece` |
+| `calibration.maximum_brier_score` | `gen_ai_calibration_brier` | `nthlayer_calibration_brier` |
+| `feedback_latency.maximum_p50` / `maximum_p90` | `gen_ai_feedback_latency_seconds` | `nthlayer_feedback_latency_seconds` |
+
+Kinds, labels, quantiles and windows are unchanged: the calibration gauges
+still carry `service`, `bins` and `window`, and feedback latency is still a
+histogram read through its `_bucket` series over 30 days.
+
+- **Export the new names.** There is no fallback. A series still exported
+  as `gen_ai_*` is read as no data: the bound is not evaluable (`no_data`),
+  so it can neither breach nor recover, and never reaches the autonomy
+  ratchet. Nothing errors.
+- **Check the cut-over.** For each service with a judgment threshold,
+  query `nthlayer_calibration_ece{service="<svc>"}` (and
+  `nthlayer_feedback_latency_seconds_bucket{service="<svc>"}` for a
+  latency bound) in Prometheus and confirm it returns a series. A missed
+  rename shows as a `no_data` sample whose reason reads
+  `no nthlayer_calibration_ece series with …` (or
+  `no nthlayer_feedback_latency_seconds_bucket series with …`).
+- **Earlier releases are affected too.** The names come from
+  nthlayer-common's `THRESHOLD_SERIES`, which changed in common 5.15.0.
+  Workers 4.4 and 4.5 accept any common below 6, so a fresh install of
+  either resolves 5.15.0 or later and reads the new names. To keep reading
+  the old names on 4.4 or 4.5, pin `nthlayer-common<5.15`.
+- This release declares `nthlayer-common>=5.15.0`, so the names follow
+  from the workers version alone; it cannot read the old names.
+- nthlayer-generate 5.0.0's judgment recording rules use the same names
+  (nthlayer-common's `docs/upgrading-5.15.md`).
+
 ## 4.5: worker state survives a restart, with nthlayer-core 4.0.13
 
 Every worker module saves its state to core after each cycle and restores it
