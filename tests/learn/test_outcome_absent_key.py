@@ -5,12 +5,19 @@ Core reads a verdict with no ``outcome``, a null ``outcome`` or no
 ``update_verdict_outcome``: ``content_dict.get("outcome") or {}`` then
 ``.get("status", "pending")``, and the SQL
 ``IFNULL(json_extract(content, '$.outcome.status'), 'pending')``). Measure's
-verdicts are stored as sent and carry no ``outcome`` key, so learn has to read
-them the same way or it never resolves them.
+verdicts before workers 5.0.0 are stored as sent and carry no ``outcome`` key,
+so learn has to read them the same way or it never resolves them. Since 5.0.0
+(opensrm-bdpr) measure sends the ``to_dict`` shape, whose ``outcome`` is
+pending; core keeps the older verdicts, so both are tested.
 
 Fixture provenance: the measure verdicts here are produced by running the real
 ``MeasureModule`` and capturing what it hands to ``submit_verdict``; nothing is
-hand-shaped to match learn. The ``outcome_resolution`` verdict is the dict core
+hand-shaped to match learn. The stored legacy verdicts carry those ids and
+values in the flat shape workers 4.x wrote, keys as built at
+``0c882bc:src/nthlayer_workers/measure/worker.py`` (the breach: ``parent_ids``
+``[evaluation id]`` and ``data`` slo_name, slo_key, severity, judgment_type,
+target, current_value; the autonomy_change: ``parent_ids`` the breach ids and
+``data`` previous_level, new_level, breaching_slo_count, reason). The ``outcome_resolution`` verdict is the dict core
 builds in ``server.py`` ``post_verdict_outcome``.
 """
 
@@ -36,11 +43,28 @@ def _ok(data=None, status_code=200):
     return APIResult(ok=True, status_code=status_code, data=data if data is not None else {})
 
 
-async def _measure_verdicts() -> dict[str, dict]:
+SHAPES = ["to_dict", "stored_legacy"]
+
+
+def _as_stored_legacy(verdict: dict) -> dict:
+    """The same verdict in the flat shape workers 4.x sent (no ``outcome``)."""
+    custom = dict(verdict["metadata"]["custom"])
+    if verdict["type"] == "autonomy_change":
+        custom["reason"] = verdict["subject"]["summary"]
+        parents = list(verdict["parent_ids"])
+    else:
+        parents = [r["id"] for r in verdict["relations"] if r["kind"] == "evidence"]
+    return {"id": verdict["id"], "created_at": verdict["created_at"],
+            "type": verdict["type"], "service": verdict["service"],
+            "parent_ids": parents, "data": custom}
+
+
+async def _measure_verdicts(shape: str = "to_dict") -> dict[str, dict]:
     """Run one breaching MeasureModule cycle; return its verdicts by type.
 
     The dicts are the envelope ``data`` measure submits, which is what core
-    stores and what ``GET /verdicts`` returns.
+    stores and what ``GET /verdicts`` returns; with ``stored_legacy``, the
+    same verdicts as workers 4.x stored them.
     """
     with patch("nthlayer_workers.measure.worker.PrometheusProvider") as prov_cls:
         prov = AsyncMock()
@@ -62,6 +86,9 @@ async def _measure_verdicts() -> dict[str, dict]:
 
     by_type = {v["type"]: v for v in sent}
     assert set(by_type) == {"quality_breach", "autonomy_change"}
+    assert shape in SHAPES, shape
+    if shape == "stored_legacy":
+        return {t: _as_stored_legacy(v) for t, v in by_type.items()}
     return by_type
 
 
@@ -79,17 +106,27 @@ def _learn_client(verdicts: list[dict], descendants: list[dict] | None = None) -
     return client
 
 
+@pytest.fixture(params=SHAPES)
+def shape(request) -> str:
+    assert len(SHAPES) == 2
+    return request.param
+
+
 class TestMeasureVerdictsAreResolved:
-    async def test_measure_verdicts_carry_no_outcome_key(self):
-        """The premise of the bead. If measure starts writing an outcome, the
-        tests below stop exercising the absent-key path: move them to a
-        hand-built absent-key verdict before deleting this one."""
-        verdicts = await _measure_verdicts()
+    async def test_stored_legacy_measure_verdicts_carry_no_outcome_key(self):
+        """The premise of the bead: the stored_legacy cases below exercise
+        the absent-key path only while this holds."""
+        verdicts = await _measure_verdicts("stored_legacy")
         assert [t for t, v in verdicts.items() if "outcome" in v] == []
 
+    async def test_measure_verdicts_now_carry_a_pending_outcome(self):
+        verdicts = await _measure_verdicts()
+        assert {t: v["outcome"]["status"] for t, v in verdicts.items()} == {
+            "quality_breach": "pending", "autonomy_change": "pending"}
+
     @pytest.mark.parametrize("verdict_type", ["quality_breach", "autonomy_change"])
-    async def test_measure_verdict_past_threshold_is_expired(self, verdict_type):
-        verdict = _aged((await _measure_verdicts())[verdict_type], days=10)
+    async def test_measure_verdict_past_threshold_is_expired(self, shape, verdict_type):
+        verdict = _aged((await _measure_verdicts(shape))[verdict_type], days=10)
         client = _learn_client([verdict])
 
         await LearnOutcomeModule(client=client, expiry_threshold_days=7).process_cycle()
@@ -99,8 +136,8 @@ class TestMeasureVerdictsAreResolved:
         assert verdict_id == verdict["id"]
         assert resolution["outcome_status"] == "expired"
 
-    async def test_measure_breach_is_confirmed_by_downstream_execution(self):
-        verdict = _aged((await _measure_verdicts())["quality_breach"], hours=2)
+    async def test_measure_breach_is_confirmed_by_downstream_execution(self, shape):
+        verdict = _aged((await _measure_verdicts(shape))["quality_breach"], hours=2)
         client = _learn_client(
             [verdict],
             descendants=[{"id": "vrd-exec", "type": "execution", "outcome": {"status": "confirmed"}}],
@@ -113,17 +150,19 @@ class TestMeasureVerdictsAreResolved:
         assert verdict_id == verdict["id"]
         assert resolution["outcome_status"] == "confirmed"
         assert resolution["path"] == "lineage"
-        # Measure verdicts express no confidence, so the signal has no delta.
         signal = client.submit_assessment.call_args[0][0]["data"]
         assert signal["kind"] == "calibration_signal"
         assert signal["data"]["verdict_type"] == "quality_breach"
-        assert signal["data"]["calibration_delta"] is None
+        # A stored legacy verdict expresses no confidence, so its signal has
+        # no delta; a 5.0 verdict's judgment is certain (1.0) and confirmed.
+        expected = {"stored_legacy": None, "to_dict": 0.0}[shape]
+        assert signal["data"]["calibration_delta"] == expected
 
-    async def test_young_measure_verdict_is_examined_and_left_pending(self):
+    async def test_young_measure_verdict_is_examined_and_left_pending(self, shape):
         """Pending but neither resolvable nor expired: the lineage is looked
         up once, nothing is written, and the cursor moves past it (to the end
         of the window read, opensrm-lpbi)."""
-        verdict = _aged((await _measure_verdicts())["quality_breach"], hours=2)
+        verdict = _aged((await _measure_verdicts(shape))["quality_breach"], hours=2)
         client = _learn_client([verdict])
 
         module = LearnOutcomeModule(client=client, expiry_threshold_days=7)

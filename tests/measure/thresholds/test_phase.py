@@ -89,8 +89,11 @@ async def test_breach_emits_assessment_and_one_high_verdict():
     # The second, unchanged outcome inside the heartbeat is not re-emitted.
     assert len(evals) == 1 and evals[0]["data"]["outcome"]["status"] == "breach"
     assert len(_breaches(v)) == 1
-    assert _breaches(v)[0]["data"]["severity"] == "high"
-    assert _breaches(v)[0]["parent_ids"] == [evals[0]["id"]]
+    assert _breaches(v)[0]["metadata"]["custom"]["severity"] == "high"
+    # The evaluated assessment is evidence, never a parent (opensrm-bdpr).
+    assert _breaches(v)[0]["relations"] == [
+        {"kind": "evidence", "id": evals[0]["id"], "target_kind": "assessment"}]
+    assert _breaches(v)[0]["parent_ids"] == []
 
 
 async def test_high_ece_breaches_only_the_ece_bound():
@@ -289,12 +292,14 @@ async def test_breach_verdict_names_its_breaching_bounds_and_summarises():
     m, prov, a, v = _module([0.12, 0.01], _manifests(("svc", [entry])))  # ECE then Brier
     await _cycles(m, prov, 1)
     (breach,) = _breaches(v)
-    data = breach["data"]
+    data = breach["metadata"]["custom"]
     # Only the breaching bound; the within Brier bound is not listed.
     assert data["breaching_bounds"] == [
         {"bound": "maximum_expected_calibration_error", "measured": 0.12, "limit": 0.05}]
-    assert data["summary"] == (
+    # The human-readable line is the subject's summary, not a payload value.
+    assert breach["subject"]["summary"] == (
         "calibration threshold breach on svc: maximum_expected_calibration_error 0.12 > 0.05")
+    assert "summary" not in data
     # Existing fields are kept; SLO fields are not faked.
     assert data["threshold_key"] == a[0]["data"]["threshold_key"]
     assert (data["threshold_type"], data["severity"]) == ("calibration", "high")
@@ -345,7 +350,7 @@ async def test_the_breaches_log_names_keys_and_services():
     m, prov, a, v = _module([0.2, 0.2], _manifests(("b", [_CAL]), ("a", [_CAL])))
     with structlog.testing.capture_logs() as logs:
         await _cycles(m, prov, 1)
-    keys = sorted(x["data"]["threshold_key"] for x in _breaches(v))
+    keys = sorted(x["metadata"]["custom"]["threshold_key"] for x in _breaches(v))
     (event,) = [e for e in logs if e["event"] == "threshold_breaches"]
     assert (event["count"], sorted(event["keys"]), event["services"]) == (len(keys), keys, ["a", "b"])
     assert len(keys) == 2
@@ -367,7 +372,7 @@ def _with_slo_breach(m, prov):
 
 
 def _slo_breaches(verdicts):
-    return [x["data"].get("slo_name") for x in _breaches(verdicts) if "slo_name" in x["data"]]
+    return [x["metadata"]["custom"].get("slo_name") for x in _breaches(verdicts) if "slo_name" in x["metadata"]["custom"]]
 
 
 async def test_failed_breach_verdict_refires_next_cycle():
@@ -474,7 +479,7 @@ async def test_corrupt_restored_state_does_not_stop_the_cycle(threshold_state):
     await m.restore_state({"slo_status": {}, "threshold_state": threshold_state})
     await _cycles(m, prov, 1)
     assert _slo_breaches(v) == ["rr"]
-    assert any(x["data"].get("threshold_type") == "calibration" for x in _breaches(v))
+    assert any(x["metadata"]["custom"].get("threshold_type") == "calibration" for x in _breaches(v))
     assert all(isinstance(st, dict) and isinstance(st.get("service"), str)
                for st in m._threshold_state.values())
     assert "svc:calibration:abc" not in m._threshold_state
@@ -620,7 +625,7 @@ def test_signature_includes_per_segment_status_and_reason(a_segments, b_segments
 
 async def test_a_firing_breach_always_emits_its_parent_assessment():
     """Even with the same signature as the last emission and inside the
-    heartbeat: the verdict's parent_ids must name an assessment from this run."""
+    heartbeat: the verdict's evidence must name an assessment from this run."""
     m, prov, a, v = _module([0.2, 0.2], _manifests(("svc", [_CAL])))
     await _cycles(m, prov, 1)
     key = threshold_key("svc", threshold_from_v2_entry(_CAL))
@@ -628,7 +633,7 @@ async def test_a_firing_breach_always_emits_its_parent_assessment():
     await _cycles(m, prov, 1)
     evals, breaches = _evals(a), _breaches(v)
     assert len(evals) == 2 and len(breaches) == 2
-    assert breaches[1]["parent_ids"] == [evals[1]["id"]]
+    assert [r["id"] for r in breaches[1]["relations"]] == [evals[1]["id"]]
 
 
 async def test_the_phase_runs_on_its_own_interval():

@@ -30,6 +30,7 @@ from nthlayer_workers.measure.thresholds.state import (
     bounds_digest,
     threshold_key,
 )
+from nthlayer_workers.measure.verdict_shape import threshold_breach_verdict
 
 logger = structlog.get_logger()
 
@@ -292,7 +293,7 @@ async def _evaluate(
             last_signature, last_emitted_at = signature, now
         else:
             # Not recorded as emitted, so the next run emits again. A breach
-            # still raises its verdict, whose parent_ids then name an
+            # still raises its verdict, whose evidence relation then names an
             # assessment core did not store.
             logger.warning("threshold_assessment_submit_failed", service=service, key=key,
                            assessment_id=assessment_id, status_code=result.status_code)
@@ -300,16 +301,12 @@ async def _evaluate(
     if fire:
         breach_id = f"vrd-tbreach-{service}-{t.type}-{uuid.uuid4().hex[:8]}"
         breaching_bounds, summary = breach_readout(service, outcome)
-        verdict = {
-            "id": breach_id,
-            "created_at": datetime.now(UTC).isoformat(),
-            "type": "quality_breach",
-            "service": service,
-            "parent_ids": [assessment_id],
-            "data": {"threshold_key": key, "threshold_type": t.type,
-                     "severity": THRESHOLD_BREACH_SEVERITY, "outcome": outcome.to_dict(),
-                     "breaching_bounds": breaching_bounds, "summary": summary},
-        }
+        verdict = threshold_breach_verdict(
+            verdict_id=breach_id, service=service, threshold_key=key,
+            threshold_type=t.type, severity=THRESHOLD_BREACH_SEVERITY,
+            outcome=outcome.to_dict(), breaching_bounds=breaching_bounds,
+            summary=summary, assessment_id=assessment_id,
+        )
         sent = await client.submit_verdict(wrap_verdict(verdict, component="measure"))
         if not sent.ok:
             # Keep the previous state, so the next run sees the same
