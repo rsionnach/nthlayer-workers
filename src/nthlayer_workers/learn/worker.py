@@ -88,8 +88,10 @@ _PAGE_LIMIT = 1000
 # A page cut part way through an instant ends this far before it. Core compares
 # created_at as text, as its producer wrote it, and a stamp like 13:00:00.5+00:00
 # sorts below 13:00:00.500000+00:00, the bound that instant renders to: a
-# bound at the instant itself would pass over such a tail for good. Any
-# rendering of an earlier instant sorts below every rendering of a later one.
+# bound at the instant itself would pass over such a tail for good. In ISO 8601
+# with a T separator, a rendering of an earlier instant sorts below every
+# rendering of a later one; a stamp written with a space (str(datetime)) sorts
+# below any T-form bound on its date and is not covered.
 _BEFORE_TAIL = timedelta(microseconds=1)
 
 # Core's answer to a write whose id it already holds.
@@ -299,7 +301,7 @@ class LearnOutcomeModule:
         stopped part way through the verdicts of its last ``created_at``: they
         are left for the next read, and the page ends just before their
         instant (``_BEFORE_TAIL``), so the next read, inclusive, starts below
-        them however their time is written.
+        them in any ISO 8601 form with a T separator.
 
         None when core did not answer, did not apply the order (a core older
         than the parameter: ``order_not_applied``), or a full page cannot move
