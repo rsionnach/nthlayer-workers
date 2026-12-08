@@ -297,6 +297,12 @@ class TestAResolvedVerdictIsLeftAlone:
         core = _Core([breach, change])
         await core.resolve_outcome(change["id"], {"outcome_status": "expired"})
         core.posts.clear()
+        # The premise: the change's resolution record is in the breach's
+        # lineage. Without it the breach expires whether or not learn tells
+        # the two records apart, and the test would prove nothing.
+        assert change["parent_ids"] == [breach["id"]]
+        lineage = (await _FakeCore.get_descendants(core, breach["id"])).data
+        assert f"out-{change['id']}" in {d["id"] for d in lineage}
         module = _module(core, _Clock(_T0 + timedelta(days=8)))
 
         await module.process_cycle()
