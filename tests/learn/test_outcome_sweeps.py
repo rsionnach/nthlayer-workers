@@ -287,10 +287,11 @@ class TestAResolvedVerdictIsLeftAlone:
         assert core.posts == []
 
     async def test_a_childs_resolution_record_does_not_resolve_its_parent(self):
-        """A stored 4.x autonomy_change names its quality_breach in
-        parent_ids, so the change's out- record is a descendant of the breach
-        (core's lineage is transitive). The breach is still unresolved. 5.x
-        names the breach as a cause only (opensrm-hq2z); core keeps old rows."""
+        """An autonomy_change stored before opensrm-hq2z (workers 4.x and
+        5.0.x) names its quality_breach in parent_ids, so the change's out-
+        record is a descendant of the breach (core's lineage is transitive).
+        The breach is still unresolved. Since hq2z the breach is a cause
+        relation only; core keeps the old rows."""
         verdicts = await _measure_verdicts("stored_legacy")
         breach = _at(verdicts["quality_breach"], verdicts["quality_breach"]["id"], _T0)
         change = _at(verdicts["autonomy_change"], verdicts["autonomy_change"]["id"], _T0)
@@ -301,6 +302,7 @@ class TestAResolvedVerdictIsLeftAlone:
         # lineage. Without it the breach expires whether or not learn tells
         # the two records apart, and the test would prove nothing.
         assert change["parent_ids"] == [breach["id"]]
+        # The base read: _Core's override would count this as learn's read.
         lineage = (await _FakeCore.get_descendants(core, breach["id"])).data
         assert f"out-{change['id']}" in {d["id"] for d in lineage}
         module = _module(core, _Clock(_T0 + timedelta(days=8)))

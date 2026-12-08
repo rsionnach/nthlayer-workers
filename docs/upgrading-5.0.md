@@ -36,7 +36,7 @@ they stay top-level, with the same values. Core filters on `type` and
 5.0 kept an `autonomy_change`'s breaches in `parent_ids` as well, because
 core then built lineage and retention from `parent_ids` only. Since
 opensrm-hq2z they are `cause` relations only and `parent_ids` is `[]`; see
-"Since 5.0: autonomy_change breaches are causes only" below.
+"5.1: autonomy_change breaches are causes only" below.
 
 Every verdict also gains the canonical fields: `version`, `producer`
 (`{system: nthlayer-measure}`), `subject` (`type: evaluation`), `judgment`
@@ -65,7 +65,7 @@ If you query core for these verdicts yourself, read `metadata.custom.<key>`
 and `subject.summary`, and fall back to `data.<key>` (and `data.summary` /
 `data.reason`) for verdicts written before the upgrade.
 
-## Since 5.0: autonomy_change breaches are causes only, with nthlayer-core 4.2.0
+## 5.1: autonomy_change breaches are causes only, with nthlayer-core 4.2.0
 
 An `autonomy_change` names its breaches as `cause` relations only; its
 `parent_ids` is now `[]` (opensrm-hq2z). `parent_ids` is chain lineage
@@ -81,7 +81,13 @@ than preceding it in a chain.
   longer link a new `autonomy_change` to its breaches; read its `relations`
   for them. Verdicts written before the upgrade keep their `parent_ids`, and
   learn still tells a child's resolution record from the breach's own for
-  those.
+  those. An `execution` chained under a new `autonomy_change` would no longer
+  confirm its breach through lineage; none is, because correlate builds its
+  triggers from `quality_breach` verdicts only, so respond's executions chain
+  from the breaches themselves.
+- Core 4.2.0 keeps a breach through a `cause` relation only while the
+  `autonomy_change` naming it is itself inside the retention window
+  (one hop; opensrm-ck42 proposes keeping it while any kept verdict names it).
 
 ## 5.0: outcome sweeps read oldest first, with nthlayer-core 4.1.0
 

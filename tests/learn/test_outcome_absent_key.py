@@ -314,9 +314,9 @@ class _FakeCore:
 
 class TestResolutionRecordOfAChildIsNotAConfirmation:
     async def test_expiring_the_autonomy_change_does_not_confirm_its_breach(self):
-        """A stored 4.x autonomy_change names its quality_breach in parent_ids
-        (5.x names it as a cause relation only, opensrm-hq2z, but core keeps
-        the old rows). Core returns the page newest first, so the
+        """An autonomy_change stored before opensrm-hq2z (workers 4.x and
+        5.0.x) names its quality_breach in parent_ids; since hq2z the breach
+        is a cause relation only, but core keeps the old rows. Core returns the page newest first, so the
         autonomy_change is expired first and its resolution record becomes a
         descendant of the breach."""
         verdicts = await _measure_verdicts("stored_legacy")
@@ -363,8 +363,8 @@ class TestResolutionRecordOfAChildIsNotAConfirmation:
 
     async def test_execution_under_a_child_still_confirms_the_ancestor(self):
         """Transitive confirmation by a real downstream action is kept. The
-        child here is a stored 4.x autonomy_change, which names its breach in
-        parent_ids; a 5.x one names it as a cause only (opensrm-hq2z)."""
+        child here is an autonomy_change stored before opensrm-hq2z, which
+        names its breach in parent_ids; a newer one names it as a cause only."""
         verdicts = await _measure_verdicts("stored_legacy")
         breach = _aged(verdicts["quality_breach"], hours=3)
         change = _aged(verdicts["autonomy_change"], hours=3)
