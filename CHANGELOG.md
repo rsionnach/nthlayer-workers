@@ -6,6 +6,18 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.0.1](https://github.com/rsionnach/nthlayer-workers/compare/v5.0.0...v5.0.1) (2026-12-08)
+
+
+### Code Refactoring
+
+* measure reads judgment series names from common (opensrm-l3rp) ([529364d](https://github.com/rsionnach/nthlayer-workers/commit/529364de3c15c2192e0f44d8fbd95732df59e5b2))
+
+
+### Documentation
+
+* series comment beside its query, names' source (opensrm-l3rp) ([95e2ccf](https://github.com/rsionnach/nthlayer-workers/commit/95e2ccf65b385833603c8dee703b584cf1420d36))
+
 ## [5.0.0](https://github.com/rsionnach/nthlayer-workers/compare/v4.5.0...v5.0.0) (2026-12-07)
 
 
