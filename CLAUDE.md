@@ -142,8 +142,12 @@ verdict chain, or make module composition impossible.
     raise the floor on every `nthlayer-common` release, a patch included
     (the floor guard is red until you do); change `EXPECTED_MAJORS` with a
     major upgrade; and never derive the expected major from the declared
-    range, which would make the test agree with a wrong one. This rule is
-    cited by its title, not its number, and
+    range, which would make the test agree with a wrong one. A commit that
+    only raises the floor (and relocks) is typed `chore(deps):`, not `fix:`.
+    `chore` is hidden in `release-please-config.json`, so the bump alone cuts
+    no release and ships with this repo's next real change; a `fix:` bump
+    cuts a release that changes nothing for anyone [opensrm-nkve]. This rule
+    is cited by its title, not its number, and
     `tests/test_dependency_declarations.py::test_the_rule_this_file_cites_is_in_claude_md`
     fails if the title goes [opensrm-v929].
 
