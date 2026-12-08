@@ -104,18 +104,20 @@ def test_threshold_breach_summary_is_the_subject_not_a_value():
     assert row["parent_ids"] == []
 
 
-def test_autonomy_change_names_its_breaches_as_cause_and_lineage():
+def test_autonomy_change_names_its_breaches_as_cause_only():
     row = _autonomy()
     reason = "Autonomy reduced: 2 SLO/threshold breach(es)"
     assert (row["subject"]["summary"], row["judgment"]["reasoning"]) == (reason, reason)
     assert row["relations"] == [
         {"kind": "cause", "id": "vrd-breach-a", "target_kind": "verdict"},
         {"kind": "cause", "id": "vrd-tbreach-b", "target_kind": "verdict"}]
-    assert row["parent_ids"] == ["vrd-breach-a", "vrd-tbreach-b"]
+    # parent_ids is chain lineage only (verdict-wire-shape.md decision 3,
+    # opensrm-hq2z): the breaches are causes, not chain predecessors.
+    assert row["parent_ids"] == []
     assert "reason" not in row["metadata"]["custom"]
 
 
 def test_autonomy_change_drops_empty_breach_ids():
     row = _autonomy(breach_verdict_ids=["", "vrd-breach-a"])
     assert [r["id"] for r in row["relations"]] == ["vrd-breach-a"]
-    assert row["parent_ids"] == ["vrd-breach-a"]
+    assert row["parent_ids"] == []

@@ -84,10 +84,11 @@ async def test_on_feeds_the_ratchet_as_a_high_breach(monkeypatch, env):
     changes = [v for v in verdicts if v["type"] == "autonomy_change"]
     assert len(changes) == 1
     assert m._autonomy_levels["svc"] == "limited_autonomous"  # high single breach: 2 steps
-    # Lineage: the autonomy_change names the threshold's quality_breach verdict.
+    # The autonomy_change names the threshold's quality_breach as its cause,
+    # not as chain lineage (opensrm-hq2z).
     breaches = [v for v in verdicts if v["type"] == "quality_breach"]
     assert len(breaches) == 1
-    assert changes[0]["parent_ids"] == [breaches[0]["id"]]
+    assert changes[0]["parent_ids"] == []
     assert changes[0]["relations"] == [
         {"kind": "cause", "id": breaches[0]["id"], "target_kind": "verdict"}]
 
