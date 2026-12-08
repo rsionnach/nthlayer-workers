@@ -287,10 +287,11 @@ class TestAResolvedVerdictIsLeftAlone:
         assert core.posts == []
 
     async def test_a_childs_resolution_record_does_not_resolve_its_parent(self):
-        """Measure's autonomy_change names its quality_breach in parent_ids, so
-        the change's out- record is a descendant of the breach (core's lineage
-        is transitive). The breach is still unresolved."""
-        verdicts = await _measure_verdicts()
+        """A stored 4.x autonomy_change names its quality_breach in
+        parent_ids, so the change's out- record is a descendant of the breach
+        (core's lineage is transitive). The breach is still unresolved. 5.x
+        names the breach as a cause only (opensrm-hq2z); core keeps old rows."""
+        verdicts = await _measure_verdicts("stored_legacy")
         breach = _at(verdicts["quality_breach"], verdicts["quality_breach"]["id"], _T0)
         change = _at(verdicts["autonomy_change"], verdicts["autonomy_change"]["id"], _T0)
         core = _Core([breach, change])

@@ -11,9 +11,10 @@ Rulings applied here (Rob, 2026-11-29 and 2026-12-07, on opensrm-bdpr):
   ``judgment.reasoning`` where the verdict has a reason);
 - the assessment a breach was judged on is an ``evidence`` relation, never a
   ``parent_ids`` entry;
-- an ``autonomy_change`` names its breaches as ``cause`` relations AND keeps
-  them in ``parent_ids``, because core builds lineage and retention from
-  ``parent_ids`` only until opensrm-gz58; opensrm-hq2z drops the copy.
+- an ``autonomy_change`` names its breaches as ``cause`` relations only.
+  ``parent_ids`` is chain lineage (decision 3), and core retains a verdict
+  named by a younger ``cause`` relation since opensrm-gz58, so the copy
+  bdpr kept in ``parent_ids`` is gone (opensrm-hq2z).
 
 The builders return the dict to wrap and submit; they do not submit.
 """
@@ -103,5 +104,4 @@ def autonomy_change_verdict(*, verdict_id: str, service: str, previous_level: st
         custom={"previous_level": previous_level, "new_level": new_level,
                 "breaching_slo_count": breaching_slo_count},
         relations=[Relation(kind="cause", id=b, target_kind="verdict") for b in causes],
-        parent_ids=causes,
     )

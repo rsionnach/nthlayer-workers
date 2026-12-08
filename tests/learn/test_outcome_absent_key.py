@@ -51,7 +51,9 @@ def _as_stored_legacy(verdict: dict) -> dict:
     custom = dict(verdict["metadata"]["custom"])
     if verdict["type"] == "autonomy_change":
         custom["reason"] = verdict["subject"]["summary"]
-        parents = list(verdict["parent_ids"])
+        # workers 4.x named the breaches in parent_ids; the cause relations
+        # carry the same ids now (opensrm-hq2z).
+        parents = [r["id"] for r in verdict["relations"] if r["kind"] == "cause"]
     else:
         parents = [r["id"] for r in verdict["relations"] if r["kind"] == "evidence"]
     return {"id": verdict["id"], "created_at": verdict["created_at"],
@@ -312,10 +314,12 @@ class _FakeCore:
 
 class TestResolutionRecordOfAChildIsNotAConfirmation:
     async def test_expiring_the_autonomy_change_does_not_confirm_its_breach(self):
-        """Measure's autonomy_change names its quality_breach in parent_ids.
-        Core returns the page newest first, so the autonomy_change is expired
-        first and its resolution record becomes a descendant of the breach."""
-        verdicts = await _measure_verdicts()
+        """A stored 4.x autonomy_change names its quality_breach in parent_ids
+        (5.x names it as a cause relation only, opensrm-hq2z, but core keeps
+        the old rows). Core returns the page newest first, so the
+        autonomy_change is expired first and its resolution record becomes a
+        descendant of the breach."""
+        verdicts = await _measure_verdicts("stored_legacy")
         breach = _aged(verdicts["quality_breach"], days=10, minutes=1)
         change = _aged(verdicts["autonomy_change"], days=10)
         assert change["parent_ids"] == [breach["id"]]
@@ -326,6 +330,21 @@ class TestResolutionRecordOfAChildIsNotAConfirmation:
 
         assert core.resolutions == {change["id"]: "expired", breach["id"]: "expired"}
         client.submit_assessment.assert_not_awaited()
+
+    async def test_a_new_autonomy_change_is_not_in_its_breachs_lineage(self):
+        """Since opensrm-hq2z measure names the breach as a cause only, so the
+        change and its resolution record are not descendants of the breach."""
+        verdicts = await _measure_verdicts()
+        breach = _aged(verdicts["quality_breach"], days=10, minutes=1)
+        change = _aged(verdicts["autonomy_change"], days=10)
+        assert change["parent_ids"] == []
+        assert [(r["kind"], r["id"]) for r in change["relations"]] == [("cause", breach["id"])]
+        core = _FakeCore([breach, change])
+        await core.resolve_outcome(change["id"], {"outcome_status": "expired"})
+
+        found = (await core.get_descendants(breach["id"])).data
+
+        assert found == []
 
     async def test_a_verdicts_own_resolution_record_means_it_is_resolved(self):
         """A verdict whose own ``out-<id>`` child exists is resolved already:
@@ -343,8 +362,10 @@ class TestResolutionRecordOfAChildIsNotAConfirmation:
         client.submit_assessment.assert_not_awaited()
 
     async def test_execution_under_a_child_still_confirms_the_ancestor(self):
-        """Transitive confirmation by a real downstream action is kept."""
-        verdicts = await _measure_verdicts()
+        """Transitive confirmation by a real downstream action is kept. The
+        child here is a stored 4.x autonomy_change, which names its breach in
+        parent_ids; a 5.x one names it as a cause only (opensrm-hq2z)."""
+        verdicts = await _measure_verdicts("stored_legacy")
         breach = _aged(verdicts["quality_breach"], hours=3)
         change = _aged(verdicts["autonomy_change"], hours=3)
         execution = {"id": "vrd-exec", "type": "execution", "service": "fraud-detect",

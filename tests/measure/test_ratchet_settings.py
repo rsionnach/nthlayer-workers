@@ -393,12 +393,11 @@ class TestSloSignalOff:
         change, = w.changes()
         assert change["metadata"]["custom"]["breaching_slo_count"] == 1
         assert _level(m) == "limited_autonomous"       # one high breach: 2 levels
-        # Its lineage is the threshold's breach verdict only.
+        # Its cause is the threshold's breach verdict only.
         threshold_breach, = (
             v for v in w.of_type("quality_breach") if "threshold_key" in v["metadata"]["custom"])
-        # Named twice until core reads relations (opensrm-hq2z): as chain
-        # lineage, and as the cause relation.
-        assert change["parent_ids"] == [threshold_breach["id"]]
+        # A cause relation only; parent_ids is chain lineage (opensrm-hq2z).
+        assert change["parent_ids"] == []
         assert change["relations"] == [
             {"kind": "cause", "id": threshold_breach["id"], "target_kind": "verdict"}]
         assert "svc:a" not in m._breach_decisions
