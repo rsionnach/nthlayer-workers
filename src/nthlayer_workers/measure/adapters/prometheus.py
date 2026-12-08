@@ -230,19 +230,17 @@ def _query_for(service: str, slo: ManifestSLO) -> tuple[str, str]:
     return f'slo:{name}:ratio{{service="{service}"}}', "ratio"
 
 
-# The series reversal_rate is counted from, DECISIONS_SERIES and
-# REVERSALS_SERIES, come from nthlayer-common's manifest exports (imported
-# above, opensrm-l3rp), the ones nthlayer-generate's recording rules read, as
-# OpenSRM's Telemetry Addendum A1 §4.5 names them (N1: a series OpenSRM
-# defines uses the `nthlayer_` prefix, never `gen_ai_`). Both carry `service`
-# = the manifest's metadata.name (N3). They were gen_ai_decisions_total and
-# gen_ai_overrides_total until opensrm-vgub; there is no fallback to the old
-# names, so a deployment exporting only those reads no data here.
-
-
 # PromQL builders keyed by judgment TYPE (spec.judgment_type), not by the
 # SLO's name — in v2 the two are independent. Lambdas take (service,
 # window).
+#
+# reversal_rate counts REVERSALS_SERIES over DECISIONS_SERIES. Both names
+# come from nthlayer-common (imported above, opensrm-l3rp), the same names
+# nthlayer-generate's recording rules use: A1 §4.5's, with the `nthlayer_`
+# prefix (N1) and a `service` label equal to the manifest's metadata.name
+# (N3). They were gen_ai_decisions_total and gen_ai_overrides_total until
+# opensrm-vgub. There is no fallback to the old names, so a deployment
+# exporting only those reads no data here.
 #
 # high_confidence_failure still reads the pre-A1 gen_ai_* counters. §4.5
 # redefines it over outcomes, which needs the decision/outcome join
