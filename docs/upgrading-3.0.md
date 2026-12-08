@@ -50,8 +50,9 @@ Series, labels and queries are in the front door's
 
 - `gen_ai_feedback_latency_seconds` is now a **histogram** and shares its
   base name with the old gauge. An exporter cannot register both: cut over
-  in one release. (From 4.6 the histogram is
-  `nthlayer_feedback_latency_seconds`: see `upgrading-4.0.md`, "4.6".)
+  in one release. (From 5.0 the histogram is
+  `nthlayer_feedback_latency_seconds`: see `upgrading-5.0.md`, "5.0: judgment
+  thresholds read the `nthlayer_*` series".)
 - Its buckets need a finite boundary **strictly above every declared bound**.
   OpenTelemetry's default top boundary (10000s) is below a `1d` bound. A
   quantile beyond the top boundary is reported as a lower bound: a breach

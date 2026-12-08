@@ -10,6 +10,11 @@ producer sends, as decided in nthlayer's
 major release because anything outside workers that reads these verdicts
 from core by `data.<key>` stops finding them.
 
+5.0.0 also carries two changes with upgrade steps of their own, described
+at the end of this page: outcome sweeps need nthlayer-core 4.1.0
+(opensrm-6imd), and judgment thresholds read the `nthlayer_*` series
+(opensrm-7pv8).
+
 Nothing to do for the verdicts' ids, `type`, `service` and `created_at`:
 they stay top-level, with the same values. Core filters on `type` and
 `service` as before.
@@ -58,3 +63,62 @@ Every verdict also gains the canonical fields: `version`, `producer`
 If you query core for these verdicts yourself, read `metadata.custom.<key>`
 and `subject.summary`, and fall back to `data.<key>` (and `data.summary` /
 `data.reason`) for verdicts written before the upgrade.
+
+## 5.0: outcome sweeps read oldest first, with nthlayer-core 4.1.0
+
+learn.outcome's two sweeps (resolution and expiry) now ask core for
+verdicts oldest first, `GET /verdicts?order=asc`, instead of reading
+newest-first pages and narrowing a full one by halving (opensrm-6imd).
+
+- **Upgrade core to 4.1.0 first.** Core 4.0.x ignores `order` and serves
+  newest first. nthlayer-common 5.16.0 sees that core did not echo
+  `X-Verdict-Order` and refuses the page, so against an older core both
+  sweeps read nothing: no outcome is resolved or expired, and each cycle
+  logs `outcome_query_failed` at warning with `error: order_not_applied`.
+  The cursors stay where they are, and the sweeps resume where they left
+  off once core is upgraded.
+- A full page whose verdicts cannot move the cursor (every one at the
+  same `created_at`, the last with no readable time, or ending within a
+  microsecond of the cursor) logs `outcome_page_unadvanceable` at error
+  every cycle, and the sweep stays put rather than skipping verdicts.
+  Short of an unreadable time, that takes 1000 verdicts within a
+  microsecond or two.
+- Requires nthlayer-common 5.16.0.
+
+## 5.0: judgment thresholds read the `nthlayer_*` series
+
+The threshold sampler reads three series by the names OpenSRM Addendum A1
+§4.5 gives them, and no longer by their `gen_ai_*` names (opensrm-7pv8). A1
+rule N1 reserves `gen_ai_` for upstream GenAI conventions; a series OpenSRM
+defines uses `nthlayer_`.
+
+| Threshold bound | Before | Now |
+|---|---|---|
+| `calibration.maximum_expected_calibration_error` | `gen_ai_calibration_ece` | `nthlayer_calibration_ece` |
+| `calibration.maximum_brier_score` | `gen_ai_calibration_brier` | `nthlayer_calibration_brier` |
+| `feedback_latency.maximum_p50` / `maximum_p90` | `gen_ai_feedback_latency_seconds` | `nthlayer_feedback_latency_seconds` |
+
+Kinds, labels, quantiles and windows are unchanged: the calibration gauges
+still carry `service`, `bins` and `window`, and feedback latency is still a
+histogram read through its `_bucket` series over 30 days.
+
+- **Export the new names.** There is no fallback. A series still exported
+  as `gen_ai_*` is read as no data: the bound is not evaluable (`no_data`),
+  so it can neither breach nor recover, and never reaches the autonomy
+  ratchet. Nothing errors.
+- **Check the cut-over.** For each service with a judgment threshold,
+  query `nthlayer_calibration_ece{service="<svc>"}` (and
+  `nthlayer_feedback_latency_seconds_bucket{service="<svc>"}` for a
+  latency bound) in Prometheus and confirm it returns a series. A missed
+  rename shows as a `no_data` sample whose reason reads
+  `no nthlayer_calibration_ece series with …` (or
+  `no nthlayer_feedback_latency_seconds_bucket series with …`).
+- **Earlier releases are affected too.** The names come from
+  nthlayer-common's `THRESHOLD_SERIES`, which changed in common 5.15.0.
+  Workers 4.4 and 4.5 accept any common below 6, so a fresh install of
+  either resolves 5.15.0 or later and reads the new names. To keep reading
+  the old names on 4.4 or 4.5, pin `nthlayer-common<5.15`.
+- This release declares `nthlayer-common>=5.16.0`, so the names follow
+  from the workers version alone; it cannot read the old names.
+- nthlayer-generate 5.0.0's judgment recording rules use the same names
+  (nthlayer-common's `docs/upgrading-5.15.md`).
