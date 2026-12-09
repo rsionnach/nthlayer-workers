@@ -18,7 +18,9 @@ than from learn:
   creates ``out-<id>`` and never mutates the original; a second POST for the
   same verdict is answered 409 ``duplicate``.
 - ``POST /verdicts/{id}/override`` (``server.py`` ``post_verdict_override``)
-  sets the original's ``outcome`` in place.
+  before core 4.2.0 sets the original's ``outcome`` in place, and core's
+  reads carry no ``derived`` block. Core 4.2.0's override child and derived
+  reads are modelled in test_outcome_override_signal.py [opensrm-g6y4].
 """
 
 from __future__ import annotations
@@ -276,7 +278,9 @@ class TestAResolvedVerdictIsLeftAlone:
         assert [s["data"]["verdict_id"] for s in core.signals] == ["vrd-2"]
         assert logs == []
 
-    async def test_a_verdict_overridden_in_place_is_still_skipped(self, breach):
+    async def test_a_verdict_overridden_in_place_is_not_resolved_again(self, breach):
+        """Read from a core before 4.2.0, with no ``derived`` block: the
+        override is the outcome, so nothing is read, posted or signalled."""
         core = _Core([_at(breach, "vrd-1", _T0)])
         core.override_in_place("vrd-1")
         module = _module(core, _Clock(_T0 + timedelta(days=8)))
@@ -285,6 +289,7 @@ class TestAResolvedVerdictIsLeftAlone:
 
         assert core.lineage_reads == []
         assert core.posts == []
+        assert core.signals == []
 
     async def test_a_childs_resolution_record_does_not_resolve_its_parent(self):
         """An autonomy_change stored before opensrm-hq2z (workers 4.x and

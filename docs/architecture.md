@@ -1059,9 +1059,22 @@ opensrm-jmy.6.
   /verdicts/{id}/outcome` creates an `out-<id>` child and never marks
   the original, so a verdict whose own `outcome_resolution` child
   exists is skipped: nothing is posted and no signal is emitted. A 409
-  from that POST means the same. A verdict overridden in place (`POST
-  /verdicts/{id}/override`) reads as not pending and is skipped too; it
-  gets no `calibration_signal` (opensrm-g6y4).
+  from that POST means the same.
+
+  An operator override (`POST /verdicts/{id}/override`) is a resolution
+  too, and gets one `calibration_signal` with `observed_outcome`
+  `overridden` and `resolution_path` `override` (opensrm-g6y4). Since
+  core 4.2.0 the override is a child of type `outcome_resolution` that
+  names the original by a `reverses` relation, and the original reads
+  as overridden. A sweep that meets the child reads the original for its
+  confidence and emits the signal; one that meets the original with
+  `derived.reversed` true emits it from that read, which covers an
+  override recorded after the child's window was passed and one a core
+  before 4.2.0 made in place. The assessment id is
+  `cal-override-<verdict id>`, so core's 409 on a second POST means the
+  signal was already sent. Core unavailable (a 5xx or no answer) halts
+  the sweep at that row; another 4xx is logged and passed. Learn posts
+  no outcome for an overridden verdict: the override is its outcome.
 
   Resolution paths:
   1. lineage: downstream verdict references this one.
