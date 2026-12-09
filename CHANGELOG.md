@@ -6,6 +6,19 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.1.0](https://github.com/rsionnach/nthlayer-workers/compare/v5.0.1...v5.1.0) (2026-12-08)
+
+
+### Features
+
+* autonomy_change names its breaches as causes only (opensrm-hq2z) ([dc74bc1](https://github.com/rsionnach/nthlayer-workers/commit/dc74bc13b4f6eb748c73afef106cf287fac7eb23))
+
+
+### Documentation
+
+* 6imd and 7pv8 upgrade notes under 5.0 (opensrm-65ts) ([0d83288](https://github.com/rsionnach/nthlayer-workers/commit/0d83288d2167d3481bcd185f1805d800d508a3f9))
+* advisory notes from the opensrm-hq2z gate ([01edf3a](https://github.com/rsionnach/nthlayer-workers/commit/01edf3a36607886e878482cbf09c07e70011aeb3))
+
 ## [5.0.1](https://github.com/rsionnach/nthlayer-workers/compare/v5.0.0...v5.0.1) (2026-12-08)
 
 
