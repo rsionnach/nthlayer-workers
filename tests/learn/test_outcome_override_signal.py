@@ -107,6 +107,37 @@ def _override_child(original: dict, at: datetime) -> dict:
     return record
 
 
+def _outcome_child(original: dict, status: str, at: datetime) -> dict:
+    """What core 4.2.0 stores for ``POST /verdicts/{id}/outcome``
+    (``server.py`` ``_outcome_child``): the body's status, an ``outcome_of``
+    relation only, stamped at receipt (``at`` here)."""
+    original_id = original["id"]
+    child = Verdict(
+        id=f"out-{original_id}",
+        version=1,
+        timestamp=at,
+        producer=Producer(system=_CORE_PRODUCER),
+        subject=Subject(
+            type="custom",
+            ref=original_id,
+            summary=f"Outcome of verdict {original_id}",
+            service=original.get("service"),
+        ),
+        judgment=Judgment(action="custom", confidence=0.0, reasoning=None),
+        outcome=Outcome(status=status, resolution="Overridden by vrd-exec", closed_at=at),
+        verdict_type="outcome_resolution",
+        chain_depth=(original.get("chain_depth", 0) or 0) + 1,
+        parent_ids=[original_id],
+        service=original.get("service"),
+        relations=[Relation(kind="outcome_of", id=original_id, target_kind="verdict")],
+    )
+    record = to_dict(child)
+    record["outcome_status"] = status
+    record["resolution"] = record["outcome"].get("resolution")
+    record["reasoning"] = None
+    return record
+
+
 def _names(verdict: dict, kinds: set[str]) -> set[str]:
     relations = verdict.get("relations")
     if not isinstance(relations, list):
@@ -288,6 +319,50 @@ class TestTheOverrideChild:
 
         assert core.verdict_reads == []
         assert core.assessment_ids == []
+
+
+    async def test_an_overridden_outcome_without_a_reverses_relation_is_not_an_override(
+        self, breach
+    ):
+        """Learn's own divergence path posts ``outcome_status`` overridden for a
+        verdict whose execution was overridden; core stores that as an
+        ``outcome_of``-only child. It records an outcome, not an operator
+        reversal of this verdict, so it gets no override signal."""
+        core = _OverrideCore([_at(breach, "vrd-1", _T0)])
+        clock = _Clock(_T0 + timedelta(hours=2))
+        module = _module(core, clock)
+        await module.process_cycle()
+        core.add(_outcome_child(core._read(core.verdicts["vrd-1"]), "overridden",
+                                _T0 + timedelta(hours=3)))
+        # The premise: the child is in the window and reads as overridden,
+        # and the original reads overridden but not reversed.
+        assert core._read(core.verdicts["out-vrd-1"])["outcome"]["status"] == "overridden"
+        assert core._read(core.verdicts["vrd-1"])["derived"]["reversed"] is False
+        clock.now = _T0 + timedelta(hours=5)
+
+        await module.process_cycle()
+
+        assert core.verdict_reads == []
+        assert core.assessment_ids == []
+
+    @pytest.mark.parametrize("confidence", [True, "0.9", None])
+    async def test_a_confidence_that_is_not_a_number_is_sent_as_none(self, breach, confidence):
+        """Core stores a verdict's judgment as its producer sent it."""
+        original = _at(breach, "vrd-1", _T0)
+        original["judgment"] = {**original["judgment"], "confidence": confidence}
+        core = _OverrideCore([original])
+        clock = _Clock(_T0 + timedelta(hours=2))
+        module = _module(core, clock)
+        await module.process_cycle()
+        core.override("vrd-1", _T0 + timedelta(hours=3))
+        clock.now = _T0 + timedelta(hours=5)
+
+        await module.process_cycle()
+
+        [signal] = core.signals
+        assert signal["data"]["expressed_confidence"] is None
+        assert signal["data"]["calibration_delta"] is None
+        assert signal["data"]["observed_outcome"] == "overridden"
 
 
 class TestTheOverriddenVerdict:
