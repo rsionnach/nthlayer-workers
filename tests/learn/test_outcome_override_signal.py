@@ -342,6 +342,38 @@ class TestTheOverriddenVerdict:
 
 
 class TestCoreUnavailable:
+    @pytest.mark.parametrize("status_code", [503, 0])
+    async def test_a_signal_core_cannot_take_halts_the_sweep_at_the_original(
+        self, breach, status_code
+    ):
+        """The backstop halts as the child path does: the expiry sweep stops at
+        the overridden original and a later verdict is not examined."""
+        core = _OverrideCore([
+            _at(breach, "vrd-1", _T0),
+            _at(breach, "vrd-2", _T0 + timedelta(minutes=1)),
+        ])
+        core.override_in_place("vrd-1")
+        await _no_override_child(core)
+        core.assessment_down = APIResult(ok=False, status_code=status_code, error="down")
+        clock = _Clock(_T0 + timedelta(days=8))
+        module = _module(core, clock)
+
+        with structlog.testing.capture_logs() as logs:
+            await module.process_cycle()
+
+        assert core.assessment_ids[0] == _signal()
+        assert "vrd-2" not in core.lineage_reads
+        assert "override_signal_unavailable" in [e["event"] for e in logs]
+        state = await module.get_state()
+        assert datetime.fromisoformat(state["expiry_cursor"]) == _T0
+
+        core.assessment_down = None
+        clock.now += timedelta(minutes=1)
+        await module.process_cycle()
+
+        assert [s["id"] for s in core.signals] == [_signal()]
+        assert "vrd-2" in core.lineage_reads
+
     async def _child_in_window(self, breach) -> tuple[_OverrideCore, _Clock, LearnOutcomeModule]:
         core = _OverrideCore([_at(breach, "vrd-1", _T0)])
         clock = _Clock(_T0 + timedelta(hours=2))
