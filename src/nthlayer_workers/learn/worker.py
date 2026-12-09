@@ -302,10 +302,12 @@ class LearnOutcomeModule:
             # the original it overrides is ever pending [opensrm-g6y4]. The
             # child is met when the override is new; the original's reversed
             # flag catches an override the child's window had already passed.
+            # This comes before the resolution-record skip: the child is
+            # itself an outcome_resolution.
             target = _reversed_target(verdict)
             if target is not None:
                 step = await self._guarded_override_signal(
-                    target, None, signalled=signalled
+                    target, verdict=None, signalled=signalled
                 )
                 if step is _Step.HALT:
                     stopped_at = verdict
@@ -316,7 +318,7 @@ class LearnOutcomeModule:
             if _outcome_status(verdict) != _PENDING:
                 if _is_reversed(verdict):
                     step = await self._guarded_override_signal(
-                        verdict_id, verdict, signalled=signalled
+                        verdict_id, verdict=verdict, signalled=signalled
                     )
                     if step is _Step.HALT:
                         stopped_at = verdict
@@ -529,18 +531,18 @@ class LearnOutcomeModule:
         return now - created >= timedelta(days=self.expiry_threshold_days)
 
     async def _guarded_override_signal(
-        self, verdict_id: str, verdict: dict | None, *, signalled: set[str]
+        self, verdict_id: str, *, verdict: dict | None, signalled: set[str]
     ) -> _Step:
         """``_override_signal``, where one override that cannot be read does
         not hold the rest (as ``_examine`` is guarded in ``_sweep``)."""
         try:
-            return await self._override_signal(verdict_id, verdict, signalled=signalled)
+            return await self._override_signal(verdict_id, verdict=verdict, signalled=signalled)
         except Exception:
-            logger.warning("override_signal_failed", verdict_id=verdict_id)
+            logger.warning("override_signal_failed", verdict_id=verdict_id, exc_info=True)
             return _Step.DONE
 
     async def _override_signal(
-        self, verdict_id: str, verdict: dict | None, *, signalled: set[str]
+        self, verdict_id: str, *, verdict: dict | None, signalled: set[str]
     ) -> _Step:
         """Emit the calibration_signal for an overridden verdict, once.
 

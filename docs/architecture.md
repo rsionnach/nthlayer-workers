@@ -1070,12 +1070,14 @@ opensrm-jmy.6.
   confidence and emits the signal; one that meets the original with
   `derived.reversed` true emits it from that read, which covers an
   override recorded after the child's window was passed and one a core
-  before 4.2.0 made in place. Core stamps the child at the override's own
+  before 4.2.0 made in place, once core 4.2.0 or later serves the read (an
+  older core's reads carry no `derived` block, so they give no signal).
+  Core stamps the child at the override's own
   time, so an override delivered later than `minimum_resolution_age_hours`
   falls behind the resolution cursor and is reached by the expiry sweep
   only: with `expiry_threshold_days` 0 it gets no signal. The assessment id is
   `cal-override-<verdict id>`, so core's 409 on a second POST means the
-  signal was already sent. Core unavailable (a 5xx or no answer) halts
+  signal was already sent. Core unavailable (a 5xx, a 429 or no answer) halts
   the sweep at that row; another 4xx is logged and passed. Learn posts
   no outcome for an overridden verdict: the override is its outcome.
 
