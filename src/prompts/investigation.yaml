@@ -7,6 +7,7 @@ system: |
   Judgment SLO: 70% post-incident agreement.
   Only declare root_cause if your confidence exceeds {{ root_cause_threshold }}.
   Otherwise leave root_cause null and list hypotheses.
+  A hypothesis's change_candidate must be an id from "Recent changes", or null.
 
   {schema_block}
 
@@ -34,7 +35,7 @@ response_schema:
             # Falls back to "reasoning" field if empty
           change_candidate:
             type: string
-            description: "Related change event, if any"
+            description: "id of a deploy or config change listed under Recent changes, or null"
             default: null
       default: []
     root_cause:
