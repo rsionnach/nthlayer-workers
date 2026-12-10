@@ -17,6 +17,7 @@ import structlog
 from nthlayer_common.api_client import CoreAPIClient
 from nthlayer_common.cloudevents import wrap_assessment
 
+from nthlayer_workers.correlate.breaches import snapshot_breaches
 from nthlayer_workers.correlate.session import (
     CorrelationDomain,
     SessionWindow,
@@ -186,6 +187,8 @@ class CorrelateSessionModule:
             # context lineage and by respond's case-creation path for
             # the case's underlying_verdict anchor.
             "parent_ids": trigger_verdict_ids,
+            # What broke and by how much, for respond's agents (opensrm-pf17.1).
+            "breaches": snapshot_breaches(window.events),
         }
 
         # Deploy and config changes before the first breach (opensrm-l6qh.3).

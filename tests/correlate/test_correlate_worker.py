@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
 import pytest
@@ -323,6 +323,62 @@ class TestSnapshotChanges:
         client.submit_assessment.assert_not_awaited()
         client.get_changes.assert_not_awaited()
         assert len(module._manager.open_windows) == 0
+
+
+class TestSnapshotBreaches:
+    """snapshot_data["breaches"] (opensrm-pf17.1, plan Task 1)."""
+
+    async def test_snapshot_carries_breaches_in_time_order(self):
+        from nthlayer_workers.measure.verdict_shape import slo_breach_verdict
+        from nthlayer_workers.observe.assessment import to_dict
+        from nthlayer_workers.observe.slo.collector import SLOResult, results_to_assessments
+
+        t0 = datetime.now(UTC) - timedelta(minutes=10)
+        [late, early, healthy] = [
+            to_dict(a) for a in results_to_assessments([
+                SLOResult(name="latency", objective=99.0, window="30d",
+                          total_budget_minutes=432.0, current_sli=97.1, status="CRITICAL"),
+                SLOResult(name="availability", objective=99.9, window="30d",
+                          total_budget_minutes=43.2, current_sli=82.0, status="EXHAUSTED"),
+                SLOResult(name="freshness", objective=99.0, window="30d",
+                          total_budget_minutes=432.0, current_sli=99.9, status="HEALTHY"),
+            ], "checkout")
+        ]
+        # Offsets differ, so string order and instant order disagree.
+        late["created_at"] = (t0 + timedelta(minutes=4)).isoformat()
+        early["created_at"] = (t0 + timedelta(minutes=1)).astimezone(
+            timezone(timedelta(hours=5))).isoformat()
+        healthy["created_at"] = (t0 + timedelta(minutes=2)).isoformat()
+        quality = slo_breach_verdict(
+            verdict_id="vrd-q1", service="checkout", slo_name="Decision accuracy",
+            slo_key="decision-accuracy", severity="high", judgment_type="reversal_rate",
+            target=95.0, current_value=88.5, evaluation_id=None,
+        )
+        quality["created_at"] = (t0 + timedelta(minutes=6)).isoformat()
+
+        client = _breach_client(t0)
+
+        async def verdict_side_effect(*, verdict_type=None, **_):
+            data = [quality] if verdict_type == "quality_breach" else []
+            return APIResult(ok=True, status_code=200, data=data)
+
+        async def assessment_side_effect(*, kind=None, **_):
+            data = [late, early, healthy] if kind == "slo_status" else []
+            return APIResult(ok=True, status_code=200, data=data)
+
+        client.get_verdicts = AsyncMock(side_effect=verdict_side_effect)
+        client.get_assessments = AsyncMock(side_effect=assessment_side_effect)
+        module = CorrelateSessionModule(client=client)
+        await module.process_cycle()
+
+        breaches = _submitted_data(client)["breaches"]
+        assert [(b["source_id"], b["kind"], b["slo"]) for b in breaches] == [
+            (early["id"], "slo_status", "availability"),
+            (late["id"], "slo_status", "latency"),
+            ("vrd-q1", "quality_breach", "Decision accuracy"),
+        ]
+        assert breaches[0]["current"] == 82.0
+        assert breaches[0]["target"] == 99.9
 
 
 class TestWindowAnchor:
