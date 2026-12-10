@@ -84,15 +84,13 @@ def rank_change_candidates(
         if kept is None or (same_service and not kept.same_service):
             by_id[change.id] = candidate
 
-    return sorted(
-        by_id.values(),
-        key=lambda c: (
-            c.temporal_proximity_seconds < 0,
-            abs(c.temporal_proximity_seconds),
-            not c.same_service,
-            c.change.id,
-        ),
-    )
+    return sorted(by_id.values(), key=candidate_sort_key)
+
+
+def candidate_sort_key(candidate: ChangeCandidate) -> tuple[bool, float, bool, str]:
+    """Rank order: before-anchor first, closest first, same service, then id."""
+    proximity = candidate.temporal_proximity_seconds
+    return (proximity < 0, abs(proximity), not candidate.same_service, candidate.change.id)
 
 
 def find_change_candidates(

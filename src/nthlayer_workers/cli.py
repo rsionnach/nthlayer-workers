@@ -10,7 +10,8 @@ from nthlayer_workers import TELEMETRY_SERVICE_NAME, __version__
 from nthlayer_workers.runner import ModuleRunner
 
 
-def main():
+def build_parser() -> argparse.ArgumentParser:
+    """The ``nthlayer-workers`` argument parser (separate so tests can parse)."""
     parser = argparse.ArgumentParser(description="NthLayer workers")
     parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command")
@@ -31,6 +32,12 @@ def main():
                               help="Topology/blast-radius cycle interval in seconds (default: 86400)")
     serve_parser.add_argument("--correlate-interval", type=int, default=10,
                               help="Correlate session window cycle interval in seconds (default: 10)")
+    serve_parser.add_argument("--change-lookback-seconds", type=float, default=1800.0,
+                              help="Attach deploy and config changes up to this many seconds "
+                                   "before a window's first breach to its snapshot (default: 1800)")
+    serve_parser.add_argument("--change-skew-seconds", type=float, default=60.0,
+                              help="Also attach changes up to this many seconds after the first "
+                                   "breach, for clock skew (default: 60)")
     serve_parser.add_argument("--topology-drift-interval", type=int, default=3600,
                               help="Correlate topology drift cycle interval in seconds (default: 3600)")
     serve_parser.add_argument("--contract-interval", type=int, default=3600,
@@ -66,6 +73,22 @@ def main():
     gate_parser.add_argument("--core-url", default="http://localhost:8000",
                              help="Core API URL (default: http://localhost:8000)")
 
+    return parser
+
+
+def correlate_session_module(client, args: argparse.Namespace):
+    """Build ``CorrelateSessionModule`` from ``serve``'s arguments."""
+    from nthlayer_workers.correlate.worker import CorrelateSessionModule
+
+    return CorrelateSessionModule(
+        client=client,
+        change_lookback_seconds=args.change_lookback_seconds,
+        change_skew_seconds=args.change_skew_seconds,
+    )
+
+
+def main():
+    parser = build_parser()
     args = parser.parse_args()
     init_telemetry(TELEMETRY_SERVICE_NAME)
 
@@ -96,7 +119,6 @@ def main():
         # P3-D: Correlate modules — session windows, topology drift, contract divergence
         from nthlayer_workers.correlate.worker import (
             CorrelateContractModule,
-            CorrelateSessionModule,
             CorrelateTopologyModule,
         )
 
@@ -105,7 +127,7 @@ def main():
             from nthlayer_workers.correlate.traces.tempo import TempoTraceBackend
             trace_backend = TempoTraceBackend(endpoint=args.tempo_endpoint)
 
-        correlate_session = CorrelateSessionModule(client=client)
+        correlate_session = correlate_session_module(client, args)
         correlate_topology = CorrelateTopologyModule(client=client, trace_backend=trace_backend)
         correlate_contract = CorrelateContractModule(client=client, prometheus_url=args.prometheus_url)
 
