@@ -46,7 +46,7 @@ asyncio session-window correlation, topology drift, contract divergence. Three s
 
 | Module | Cycle | Output |
 |---|---|---|
-| `correlate.session` | 10 s | `correlation_snapshot` assessments — windows close on 60 s gap, 15 m max, or `quality_breach` trigger |
+| `correlate.session` | 10 s | `correlation_snapshot` assessments — windows close on 60 s gap, 15 m max, or `quality_breach` trigger; each carries the deploy and config changes from core's `GET /changes` in the 30 min before the first breach (60 s skew), ranked closest-before first, on the services and their manifest dependencies |
 | `correlate.topology` | 3600 s | `topology_drift` assessment (Tempo backend optional) |
 | `correlate.contract` | 3600 s | `contract_divergence` assessment per service whose observed SLI violates declared contract |
 
@@ -84,6 +84,7 @@ nthlayer-workers serve \
   --prometheus-url http://localhost:9090 \
   [--collect-interval 60] [--drift-interval 1800] [--topology-interval 86400] \
   [--correlate-interval 10] [--topology-drift-interval 3600] [--contract-interval 3600] \
+  [--change-lookback-seconds 1800] [--change-skew-seconds 60] \
   [--measure-interval 60] [--respond-interval 30] \
   [--outcome-interval 60] [--retrospective-interval 30] \
   [--expiry-threshold-days 7] \
