@@ -80,11 +80,20 @@ def rank_change_candidates(
             same_service=same_service,
             dependency_related=not same_service,
         )
-        kept = by_id.get(change.id)
-        if kept is None or (same_service and not kept.same_service):
-            by_id[change.id] = candidate
+        keep_preferred(by_id, candidate)
 
     return sorted(by_id.values(), key=candidate_sort_key)
+
+
+def keep_preferred(by_id: dict[str, ChangeCandidate], candidate: ChangeCandidate) -> None:
+    """Record ``candidate`` under its change id unless a same-service entry holds it.
+
+    One change can read as same-service and as a dependency (a repeated row,
+    or a service that is also another's dependency); same-service wins.
+    """
+    kept = by_id.get(candidate.change.id)
+    if kept is None or (candidate.same_service and not kept.same_service):
+        by_id[candidate.change.id] = candidate
 
 
 def candidate_sort_key(candidate: ChangeCandidate) -> tuple[bool, float, bool, str]:

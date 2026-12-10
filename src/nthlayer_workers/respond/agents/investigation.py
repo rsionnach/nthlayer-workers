@@ -59,6 +59,8 @@ _INCOMPLETE_NOTE = {
 }
 
 
+# Status strings are correlate's change_lookup.STATUS_* values; respond reads
+# them from snapshot data, so it matches the wire strings, not the constants.
 def _recent_changes_lines(metadata: dict) -> list[str]:
     """The "Recent changes" section; empty when the snapshot predates it."""
     lookup = metadata.get("change_lookup")

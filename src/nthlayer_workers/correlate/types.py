@@ -44,6 +44,8 @@ class TemporalGroup:
 class ChangeCandidate:
     change: SitRepEvent
     affected_service: str
+    # Signed seconds before the anchor (anchor - change time): negative only
+    # inside rank_change_candidates' skew allowance (opensrm-l6qh.3).
     temporal_proximity_seconds: float
     same_service: bool
     dependency_related: bool

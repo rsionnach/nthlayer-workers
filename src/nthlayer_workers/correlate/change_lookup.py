@@ -10,6 +10,7 @@ and ranks the result with ``rank_change_candidates``. Fail-open, like
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -25,6 +26,7 @@ from nthlayer_common.changes import (
 
 from nthlayer_workers.correlate.correlation.changes import (
     candidate_sort_key,
+    keep_preferred,
     rank_change_candidates,
 )
 from nthlayer_workers.correlate.types import ChangeCandidate, EventType, SitRepEvent
@@ -133,6 +135,10 @@ async def _dependencies_of(
     return deps, True
 
 
+class _PageError(Exception):
+    """A ``/changes`` page that cannot be used."""
+
+
 async def _fetch_changes(
     client: CoreAPIClient,
     *,
@@ -184,10 +190,6 @@ async def _fetch_changes(
     return events, False
 
 
-class _PageError(Exception):
-    """A ``/changes`` page that cannot be used."""
-
-
 def _whole_seconds(value: float) -> int:
     """``int(value)``, or 0 for a value int() refuses (nan, inf): never raises."""
     try:
@@ -212,11 +214,12 @@ async def lookup_change_candidates(
     ``same_service``; a change on a direct dependency (from the service's
     manifest) names that service in ``dependency_of``. Never raises.
     """
-    lookback = _whole_seconds(lookback_seconds)
-    skew = _whole_seconds(skew_seconds)
+    # Whole seconds for the snapshot record; the query uses the floats.
+    reported_lookback = _whole_seconds(lookback_seconds)
+    reported_skew = _whole_seconds(skew_seconds)
 
     def result(candidates: list[dict[str, Any]], status: str) -> ChangeLookupResult:
-        return ChangeLookupResult(candidates, status, lookback, skew)
+        return ChangeLookupResult(candidates, status, reported_lookback, reported_skew)
 
     try:
         if anchor.tzinfo is None:
@@ -229,12 +232,10 @@ async def lookup_change_candidates(
         if not affected:
             return result([], STATUS_OK)
 
-        deps_by_service: dict[str, dict[str, str]] = {}
-        partial = False
-        for svc in affected:
-            deps, read = await _dependencies_of(client, svc)
-            deps_by_service[svc] = deps
-            partial = partial or not read
+        # _dependencies_of never raises, so the reads run together.
+        reads = await asyncio.gather(*(_dependencies_of(client, svc) for svc in affected))
+        deps_by_service = {svc: deps for svc, (deps, _) in zip(affected, reads, strict=True)}
+        partial = not all(read for _, read in reads)
 
         queried = list(affected)
         for deps in deps_by_service.values():
@@ -262,13 +263,15 @@ async def lookup_change_candidates(
                 lookback_seconds=lookback_seconds,
                 skew_seconds=skew_seconds,
             ):
-                kept = by_id.get(cand.change.id)
-                if kept is None or (cand.same_service and not kept.same_service):
-                    by_id[cand.change.id] = cand
+                keep_preferred(by_id, cand)
         ranked = sorted(by_id.values(), key=candidate_sort_key)
         candidates = [_candidate_dict(c) for c in ranked]
     except Exception as exc:  # noqa: BLE001 - fail-open: never block the snapshot
-        _record_problem(STATUS_FAILED, services=services, error=str(exc))
+        # The exception type tells a code bug from core being unreachable.
+        _record_problem(
+            STATUS_FAILED, services=services, error=str(exc),
+            error_class=type(exc).__name__,
+        )
         return result([], STATUS_FAILED)
 
     if not complete:
