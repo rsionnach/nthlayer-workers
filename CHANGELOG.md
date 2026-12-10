@@ -6,6 +6,25 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.2.0](https://github.com/rsionnach/nthlayer-workers/compare/v5.1.1...v5.2.0) (2026-12-10)
+
+
+### Features
+
+* **correlate:** attach recent changes to snapshots (opensrm-l6qh.3) ([a9714ab](https://github.com/rsionnach/nthlayer-workers/commit/a9714abca77f088d802e444a63efdfd98b3c5d90))
+* **correlate:** rank changes by time before the breach (opensrm-l6qh.3) ([8de574f](https://github.com/rsionnach/nthlayer-workers/commit/8de574f7049b5f6a6fd1ada415e30c693d020457))
+* **respond:** show recent changes to the investigation agent (opensrm-l6qh.3) ([720e8a9](https://github.com/rsionnach/nthlayer-workers/commit/720e8a9db73118db6dc6056029906df9f140c611))
+
+
+### Code Refactoring
+
+* **correlate:** advisory fold-in for change lookup (opensrm-l6qh.3) ([e142861](https://github.com/rsionnach/nthlayer-workers/commit/e14286165c5c9803eec172da18ca83ff5ac87b09))
+
+
+### Documentation
+
+* deploy and config changes on snapshots (opensrm-l6qh.3) ([3135d85](https://github.com/rsionnach/nthlayer-workers/commit/3135d85ae04198110fc8f7d633d1e3b60972ef69))
+
 ## [5.1.1](https://github.com/rsionnach/nthlayer-workers/compare/v5.1.0...v5.1.1) (2026-12-10)
 
 
