@@ -52,6 +52,42 @@ def _raw_outcome_status(verdict: dict) -> Any:
     return outcome.get("status")
 
 
+def _reversed_target(verdict: dict) -> str | None:
+    """The id an override child reverses, or None when the row is not one.
+
+    Core 4.2.0 records ``POST /verdicts/{id}/override`` as a child of type
+    ``outcome_resolution`` whose own outcome is ``overridden`` and which names
+    the original by a ``reverses`` relation [opensrm-9pz6, opensrm-g6y4].
+    """
+    if _raw_outcome_status(verdict) != "overridden":
+        return None
+    relations = verdict.get("relations")
+    if not isinstance(relations, list):
+        return None
+    for relation in relations:
+        if not isinstance(relation, dict) or relation.get("kind") != "reverses":
+            continue
+        target = relation.get("id")
+        if isinstance(target, str) and target:
+            return target
+    return None
+
+
+def _is_reversed(verdict: dict) -> bool:
+    """Whether core's read says the verdict was overridden (``derived.reversed``).
+
+    Core derives it on every read since 4.2.0: a ``reverses`` child names the
+    verdict, or a core before opensrm-9pz6 overrode it in place.
+    """
+    derived = verdict.get("derived")
+    return isinstance(derived, dict) and derived.get("reversed") is True
+
+
+def _override_signal_id(verdict_id: str) -> str:
+    """One override signal per verdict: core answers a second POST with 409."""
+    return f"cal-override-{verdict_id}"
+
+
 def _outcome_status(verdict: dict) -> Any:
     """The verdict's outcome status, with a missing one read as pending.
 
@@ -99,6 +135,8 @@ _HTTP_CONFLICT = 409
 _HTTP_BAD_REQUEST = 400
 _HTTP_TOO_MANY_REQUESTS = 429
 _HTTP_SERVER_ERROR = 500
+
+_OVERRIDE_RESOLUTION = {"outcome_status": "overridden", "path": "override"}
 
 _EXPIRED_RESOLUTION = {
     "outcome_status": "expired",
@@ -162,6 +200,11 @@ class LearnOutcomeModule:
       read again, a signal that arrived late is recorded as above, and a
       verdict that still has none is expired.
 
+    An operator override is recorded by core as the verdict's outcome, so
+    the verdict is never pending again; either sweep that meets the override
+    or the overridden verdict emits its calibration_signal, once
+    [opensrm-g6y4].
+
     A sweep reads the window between its cursor and its age cutoff, oldest
     first, and moves the cursor to the end of what it read. Core holds the
     record of what is resolved: a verdict whose own ``outcome_resolution``
@@ -205,12 +248,15 @@ class LearnOutcomeModule:
         # on a backlog both windows hold the same verdicts: the resolution
         # sweep skips what it finds here, so each gets one lineage read.
         examined: set[str] = set()
+        # Verdicts whose override signal core holds, so the second sweep to
+        # meet the same override does not post it again.
+        signalled: set[str] = set()
 
         if self.expiry_threshold_days > 0:
             self._expiry_cursor = await self._sweep(
                 self._expiry_cursor,
                 now - timedelta(days=self.expiry_threshold_days),
-                now=now, expire=True, examined=examined,
+                now=now, expire=True, examined=examined, signalled=signalled,
             )
 
         # Minimum age floor: downstream signals may not have arrived for a
@@ -219,7 +265,7 @@ class LearnOutcomeModule:
         self._cursor = await self._sweep(
             self._cursor,
             now - timedelta(hours=self.minimum_resolution_age_hours),
-            now=now, expire=False, examined=examined,
+            now=now, expire=False, examined=examined, signalled=signalled,
         )
 
     async def _sweep(
@@ -230,6 +276,7 @@ class LearnOutcomeModule:
         now: datetime,
         expire: bool,
         examined: set[str],
+        signalled: set[str],
     ) -> datetime | None:
         """Examine the verdicts created from ``cursor`` to ``cutoff``, oldest first.
 
@@ -250,10 +297,32 @@ class LearnOutcomeModule:
             verdict_id = verdict.get("id") if isinstance(verdict, dict) else None
             if not isinstance(verdict_id, str):
                 continue  # nothing core could be asked about
+            # An operator override is the strongest calibration evidence there
+            # is, and core records it as an outcome, so neither the child nor
+            # the original it overrides is ever pending [opensrm-g6y4]. The
+            # child is met when the override is new; the original's reversed
+            # flag catches an override the child's window had already passed.
+            # This comes before the resolution-record skip: the child is
+            # itself an outcome_resolution.
+            target = _reversed_target(verdict)
+            if target is not None:
+                step = await self._guarded_override_signal(
+                    target, verdict=None, signalled=signalled
+                )
+                if step is _Step.HALT:
+                    stopped_at = verdict
+                    break
+                continue
             if verdict.get("type") in _RESOLUTION_RECORD_TYPES:
                 continue
-            # POST /verdicts/{id}/override sets the original's outcome in place.
             if _outcome_status(verdict) != _PENDING:
+                if _is_reversed(verdict):
+                    step = await self._guarded_override_signal(
+                        verdict_id, verdict=verdict, signalled=signalled
+                    )
+                    if step is _Step.HALT:
+                        stopped_at = verdict
+                        break
                 continue
             if verdict_id in examined:
                 continue
@@ -461,10 +530,75 @@ class LearnOutcomeModule:
             return False
         return now - created >= timedelta(days=self.expiry_threshold_days)
 
+    async def _guarded_override_signal(
+        self, verdict_id: str, *, verdict: dict | None, signalled: set[str]
+    ) -> _Step:
+        """``_override_signal``, where one override that cannot be read does
+        not hold the rest (as ``_examine`` is guarded in ``_sweep``)."""
+        try:
+            return await self._override_signal(verdict_id, verdict=verdict, signalled=signalled)
+        except Exception:
+            logger.warning("override_signal_failed", verdict_id=verdict_id, exc_info=True)
+            return _Step.DONE
+
+    async def _override_signal(
+        self, verdict_id: str, *, verdict: dict | None, signalled: set[str]
+    ) -> _Step:
+        """Emit the calibration_signal for an overridden verdict, once.
+
+        ``verdict`` is the overridden verdict as core read it, or None when
+        the sweep met the override child, in which case it is read here for
+        the confidence it expressed. Core unavailable halts the sweep at the
+        row, as for a resolution; a refusal is core's answer and is final.
+        """
+        if verdict_id in signalled:
+            return _Step.DONE
+        if verdict is None:
+            read = await self.client.get_verdict(verdict_id)
+            if not read.ok or not isinstance(read.data, dict):
+                refused = not read.ok and _is_refusal(read.status_code)
+                logger.warning(
+                    "override_target_refused" if refused else "override_target_unreadable",
+                    verdict_id=verdict_id,
+                    status_code=read.status_code,
+                )
+                return _Step.DONE if refused else _Step.HALT
+            verdict = read.data
+        assessment = self._calibration_signal(
+            verdict, _OVERRIDE_RESOLUTION, assessment_id=_override_signal_id(verdict_id)
+        )
+        result = await self.client.submit_assessment(
+            wrap_assessment(assessment, component="learn")
+        )
+        # 409: core holds this id, so the signal was sent on an earlier cycle.
+        if result.ok or result.status_code == _HTTP_CONFLICT:
+            signalled.add(verdict_id)
+            return _Step.DONE
+        refused = _is_refusal(result.status_code)
+        logger.warning(
+            "override_signal_refused" if refused else "override_signal_unavailable",
+            verdict_id=verdict_id,
+            status_code=result.status_code,
+        )
+        return _Step.DONE if refused else _Step.HALT
+
     async def _emit_calibration_signal(self, verdict: dict, resolution: dict) -> None:
         """Emit calibration_signal assessment for a resolved verdict."""
-        judgment = verdict.get("judgment", {})
-        confidence = judgment.get("confidence")
+        assessment = self._calibration_signal(
+            verdict,
+            resolution,
+            assessment_id=f"cal-{verdict.get('id', 'unknown')}-{uuid.uuid4().hex[:8]}",
+        )
+        result = await self.client.submit_assessment(wrap_assessment(assessment, component="learn"))
+        if not result.ok:
+            logger.warning("calibration_signal_submit_failed", verdict_id=verdict.get("id"))
+
+    def _calibration_signal(self, verdict: dict, resolution: dict, *, assessment_id: str) -> dict:
+        """The calibration_signal assessment for ``verdict`` resolved as ``resolution``."""
+        judgment = verdict.get("judgment")
+        confidence = judgment.get("confidence") if isinstance(judgment, dict) else None
+        if isinstance(confidence, bool) or not isinstance(confidence, int | float):
+            confidence = None
         outcome_status = resolution.get("outcome_status", "")
 
         # Compute calibration delta
@@ -472,9 +606,10 @@ class LearnOutcomeModule:
         if confidence is not None and outcome_status in _OUTCOME_SCORES:
             delta = abs(confidence - _OUTCOME_SCORES[outcome_status])
 
+        producer = verdict.get("producer")
         now = datetime.now(UTC)
         assessment = {
-            "id": f"cal-{verdict.get('id', 'unknown')}-{uuid.uuid4().hex[:8]}",
+            "id": assessment_id,
             "created_at": now.isoformat(),
             "kind": "calibration_signal",
             "service": verdict.get("service", "unknown"),
@@ -485,12 +620,10 @@ class LearnOutcomeModule:
                 "observed_outcome": outcome_status,
                 "calibration_delta": round(delta, 4) if delta is not None else None,
                 "resolution_path": resolution.get("path", "unknown"),
-                "producer_system": verdict.get("producer", {}).get("system"),
+                "producer_system": producer.get("system") if isinstance(producer, dict) else None,
             },
         }
-        result = await self.client.submit_assessment(wrap_assessment(assessment, component="learn"))
-        if not result.ok:
-            logger.warning("calibration_signal_submit_failed", verdict_id=verdict.get("id"))
+        return assessment
 
     async def get_state(self) -> dict:
         state: dict[str, Any] = {}
