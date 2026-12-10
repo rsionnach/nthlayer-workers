@@ -6,6 +6,18 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.1.1](https://github.com/rsionnach/nthlayer-workers/compare/v5.1.0...v5.1.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* learn signals an operator override once (opensrm-g6y4) ([10d6041](https://github.com/rsionnach/nthlayer-workers/commit/10d6041ce776e94d2c565c62de060090c4203e02))
+
+
+### Code Refactoring
+
+* advisory notes from the opensrm-g6y4 gate ([c793252](https://github.com/rsionnach/nthlayer-workers/commit/c793252a8681e8ab46d865cb6f1f0de94cd1cb7a))
+
 ## [5.1.0](https://github.com/rsionnach/nthlayer-workers/compare/v5.0.1...v5.1.0) (2026-12-08)
 
 
