@@ -2,12 +2,21 @@
 
 import argparse
 import asyncio
+import math
 import sys
 
 from nthlayer_common.telemetry import init_telemetry
 
 from nthlayer_workers import TELEMETRY_SERVICE_NAME, __version__
 from nthlayer_workers.runner import ModuleRunner
+
+
+def _seconds(value: str) -> float:
+    """argparse type: a finite, non-negative number of seconds."""
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds < 0:
+        raise argparse.ArgumentTypeError(f"must be a finite number >= 0, got {value!r}")
+    return seconds
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -32,10 +41,10 @@ def build_parser() -> argparse.ArgumentParser:
                               help="Topology/blast-radius cycle interval in seconds (default: 86400)")
     serve_parser.add_argument("--correlate-interval", type=int, default=10,
                               help="Correlate session window cycle interval in seconds (default: 10)")
-    serve_parser.add_argument("--change-lookback-seconds", type=float, default=1800.0,
+    serve_parser.add_argument("--change-lookback-seconds", type=_seconds, default=1800.0,
                               help="Attach deploy and config changes up to this many seconds "
                                    "before a window's first breach to its snapshot (default: 1800)")
-    serve_parser.add_argument("--change-skew-seconds", type=float, default=60.0,
+    serve_parser.add_argument("--change-skew-seconds", type=_seconds, default=60.0,
                               help="Also attach changes up to this many seconds after the first "
                                    "breach, for clock skew (default: 60)")
     serve_parser.add_argument("--topology-drift-interval", type=int, default=3600,

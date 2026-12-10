@@ -84,11 +84,27 @@ def _recent_changes_lines(metadata: dict) -> list[str]:
     return out
 
 
-def _known_change_ids(metadata: dict) -> set[str]:
+def _known_change_ids(metadata: dict) -> dict[str, str | None]:
+    """Map each id the agent may name back to the change's real id.
+
+    The prompt shows ids through ``_one_line`` (whitespace collapsed, cut to
+    ``FIELD_MAX_CHARS``), so the shown form is accepted as well as the raw
+    one. A shown form two ids share maps to None: it names neither.
+    """
     raw = metadata.get("change_candidates")
     if not isinstance(raw, list):
-        return set()
-    return {c["id"] for c in raw if isinstance(c, dict) and isinstance(c.get("id"), str)}
+        return {}
+    ids = [c["id"] for c in raw if isinstance(c, dict) and isinstance(c.get("id"), str)]
+    known: dict[str, str | None] = {}
+    for change_id in ids:
+        shown = _one_line(change_id, FIELD_MAX_CHARS)
+        if shown in known and known[shown] != change_id:
+            known[shown] = None
+        else:
+            known.setdefault(shown, change_id)
+    for change_id in ids:
+        known[change_id] = change_id
+    return known
 
 
 class InvestigationAgent(AgentBase):
@@ -177,14 +193,14 @@ class InvestigationAgent(AgentBase):
         # Build hypotheses list — accept both "description" and "hypothesis" field names
         hypotheses: list[Hypothesis] = []
         for h in data.get("hypotheses") or []:
-            change_candidate = h.get("change_candidate")
-            if change_candidate is not None and change_candidate not in known_changes:
+            named = h.get("change_candidate")
+            change_candidate = known_changes.get(named) if isinstance(named, str) else None
+            if named is not None and change_candidate is None:
                 log.warning(
                     "investigation_change_candidate_unknown",
                     incident_id=context.id,
-                    change_candidate=str(change_candidate)[:FIELD_MAX_CHARS],
+                    change_candidate=str(named)[:FIELD_MAX_CHARS],
                 )
-                change_candidate = None
             desc = h.get("description") or h.get("hypothesis") or h.get("summary", "")
             raw_evidence = h.get("evidence") or []
             if not raw_evidence and h.get("reasoning"):

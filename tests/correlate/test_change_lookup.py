@@ -294,3 +294,16 @@ class TestLookup:
             "change_candidates": [],
             "change_lookup": {"status": "ok", "lookback_seconds": 1800, "skew_seconds": 60},
         }
+
+
+class TestNonFiniteSettings:
+    async def test_infinite_lookback_does_not_raise(self):
+        client = _client(manifests={"checkout": _manifest()})
+        result = await _lookup(client, lookback_seconds=float("inf"))
+        assert result.status == "failed"
+        assert result.lookback_seconds == 0
+
+    async def test_nan_skew_does_not_raise(self):
+        client = _client(manifests={"checkout": _manifest()})
+        result = await _lookup(client, skew_seconds=float("nan"))
+        assert result.skew_seconds == 0

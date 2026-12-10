@@ -188,6 +188,14 @@ class _PageError(Exception):
     """A ``/changes`` page that cannot be used."""
 
 
+def _whole_seconds(value: float) -> int:
+    """``int(value)``, or 0 for a value int() refuses (nan, inf): never raises."""
+    try:
+        return int(value)
+    except (OverflowError, TypeError, ValueError):
+        return 0
+
+
 async def lookup_change_candidates(
     client: CoreAPIClient,
     *,
@@ -204,8 +212,8 @@ async def lookup_change_candidates(
     ``same_service``; a change on a direct dependency (from the service's
     manifest) names that service in ``dependency_of``. Never raises.
     """
-    lookback = int(lookback_seconds)
-    skew = int(skew_seconds)
+    lookback = _whole_seconds(lookback_seconds)
+    skew = _whole_seconds(skew_seconds)
 
     def result(candidates: list[dict[str, Any]], status: str) -> ChangeLookupResult:
         return ChangeLookupResult(candidates, status, lookback, skew)

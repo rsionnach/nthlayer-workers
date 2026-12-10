@@ -554,3 +554,42 @@ def test_change_candidate_with_no_list_set_to_null(investigation_agent, context_
 def test_system_prompt_restricts_change_candidate(investigation_agent, context_with_triage):
     system, _ = investigation_agent.build_prompt(context_with_triage)
     assert "change_candidate" in system and "Recent changes" in system
+
+
+def _named(agent, context, name):
+    response = json.dumps({
+        "hypotheses": [{"description": "a deploy", "confidence": 0.6, "change_candidate": name}],
+        "reasoning": "r", "confidence": 0.6,
+    })
+    return agent.parse_response(response, context).hypotheses[0].change_candidate
+
+
+def test_long_id_echoed_as_shown_maps_to_real_id(investigation_agent, context_with_triage):
+    # common's parse_change puts no length cap on an id; the prompt cuts it
+    # to 100 characters, and the agent can only echo what it saw.
+    long_id = "deploy-" + "a" * 110
+    context_with_triage.metadata.update(
+        change_candidates=[_cand(id=long_id)], change_lookup=_lookup(),
+    )
+    _, user = investigation_agent.build_prompt(context_with_triage)
+    shown = _changes_section(user)[1].split(" ", 2)[1].removeprefix("id=")
+    assert shown == long_id[:100]
+    assert _named(investigation_agent, context_with_triage, shown) == long_id
+    assert _named(investigation_agent, context_with_triage, long_id) == long_id
+
+
+def test_whitespace_id_echoed_as_shown_maps_to_real_id(investigation_agent, context_with_triage):
+    context_with_triage.metadata["change_candidates"] = [_cand(id="rel  42")]
+    assert _named(investigation_agent, context_with_triage, "rel 42") == "rel  42"
+
+
+def test_shown_form_shared_by_two_ids_names_neither(investigation_agent, context_with_triage):
+    a, b = "x" * 100 + "-a", "x" * 100 + "-b"
+    context_with_triage.metadata["change_candidates"] = [_cand(id=a), _cand(id=b)]
+    assert _named(investigation_agent, context_with_triage, "x" * 100) is None
+    assert _named(investigation_agent, context_with_triage, b) == b
+
+
+def test_non_string_change_candidate_set_to_null(investigation_agent, context_with_triage):
+    context_with_triage.metadata["change_candidates"] = [_cand(id="42")]
+    assert _named(investigation_agent, context_with_triage, 42) is None

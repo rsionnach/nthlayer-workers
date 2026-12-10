@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
+import pytest
 from nthlayer_common.api_client import APIResult
 
 from nthlayer_workers.correlate.types import EventType
@@ -379,3 +380,19 @@ class TestServeChangeFlags:
         )
         module = correlate_session_module(AsyncMock(), args)
         assert (module.change_lookback_seconds, module.change_skew_seconds) == (900.0, 15.0)
+
+
+class TestServeChangeFlagValidation:
+    @pytest.mark.parametrize("flag", ["--change-lookback-seconds", "--change-skew-seconds"])
+    @pytest.mark.parametrize("value", ["inf", "nan", "-1"])
+    def test_rejects_non_finite_or_negative(self, flag, value):
+        from nthlayer_workers.cli import build_parser
+
+        with pytest.raises(SystemExit):
+            build_parser().parse_args(["serve", flag, value])
+
+    def test_zero_skew_allowed(self):
+        from nthlayer_workers.cli import build_parser
+
+        args = build_parser().parse_args(["serve", "--change-skew-seconds", "0"])
+        assert args.change_skew_seconds == 0.0
