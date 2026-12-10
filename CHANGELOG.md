@@ -6,6 +6,19 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.3.0](https://github.com/rsionnach/nthlayer-workers/compare/v5.2.0...v5.3.0) (2026-12-10)
+
+
+### Features
+
+* **correlate:** carry breach details in the snapshot (opensrm-pf17.1) ([c62d4d4](https://github.com/rsionnach/nthlayer-workers/commit/c62d4d4a0f2bac55563416b5297332b78f721366))
+* **respond:** show the breached SLO to the agents (opensrm-pf17.1) ([d72ba51](https://github.com/rsionnach/nthlayer-workers/commit/d72ba5171802ccb1fd1c650c3395b5084d16526f))
+
+
+### Documentation
+
+* **r5:** advisory comment fixes · opensrm-pf17.1 ([fdb2d17](https://github.com/rsionnach/nthlayer-workers/commit/fdb2d178629bf656f3cca18724e1f6297b9a49ff))
+
 ## [5.2.0](https://github.com/rsionnach/nthlayer-workers/compare/v5.1.1...v5.2.0) (2026-12-10)
 
 
