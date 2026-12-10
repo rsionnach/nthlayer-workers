@@ -313,8 +313,13 @@ class AgentBase(ABC):
             current = ev.get("current_value")
             slo_desc = "measures decision quality, not infrastructure health" if slo_type == "judgment" else "measures infrastructure reliability"
             lines.append(f"- Breached SLO: {slo_name} ({slo_type.upper()} SLO — {slo_desc})")
-            if current is not None and target is not None:
-                lines.append(f"- Current value: {current} (target: < {target})")
+            # No comparison sign: availability is higher-is-better and a
+            # reversal rate lower-is-better, so "<" was wrong for one of them.
+            if current is not None:
+                suffix = f" (target: {target})" if target is not None else ""
+                lines.append(f"- Current value: {current}{suffix}")
+            if ev.get("status"):
+                lines.append(f"- Status: {ev['status']}")
 
         # SLO definitions from spec
         slos = spec.get("slos", {})

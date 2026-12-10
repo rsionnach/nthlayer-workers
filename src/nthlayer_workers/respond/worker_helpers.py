@@ -83,8 +83,16 @@ def open_from_snapshot(
         if key in data:
             metadata[key] = data[key]
 
-    affected = data.get("affected_services") or [service]
     tiers = tiers or {}
+    # The breached SLO, for the agents' prompts (opensrm-pf17.1). Snapshots
+    # older than that carry no breaches and leave service_context unset.
+    service_context = service_context_from_breaches(
+        data.get("breaches"), service, tiers.get(service)
+    )
+    if service_context is not None:
+        metadata["service_context"] = service_context
+
+    affected = data.get("affected_services") or [service]
     return IncidentContext(
         id=_make_incident_id(service),
         state=IncidentState.TRIGGERED,
@@ -96,6 +104,38 @@ def open_from_snapshot(
         metadata=metadata,
         service=service,
     )
+
+
+def service_context_from_breaches(
+    breaches: object, service: str, tier: str | None
+) -> dict | None:
+    """``metadata["service_context"]`` from a snapshot's ``breaches``.
+
+    Uses the earliest breach on the incident's own service, else the earliest
+    breach (correlate writes ``breaches`` earliest first). Returns the shape
+    ``RespondAgent._build_service_context_prompt`` reads, or ``None`` when
+    there is no usable breach.
+    """
+    if not isinstance(breaches, list):
+        return None
+    usable = [b for b in breaches if isinstance(b, dict)]
+    if not usable:
+        return None
+    breach = next((b for b in usable if b.get("service") == service), usable[0])
+    is_ai_gate = breach.get("kind") == "quality_breach"
+    return {
+        "service": breach.get("service") or service,
+        "service_type": "ai-gate" if is_ai_gate else "service",
+        "is_ai_gate": is_ai_gate,
+        "spec": {"tier": tier},
+        "evaluation": {
+            "slo_name": breach.get("slo"),
+            "slo_type": "judgment" if is_ai_gate else "infrastructure",
+            "target": breach.get("target"),
+            "current_value": breach.get("current"),
+            "status": breach.get("status"),
+        },
+    }
 
 
 def open_from_breach(
