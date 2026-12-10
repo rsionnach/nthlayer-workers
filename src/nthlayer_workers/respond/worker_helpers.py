@@ -112,8 +112,9 @@ def service_context_from_breaches(
     """``metadata["service_context"]`` from a snapshot's ``breaches``.
 
     Uses the earliest breach on the incident's own service, else the earliest
-    breach (correlate writes ``breaches`` earliest first). Returns the shape
-    ``RespondAgent._build_service_context_prompt`` reads, or ``None`` when
+    breach (correlate writes ``breaches`` earliest first). One breach only,
+    as the plan specifies: the prompt names the first SLO that broke. Returns the shape
+    ``AgentBase._build_service_context_prompt`` reads, or ``None`` when
     there is no usable breach.
     """
     if not isinstance(breaches, list):

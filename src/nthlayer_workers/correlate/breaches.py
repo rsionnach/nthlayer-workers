@@ -33,6 +33,7 @@ def breach_entry(event: SitRepEvent) -> dict | None:
         # An SLO breach names its SLO; a judgment-threshold breach names its
         # threshold and carries no value or target (measure/verdict_shape.py).
         slo = custom.get("slo_name") or custom.get("threshold_key")
+        # measure's verdicts carry no status; their severity stands in for it.
         current, target, status = custom.get("current_value"), custom.get("target"), custom.get("severity")
     else:
         return None
