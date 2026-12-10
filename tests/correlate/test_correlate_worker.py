@@ -354,6 +354,19 @@ class TestWindowAnchor:
         ]
         assert _window_anchor(window) == datetime(2026, 12, 10, 11, 10, tzinfo=UTC)
 
+    def test_naive_timestamp_read_as_utc_alongside_aware(self):
+        from nthlayer_workers.correlate.session import CorrelationDomain, SessionWindow
+        from nthlayer_workers.correlate.worker import _window_anchor
+
+        window = SessionWindow(domain=CorrelationDomain("checkout", "production"))
+        window.events = [
+            verdict_to_event({"id": "a", "created_at": "2026-12-10T11:30:00+00:00",
+                              "type": "quality_breach", "service": "checkout"}),
+            verdict_to_event({"id": "b", "created_at": "2026-12-10T11:05:00",
+                              "type": "quality_breach", "service": "checkout"}),
+        ]
+        assert _window_anchor(window) == datetime(2026, 12, 10, 11, 5, tzinfo=UTC)
+
     def test_unparseable_timestamps_fall_back_to_opened_at(self):
         from nthlayer_workers.correlate.session import CorrelationDomain, SessionWindow
         from nthlayer_workers.correlate.worker import _window_anchor

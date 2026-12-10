@@ -291,3 +291,15 @@ class TestRankChangeCandidates:
     def test_z_suffix_timestamp_parsed(self):
         ranked = _rank([_change("z", ts="2026-12-10T11:55:00Z")])
         assert ranked[0].temporal_proximity_seconds == 300.0
+
+    def test_duplicate_id_keeps_same_service_entry_whichever_comes_first(self):
+        same = _change("dup", service="checkout", minutes_before=4)
+        dep = _change("dup", service="db", minutes_before=4)
+        ranked = _rank([same, dep], dependency_of={"db": "checkout"})
+        assert len(ranked) == 1
+        assert ranked[0].same_service is True
+
+    def test_unparseable_timestamp_skipped_others_ranked(self):
+        bad = _change("bad", ts="not-a-time")
+        ranked = _rank([bad, _change("good", minutes_before=2)])
+        assert [c.change.id for c in ranked] == ["good"]

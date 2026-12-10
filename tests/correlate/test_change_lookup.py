@@ -307,3 +307,26 @@ class TestNonFiniteSettings:
         client = _client(manifests={"checkout": _manifest()})
         result = await _lookup(client, skew_seconds=float("nan"))
         assert result.skew_seconds == 0
+
+
+class TestCandidateIdentity:
+    async def test_same_service_beats_dependency_reading_across_services(self):
+        # cart is both an affected service and a manifest dependency of
+        # checkout; a change on cart is a same-service change.
+        client = _client(
+            manifests={"checkout": _manifest("component:default/cart"), "cart": _manifest()},
+            pages=[_page([_change("c-cart", service="cart")])],
+        )
+        result = await _lookup(client, services=["checkout", "cart"])
+        [cand] = result.candidates
+        assert (cand["same_service"], cand["dependency_of"]) == (True, None)
+
+    async def test_ref_form_service_reported_bare(self):
+        # Core stores and returns a change's service as posted (core 4.4.0).
+        client = _client(
+            manifests={"checkout": _manifest()},
+            pages=[_page([_change("c1", service="component:default/checkout")])],
+        )
+        result = await _lookup(client)
+        assert result.candidates[0]["service"] == "checkout"
+        assert result.candidates[0]["same_service"] is True

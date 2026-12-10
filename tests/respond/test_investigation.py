@@ -600,3 +600,16 @@ def test_raw_id_equal_to_ambiguous_shown_form_names_neither(investigation_agent,
     context_with_triage.metadata["change_candidates"] = [_cand(id="x y"), _cand(id="x\ty")]
     assert _named(investigation_agent, context_with_triage, "x y") is None
     assert _named(investigation_agent, context_with_triage, "x\ty") == "x\ty"
+
+
+def test_prompt_shows_at_most_twenty_changes(investigation_agent, context_with_triage):
+    context_with_triage.metadata.update(
+        change_candidates=[_cand(id=f"chg-{i:02d}", seconds=60.0 * (i + 1)) for i in range(25)],
+        change_lookup=_lookup(),
+    )
+    _, user = investigation_agent.build_prompt(context_with_triage)
+    section = _changes_section(user)
+    change_lines = [line for line in section if line.startswith("- id=")]
+    assert len(change_lines) == 20
+    assert change_lines[-1].startswith("- id=chg-19 ")
+    assert section[-1] == "  (5 more not shown)"
