@@ -42,6 +42,10 @@ class CorrelateSessionModule:
     client: CoreAPIClient
     gap_seconds: float = 60.0
     max_duration_seconds: float = 900.0
+    # Deploy and config changes attached to each snapshot (opensrm-l6qh.3):
+    # those in [first breach - lookback, first breach + skew].
+    change_lookback_seconds: float = 1800.0
+    change_skew_seconds: float = 60.0
 
     def __post_init__(self):
         self._manager = SessionWindowManager(
@@ -184,6 +188,20 @@ class CorrelateSessionModule:
             "parent_ids": trigger_verdict_ids,
         }
 
+        # Deploy and config changes before the first breach (opensrm-l6qh.3).
+        # Fail-open: a failed lookup gives an empty list and status "failed".
+        from nthlayer_workers.correlate.change_lookup import lookup_change_candidates
+
+        change_lookup = await lookup_change_candidates(
+            self.client,
+            services=[window.domain.service, *snapshot_data["affected_services"]],
+            environment=window.domain.environment,
+            anchor=_window_anchor(window),
+            lookback_seconds=self.change_lookback_seconds,
+            skew_seconds=self.change_skew_seconds,
+        )
+        snapshot_data.update(change_lookup.as_snapshot_fields())
+
         # P3-D.3: NL summary — non-blocking, 5s timeout
         from nthlayer_workers.correlate.summary import generate_summary
         snapshot_data["nl_summary"] = await generate_summary(snapshot_data, window.events)
@@ -278,6 +296,21 @@ def _count_by_type(events: list[SitRepEvent]) -> dict[str, int]:
     for e in events:
         counts[e.type.value] = counts.get(e.type.value, 0) + 1
     return counts
+
+
+def _window_anchor(window: SessionWindow) -> datetime:
+    """The earliest event timestamp in the window: the first breach.
+
+    Naive timestamps read as UTC. Falls back to ``opened_at`` only when no
+    event timestamp parses.
+    """
+    times = []
+    for event in window.events:
+        ts = event.timestamp
+        parsed = ts if isinstance(ts, datetime) else _parse_iso(ts)
+        if parsed is not None:
+            times.append(parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC))
+    return min(times, default=window.opened_at)
 
 
 def _parse_iso(ts: str | None) -> datetime | None:

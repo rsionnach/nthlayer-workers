@@ -77,6 +77,11 @@ def open_from_snapshot(
         # config back-reference to make decisions
         "escalation_threshold": config.escalation_threshold,
     }
+    # Deploy and config changes before the breach, ranked by correlate
+    # (opensrm-l6qh.3). Absent from snapshots older than that.
+    for key in ("change_candidates", "change_lookup"):
+        if key in data:
+            metadata[key] = data[key]
 
     affected = data.get("affected_services") or [service]
     tiers = tiers or {}

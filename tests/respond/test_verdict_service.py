@@ -258,3 +258,25 @@ class TestCliPaths:
             scenario_path, config_path=None, no_model=True, work_dir=str(tmp_path)
         )
         assert result["context"].service == "payment-api"
+
+
+class TestSnapshotChangeFields:
+    """open_from_snapshot copies correlate's change fields (opensrm-l6qh.3)."""
+
+    def test_open_from_snapshot_copies_change_fields(self):
+        snap = _snapshot({"service": "fraud-detect", "environment": "production"})
+        candidates = [{"id": "chg-1", "service": "db", "change_type": "config",
+                       "occurred_at": "2026-12-10T11:57:00+00:00", "summary": "s",
+                       "seconds_before_anchor": 180.0, "same_service": False,
+                       "dependency_of": "fraud-detect"}]
+        lookup = {"status": "ok", "lookback_seconds": 1800, "skew_seconds": 60}
+        snap["data"]["change_candidates"] = candidates
+        snap["data"]["change_lookup"] = lookup
+        ctx = open_from_snapshot(snap, RespondConfig())
+        assert ctx.metadata["change_candidates"] == candidates
+        assert ctx.metadata["change_lookup"] == lookup
+
+    def test_snapshot_without_change_fields_leaves_them_out(self):
+        ctx = open_from_snapshot(_snapshot({"service": "fraud-detect"}), RespondConfig())
+        assert "change_candidates" not in ctx.metadata
+        assert "change_lookup" not in ctx.metadata

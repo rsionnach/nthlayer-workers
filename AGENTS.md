@@ -34,6 +34,7 @@ nthlayer-workers serve \
   --prometheus-url http://localhost:9090 \
   [--collect-interval 60] [--drift-interval 1800] \
   [--topology-interval 86400] [--correlate-interval 10] \
+  [--change-lookback-seconds 1800] [--change-skew-seconds 60] \
   [--topology-drift-interval 3600] [--contract-interval 3600] \
   [--measure-interval 60] [--respond-interval 30] \
   [--outcome-interval 60] [--retrospective-interval 30] \

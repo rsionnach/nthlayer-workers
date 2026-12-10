@@ -524,7 +524,8 @@ dependencies, dependents, ttl=86400)`. `TemporalGroup`,
   assessment `{domain, window metadata, event_count, event_types,
   peak_severity, affected_services, environment_source="default",
   nl_summary=await generate_summary(snapshot_data, window.events)`
-  (non-blocking, 5s timeout — P3-D.3 implemented). Id format
+  (non-blocking, 5s timeout — P3-D.3 implemented),
+  `change_candidates`, `change_lookup}` (opensrm-l6qh.3, below). Id format
   `"csn-{service}-{environment}-{uuid4hex8}"`. Orphaned empty
   windows skipped.
   - `verdict_to_event`: `quality_breach` → QUALITY_SCORE + 0.9;
@@ -534,6 +535,29 @@ dependencies, dependents, ttl=86400)`. `TemporalGroup`,
     WARNING=0.5, HEALTHY=0.1, default=0.3.
   - Environment hardcoded `"production"` (v2 adds env to assessment
     model).
+  - Deploy and config changes (opensrm-l6qh.3, `change_lookup.py`):
+    `lookup_change_candidates` anchors on the window's earliest event
+    timestamp (the first breach, `_window_anchor`), reads each affected
+    service's manifest (`GET /manifests/{service}`) for its direct
+    dependencies (refs normalized by common's `normalize_service_ref`),
+    then pages `GET /changes` for those services and the window's
+    environment over `[anchor - lookback, anchor + skew]`, up to 10
+    pages. Settings `change_lookback_seconds` (1800) and
+    `change_skew_seconds` (60), from `--change-lookback-seconds` /
+    `--change-skew-seconds`, read once at startup. Ranking is
+    `correlation/changes.py::rank_change_candidates`: signed seconds
+    before the anchor, closest-before first, same service ahead of a
+    dependency, then id; duplicate ids (a row repeated across pages)
+    once. Each candidate is `{id, service, change_type, occurred_at,
+    summary, seconds_before_anchor, same_service, dependency_of}`;
+    `change_lookup = {status, lookback_seconds, skew_seconds}` with
+    status `failed` (a page failed: empty list) > `capped` (page cap
+    hit) > `partial` (a manifest missing or unreadable) > `ok`.
+    Fail-open, never raises; `failed` and `capped` log and increment
+    `errors_total(component="correlate", error_type="change_lookup" |
+    "change_lookup_capped")`. A change never opens a window.
+    `find_change_candidates` (legacy CLI, `engine.py`) calls the same
+    ranking with no skew.
 - `CorrelateTopologyModule` (P3-D.2, 1h): lazy-imports
   `detect_topology_divergence()` from
   `nthlayer_workers.correlate.traces.topology`; also calls
@@ -867,7 +891,14 @@ Per-agent subclasses (`triage.py`, `investigation.py`,
   nthlayer-correlate correlation verdicts from verdict store via
   `trigger_verdict_ids`. Topology pruned to blast radius + 1 hop.
   `parse_response` accepts both `description` and `hypothesis` field
-  names for hypotheses. Mechanical threshold check clears
+  names for hypotheses. The prompt renders `metadata["correlation_summary"]`
+  and, from `open_from_snapshot`'s copies of the snapshot's
+  `change_candidates` / `change_lookup`, a "Recent changes" section: one
+  line per change (whitespace collapsed, summary cut to 200 chars, at
+  most 20 shown), "change history unavailable" when the lookup failed
+  (opensrm-l6qh.3). A hypothesis `change_candidate` that is not one of
+  the listed ids becomes null with a warning, as rule 10 treats
+  hallucinated actions. Mechanical threshold check clears
   `root_cause` when `root_cause_confidence < threshold` (config
   `root_cause_threshold`, default 0.7).
 - **CommunicationAgent**: `role=COMMUNICATION`, `default_timeout=20`,
@@ -1227,7 +1258,9 @@ tests/
                                  # to avoid filename collision with
                                  # respond's set)
     test_session.py
-    test_correlate_worker.py
+    test_correlate_worker.py     # incl. snapshot change fields, serve flags
+    test_change_lookup.py        # opensrm-l6qh.3 change lookup + status
+    test_correlation_changes.py  # rank_change_candidates (signed, skew)
     test_topology_module.py
     test_contract_module.py
     test_summary.py              # P3-D.3 NL summary

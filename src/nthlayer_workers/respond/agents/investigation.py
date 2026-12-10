@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
+import structlog
 from nthlayer_common.prompts import extract_confidence, load_prompt, render_user_prompt
 
 from nthlayer_workers.respond.agents.base import AgentBase
@@ -17,6 +19,95 @@ from nthlayer_workers.respond.types import (
 )
 
 _PROMPT_PATH = Path(__file__).parent.parent.parent.parent / "prompts" / "investigation.yaml"
+
+log = structlog.get_logger(__name__)
+
+# A change's text comes from whoever posted it: each field renders as one
+# line, whitespace collapsed, cut to a bound, so it cannot add prompt lines.
+SUMMARY_MAX_CHARS = 200
+FIELD_MAX_CHARS = 100
+CORRELATION_SUMMARY_MAX_CHARS = 1000
+MAX_CHANGES_SHOWN = 20
+
+
+def _one_line(value: Any, limit: int) -> str:
+    return " ".join(str(value).split())[:limit]
+
+
+def _change_line(cand: dict) -> str | None:
+    seconds = cand.get("seconds_before_anchor")
+    if isinstance(seconds, bool) or not isinstance(seconds, int | float):
+        return None
+    when = "before" if seconds >= 0 else "after"
+    relation = (
+        "same service" if cand.get("same_service")
+        else f"dependency of {_one_line(cand.get('dependency_of'), FIELD_MAX_CHARS)}"
+    )
+    summary = cand.get("summary")
+    text = _one_line(summary, SUMMARY_MAX_CHARS) if summary else "(no summary)"
+    return (
+        f"- id={_one_line(cand.get('id'), FIELD_MAX_CHARS)} "
+        f"service={_one_line(cand.get('service'), FIELD_MAX_CHARS)} "
+        f"type={_one_line(cand.get('change_type'), FIELD_MAX_CHARS)} "
+        f"{round(abs(seconds) / 60)}m {when} breach [{relation}]: {text}"
+    )
+
+
+_INCOMPLETE_NOTE = {
+    "partial": "  (lookup partial: a manifest was unavailable, so some dependencies were not checked)",
+    "capped": "  (lookup capped: more changes matched than were read)",
+}
+
+
+# Status strings are correlate's change_lookup.STATUS_* values; respond reads
+# them from snapshot data, so it matches the wire strings, not the constants.
+def _recent_changes_lines(metadata: dict) -> list[str]:
+    """The "Recent changes" section; empty when the snapshot predates it."""
+    lookup = metadata.get("change_lookup")
+    if not isinstance(lookup, dict):
+        return []
+    status = lookup.get("status")
+    if status == "failed":
+        return ["Recent changes: change history unavailable"]
+    raw = metadata.get("change_candidates")
+    candidates = [c for c in raw if isinstance(c, dict)] if isinstance(raw, list) else []
+    lines = [line for c in candidates[:MAX_CHANGES_SHOWN] if (line := _change_line(c))]
+    note = _INCOMPLETE_NOTE.get(status)
+    if not lines:
+        lookback = lookup.get("lookback_seconds")
+        minutes = round(lookback / 60) if isinstance(lookback, int | float) else "?"
+        head = f"Recent changes: none in the last {minutes} minutes"
+        return [head, note] if note else [head]
+    out = ["Recent changes:", *lines]
+    if len(candidates) > MAX_CHANGES_SHOWN:
+        out.append(f"  ({len(candidates) - MAX_CHANGES_SHOWN} more not shown)")
+    if note:
+        out.append(note)
+    return out
+
+
+def _known_change_ids(metadata: dict) -> dict[str, str | None]:
+    """Map each id the agent may name back to the change's real id.
+
+    The prompt shows ids through ``_one_line`` (whitespace collapsed, cut to
+    ``FIELD_MAX_CHARS``), so the shown form is accepted as well as the raw
+    one. A shown form two ids share maps to None: it names neither.
+    """
+    raw = metadata.get("change_candidates")
+    if not isinstance(raw, list):
+        return {}
+    ids = {c["id"] for c in raw if isinstance(c, dict) and isinstance(c.get("id"), str)}
+    shown_as: dict[str, set[str]] = {}
+    for change_id in ids:
+        shown_as.setdefault(_one_line(change_id, FIELD_MAX_CHARS), set()).add(change_id)
+    known: dict[str, str | None] = {
+        shown: next(iter(raws)) if len(raws) == 1 else None
+        for shown, raws in shown_as.items()
+    }
+    for change_id in ids:
+        # A raw id that is also an ambiguous shown form stays None.
+        known.setdefault(change_id, change_id)
+    return known
 
 
 class InvestigationAgent(AgentBase):
@@ -71,6 +162,17 @@ class InvestigationAgent(AgentBase):
         if svc_ctx:
             parts.append(svc_ctx)
 
+        # Correlate's summary and the deploy and config changes before the
+        # breach (opensrm-l6qh.3).
+        summary = context.metadata.get("correlation_summary")
+        if summary:
+            parts.append(
+                f"\nCorrelation summary: {_one_line(summary, CORRELATION_SUMMARY_MAX_CHARS)}"
+            )
+        changes = _recent_changes_lines(context.metadata)
+        if changes:
+            parts.append("\n" + "\n".join(changes))
+
         # Topology
         # Prune topology to blast radius + 1 hop
         relevant = context.triage.blast_radius if context.triage else []
@@ -86,9 +188,22 @@ class InvestigationAgent(AgentBase):
         data = self._parse_json(response)
         threshold = self._config.get("root_cause_threshold", 0.7)
 
+        # A change_candidate must name a change the agent was shown; anything
+        # else is hallucinated and becomes null (as remediation treats
+        # unregistered actions, workers CLAUDE.md rule 10).
+        known_changes = _known_change_ids(context.metadata)
+
         # Build hypotheses list — accept both "description" and "hypothesis" field names
         hypotheses: list[Hypothesis] = []
         for h in data.get("hypotheses") or []:
+            named = h.get("change_candidate")
+            change_candidate = known_changes.get(named) if isinstance(named, str) else None
+            if named is not None and change_candidate is None:
+                log.warning(
+                    "investigation_change_candidate_unknown",
+                    incident_id=context.id,
+                    change_candidate=str(named)[:FIELD_MAX_CHARS],
+                )
             desc = h.get("description") or h.get("hypothesis") or h.get("summary", "")
             raw_evidence = h.get("evidence") or []
             if not raw_evidence and h.get("reasoning"):
@@ -98,7 +213,7 @@ class InvestigationAgent(AgentBase):
                     description=desc,
                     confidence=float(h.get("confidence", 0.0)),
                     evidence=list(raw_evidence),
-                    change_candidate=h.get("change_candidate"),
+                    change_candidate=change_candidate,
                 )
             )
 
