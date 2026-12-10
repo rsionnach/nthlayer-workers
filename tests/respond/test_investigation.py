@@ -593,3 +593,10 @@ def test_shown_form_shared_by_two_ids_names_neither(investigation_agent, context
 def test_non_string_change_candidate_set_to_null(investigation_agent, context_with_triage):
     context_with_triage.metadata["change_candidates"] = [_cand(id="42")]
     assert _named(investigation_agent, context_with_triage, 42) is None
+
+
+def test_raw_id_equal_to_ambiguous_shown_form_names_neither(investigation_agent, context_with_triage):
+    # Both ids show as "x y"; the agent's "x y" could mean either.
+    context_with_triage.metadata["change_candidates"] = [_cand(id="x y"), _cand(id="x\ty")]
+    assert _named(investigation_agent, context_with_triage, "x y") is None
+    assert _named(investigation_agent, context_with_triage, "x\ty") == "x\ty"

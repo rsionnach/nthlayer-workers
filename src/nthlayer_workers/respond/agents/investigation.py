@@ -94,16 +94,17 @@ def _known_change_ids(metadata: dict) -> dict[str, str | None]:
     raw = metadata.get("change_candidates")
     if not isinstance(raw, list):
         return {}
-    ids = [c["id"] for c in raw if isinstance(c, dict) and isinstance(c.get("id"), str)]
-    known: dict[str, str | None] = {}
+    ids = {c["id"] for c in raw if isinstance(c, dict) and isinstance(c.get("id"), str)}
+    shown_as: dict[str, set[str]] = {}
     for change_id in ids:
-        shown = _one_line(change_id, FIELD_MAX_CHARS)
-        if shown in known and known[shown] != change_id:
-            known[shown] = None
-        else:
-            known.setdefault(shown, change_id)
+        shown_as.setdefault(_one_line(change_id, FIELD_MAX_CHARS), set()).add(change_id)
+    known: dict[str, str | None] = {
+        shown: next(iter(raws)) if len(raws) == 1 else None
+        for shown, raws in shown_as.items()
+    }
     for change_id in ids:
-        known[change_id] = change_id
+        # A raw id that is also an ambiguous shown form stays None.
+        known.setdefault(change_id, change_id)
     return known
 
 

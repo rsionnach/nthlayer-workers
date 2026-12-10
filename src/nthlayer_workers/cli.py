@@ -10,12 +10,16 @@ from nthlayer_common.telemetry import init_telemetry
 from nthlayer_workers import TELEMETRY_SERVICE_NAME, __version__
 from nthlayer_workers.runner import ModuleRunner
 
+_MAX_CHANGE_WINDOW_SECONDS = 30 * 24 * 3600
+
 
 def _seconds(value: str) -> float:
-    """argparse type: a finite, non-negative number of seconds."""
+    """argparse type: seconds from 0 to 30 days (datetime arithmetic stays in range)."""
     seconds = float(value)
-    if not math.isfinite(seconds) or seconds < 0:
-        raise argparse.ArgumentTypeError(f"must be a finite number >= 0, got {value!r}")
+    if not math.isfinite(seconds) or not 0 <= seconds <= _MAX_CHANGE_WINDOW_SECONDS:
+        raise argparse.ArgumentTypeError(
+            f"must be a number of seconds from 0 to {_MAX_CHANGE_WINDOW_SECONDS}, got {value!r}"
+        )
     return seconds
 
 

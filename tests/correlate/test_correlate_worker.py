@@ -384,12 +384,18 @@ class TestServeChangeFlags:
 
 class TestServeChangeFlagValidation:
     @pytest.mark.parametrize("flag", ["--change-lookback-seconds", "--change-skew-seconds"])
-    @pytest.mark.parametrize("value", ["inf", "nan", "-1"])
+    @pytest.mark.parametrize("value", ["inf", "nan", "-1", "1e11", "2592001"])
     def test_rejects_non_finite_or_negative(self, flag, value):
         from nthlayer_workers.cli import build_parser
 
         with pytest.raises(SystemExit):
             build_parser().parse_args(["serve", flag, value])
+
+    def test_thirty_days_allowed(self):
+        from nthlayer_workers.cli import build_parser
+
+        args = build_parser().parse_args(["serve", "--change-lookback-seconds", "2592000"])
+        assert args.change_lookback_seconds == 2592000.0
 
     def test_zero_skew_allowed(self):
         from nthlayer_workers.cli import build_parser
