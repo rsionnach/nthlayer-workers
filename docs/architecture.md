@@ -525,7 +525,14 @@ dependencies, dependents, ttl=86400)`. `TemporalGroup`,
   peak_severity, affected_services, environment_source="default",
   nl_summary=await generate_summary(snapshot_data, window.events)`
   (non-blocking, 5s timeout — P3-D.3 implemented),
-  `change_candidates`, `change_lookup}` (opensrm-l6qh.3, below). Id format
+  `change_candidates`, `change_lookup}` (opensrm-l6qh.3, below),
+  `breaches` (opensrm-pf17.1, `breaches.py`): one entry per breach event,
+  `{source_id, service, kind, slo, current, target, status, at}`, earliest
+  instant first. `kind` is `slo_status` (from the assessment's `data`:
+  `slo_name`, `current_sli`, `objective`, `status`) or `quality_breach`
+  (from the verdict's `metadata.custom`: `slo_name` else `threshold_key`,
+  `current_value`, `target`, `severity`). Missing or non-numeric values
+  are null. Id format
   `"csn-{service}-{environment}-{uuid4hex8}"`. Orphaned empty
   windows skipped.
   - `verdict_to_event`: `quality_breach` → QUALITY_SCORE + 0.9;
@@ -798,6 +805,14 @@ per core (no lease; multi-instance HA is v2). Pre-designed split:
   (`trigger_source="nthlayer-correlate"`, rich metadata:
   `blast_radius` / `correlation_summary` / `peak_severity` /
   `event_count` / `affected_services` / `escalation_threshold`).
+  When the snapshot carries `breaches`, `service_context_from_breaches`
+  sets `metadata["service_context"]` from the earliest breach on the
+  incident's service (else the earliest breach), so the agents' prompts
+  name the breached SLO, its value, target and status, and a
+  `quality_breach` turns on the AI-quality guidance (opensrm-pf17.1).
+  `_build_service_context_prompt` prints the value as
+  `Current value: X (target: Y)` with no comparison sign, and no value
+  line when the value is null.
 - `open_from_breach(breach, config, *, tiers) -> IncidentContext`
   (`trigger_source="nthlayer-measure-fallback"`,
   `metadata.fallback_reason="no_correlation_snapshot"`). The breach's
@@ -1258,7 +1273,8 @@ tests/
                                  # to avoid filename collision with
                                  # respond's set)
     test_session.py
-    test_correlate_worker.py     # incl. snapshot change fields, serve flags
+    test_correlate_worker.py     # incl. snapshot change fields, breaches, serve flags
+    test_breaches.py             # opensrm-pf17.1 breach entries
     test_change_lookup.py        # opensrm-l6qh.3 change lookup + status
     test_correlation_changes.py  # rank_change_candidates (signed, skew)
     test_topology_module.py
@@ -1274,6 +1290,7 @@ tests/
     test_config.py
     test_coordinator.py
     test_respond_worker.py       # P3-E.1
+    test_service_context.py      # opensrm-pf17.1 breach -> agent prompts
     test_respond_worker_integration.py  # End-to-end milestone
     test_runner.py               # EscalationRunner
     test_schedule.py             # resolve_oncall (st4s.5)
