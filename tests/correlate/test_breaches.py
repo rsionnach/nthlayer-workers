@@ -7,7 +7,7 @@ correlate reads from core.
 """
 from __future__ import annotations
 
-from nthlayer_workers.correlate.breaches import breach_entry
+from nthlayer_workers.correlate.breaches import breach_entry, snapshot_breaches
 from nthlayer_workers.correlate.types import EventType, SitRepEvent
 from nthlayer_workers.correlate.worker import assessment_to_event, verdict_to_event
 from nthlayer_workers.measure.verdict_shape import (
@@ -124,3 +124,33 @@ def test_non_number_values_give_null():
     entry = breach_entry(event)
     assert entry["current"] is None
     assert entry["target"] is None
+
+
+def test_non_string_slo_and_status_give_null():
+    event = _slo_breach_event()
+    custom = event.payload["metadata"]["custom"]
+    custom["slo_name"] = 7
+    custom["severity"] = ""
+    entry = breach_entry(event)
+    assert entry["slo"] is None
+    assert entry["status"] is None
+
+
+def _at(event: SitRepEvent, timestamp: str) -> SitRepEvent:
+    event.timestamp = timestamp
+    return event
+
+
+def test_naive_timestamp_reads_as_utc_when_ordering():
+    # 11:30 naive is 11:30 UTC: after 12:00+01:00 (11:00 UTC), before 11:45Z.
+    naive = _at(_slo_status_event(status="EXHAUSTED", current_sli=1.0), "2026-12-10T11:30:00")
+    offset = _at(_slo_status_event(status="EXHAUSTED", current_sli=2.0), "2026-12-10T12:00:00+01:00")
+    zulu = _at(_slo_status_event(status="EXHAUSTED", current_sli=3.0), "2026-12-10T11:45:00Z")
+    assert [b["current"] for b in snapshot_breaches([zulu, naive, offset])] == [2.0, 1.0, 3.0]
+
+
+def test_unparseable_timestamps_go_last_in_arrival_order():
+    bad1 = _at(_slo_status_event(status="EXHAUSTED", current_sli=1.0), "not-a-time")
+    good = _at(_slo_status_event(status="EXHAUSTED", current_sli=2.0), "2026-12-10T12:00:00+00:00")
+    bad2 = _at(_slo_status_event(status="EXHAUSTED", current_sli=3.0), "")
+    assert [b["current"] for b in snapshot_breaches([bad1, good, bad2])] == [2.0, 1.0, 3.0]

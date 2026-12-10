@@ -118,7 +118,7 @@ def test_service_context_falls_back_to_earliest_breach():
     assert ctx["service"] == "cache"
 
 
-@pytest.mark.parametrize("breaches", [[], None, "not-a-list", [None, "x"]])
+@pytest.mark.parametrize("breaches", [[], None, "not-a-list", 5, [None, "x"]])
 def test_no_usable_breach_gives_none(breaches):
     assert service_context_from_breaches(breaches, "checkout", None) is None
 
@@ -179,3 +179,23 @@ def test_investigation_prompt_shows_breach(investigation):
     _, user = investigation.build_prompt(ctx)
     assert "Breached SLO: availability" in user
     assert "- Current value: 82.0 (target: 99.9)" in user
+
+
+def test_breach_without_service_uses_the_incident_service():
+    [breach] = snapshot_breaches([_slo_status(current_sli=82.0)])
+    del breach["service"]
+    ctx = service_context_from_breaches([breach], "checkout", None)
+    assert ctx["service"] == "checkout"
+
+
+def test_prompt_null_target_has_no_target_suffix(triage):
+    # measure passes the manifest's target through; a non-number becomes null.
+    verdict = slo_breach_verdict(
+        verdict_id="vrd-n1", service="fraud-detect", slo_name="Decision accuracy",
+        slo_key="decision-accuracy", severity="high", judgment_type="reversal_rate",
+        target=None, current_value=88.5, evaluation_id=None,
+    )
+    ctx = _open("fraud-detect", [verdict_to_event(verdict)])
+    _, user = triage.build_prompt(ctx)
+    assert "- Current value: 88.5\n" in user
+    assert "(target:" not in user

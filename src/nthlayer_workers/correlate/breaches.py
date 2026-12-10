@@ -45,7 +45,7 @@ def breach_entry(event: SitRepEvent) -> dict | None:
         "current": _number(current),
         "target": _number(target),
         "status": _text(status),
-        "at": event.timestamp.isoformat() if isinstance(event.timestamp, datetime) else event.timestamp,
+        "at": event.timestamp,
     }
 
 
