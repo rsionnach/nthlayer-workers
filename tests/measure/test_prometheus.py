@@ -129,11 +129,12 @@ def test_reversal_rate_query_is_commons_contract():
     assert q == judgment_ratio_query("reversal_rate", "fraud-detect", "5m")
 
 
-@pytest.mark.parametrize("window", ["1h30m", "0d", "P7D"])
+@pytest.mark.parametrize("window", ["1h30m", "0d", "P7D", 7, 0, ""])
 def test_a_window_the_contract_refuses_is_not_evaluable(window, caplog):
     # srm/v1 and v2 parsers take window unchecked; the contract refuses
-    # these (three break schema.json's Duration, 0d is its own positive-range
-    # rule). The SLO is then not evaluable, with a warning saying why,
+    # these (1h30m, P7D, an int and "" break schema.json's Duration; 0d is
+    # its own positive-range rule). A falsy window is refused too, not
+    # defaulted to 7d. The SLO is then not evaluable, with a warning saying why,
     # instead of a query Prometheus rejects.
     slo = ManifestSLO(
         name="model-quality",
@@ -146,6 +147,27 @@ def test_a_window_the_contract_refuses_is_not_evaluable(window, caplog):
         assert _query_for("fraud-detect", slo) == ("", "not_evaluable")
     (record,) = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert record.args[:2] == ("fraud-detect", "model-quality")
+    # ... and says why: the contract's refusal, naming the window.
+    assert isinstance(record.args[2], ValueError)
+    assert repr(window) in str(record.args[2])
+
+
+@pytest.mark.parametrize("service", ["", 123])
+def test_a_name_the_contract_refuses_is_not_evaluable(service, caplog):
+    # srm/v1 loads metadata.name 123 as an int, unchecked; "" would select
+    # every series lacking the label.
+    slo = ManifestSLO(
+        name="model-quality",
+        target=98.5,
+        slo_type="judgment",
+        window="7d",
+        judgment_type="reversal_rate",
+    )
+    with caplog.at_level(logging.WARNING, logger="nthlayer_workers.measure.adapters.prometheus"):
+        assert _query_for(service, slo) == ("", "not_evaluable")
+    (record,) = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert isinstance(record.args[2], ValueError)
+    assert repr(service) in str(record.args[2])
 
 
 def test_reversal_rate_reads_no_gen_ai_series():

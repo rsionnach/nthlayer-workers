@@ -216,7 +216,9 @@ def _query_for(service: str, slo: ManifestSLO) -> tuple[str, str]:
         builder = _JUDGMENT_SLO_QUERIES.get(slo.judgment_type)
         if builder is not None:
             kind = _JUDGMENT_QUERY_KINDS[slo.judgment_type]
-            window = slo.window or "7d"
+            # The default is for an absent window only: a falsy one (srm/v1
+            # `window: 0` or "") reaches the contract and is refused.
+            window = "7d" if slo.window is None else slo.window
             try:
                 return builder(service, window), kind
             except ValueError as exc:
@@ -429,9 +431,12 @@ async def evaluate_slos(
                 # E3's no_data_source: no series is defined for this kind.
                 # The CLI reports it; there is nothing to query or to count
                 # toward hysteresis.
+                # Two causes: a classical kind generate writes no error
+                # budget for, or a judgment SLO whose window or name the
+                # ratio contract refused (warned at load, with the reason).
                 logger.info(
-                    "%s/%s is not evaluable (no_data_source): generate writes "
-                    "no error budget for its kind",
+                    "%s/%s is not evaluable (no_data_source): no series is "
+                    "defined for it",
                     slo.service, slo.slo_name,
                 )
                 continue
