@@ -214,6 +214,22 @@ class TestCancellation:
             await asyncio.wait_for(task, BOUND)
 
 
+    async def test_a_cancellation_no_shutdown_asked_for_is_still_raised(self):
+        # A module's own stray CancelledError is a crash: run() must not
+        # turn it into a clean exit 0 that a restart policy would ignore.
+        core = _Core()
+        module = _Module("a")
+
+        async def raise_cancelled() -> None:
+            raise asyncio.CancelledError
+
+        module.process_cycle = raise_cancelled
+        runner = _runner(core, module)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(runner.run(), BOUND)
+        assert core.puts() == []
+
+
 class TestSignals:
     async def test_sigterm_requests_the_bounded_shutdown(self):
         core = _Core(hang={"get_component_state"})

@@ -85,6 +85,10 @@ class ModuleRunner:
     otherwise save over core's copy with something worse: one whose state
     was never restored, and one whose cycle was cut off part way. Core keeps
     the last state that module saved.
+
+    One limit: cancelling stops an await, not a thread. A blocking call a
+    module runs through ``asyncio.to_thread`` (an LLM request, say) keeps
+    going, and the process exits only once it returns.
     """
 
     core_url: str = "http://localhost:8000"
@@ -124,8 +128,11 @@ class ModuleRunner:
             logger.info("runner_starting", modules=[m.module.name for m in self._modules])
             self._work = asyncio.create_task(self._restore_and_loop())
             await _wait_for(self._work)
-            if not self._work.cancelled():
-                self._work.result()  # an error in the loop is still raised
+            if not self._shutdown or not self._work.cancelled():
+                # An error in the loop is still raised, and so is a
+                # cancellation no shutdown asked for (a module's stray
+                # CancelledError is a crash, not a clean stop).
+                self._work.result()
 
             if self._forced:
                 logger.warning("runner_stopped", final_save=False)
