@@ -54,7 +54,7 @@ uid=$(docker run --rm --entrypoint id "$TAG" -u)
 [ "$uid" = "10001" ] || fail "image runs as uid $uid, not 10001"
 echo "ok: runs as uid 10001"
 
-# The release smoke checks the same in the wheel; this is the image's copy,
+# tests/release-smoke/ (run by release.yml) checks the same in the wheel; this is the image's copy,
 # installed from that wheel, read through the same constants the code uses.
 docker run --rm --entrypoint python "$TAG" -c '
 import tempfile

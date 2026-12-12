@@ -64,7 +64,7 @@ def _stages() -> list[list[tuple[str, str]]]:
     return stages
 
 
-def _final(instruction: str) -> list[str]:
+def _final_stage_args(instruction: str) -> list[str]:
     return [args for name, args in _stages()[-1] if name == instruction]
 
 
@@ -78,7 +78,7 @@ def _subparser(name: str) -> argparse.ArgumentParser:
 
 
 def test_entrypoint_is_the_declared_console_script_and_serve():
-    (entrypoint,) = _final("ENTRYPOINT")
+    (entrypoint,) = _final_stage_args("ENTRYPOINT")
     script, subcommand = json.loads(entrypoint)
     scripts = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["project"]["scripts"]
     assert scripts.get(script) == "nthlayer_workers.cli:main"
@@ -91,7 +91,7 @@ def test_image_leaves_serve_flags_to_the_runner():
     # container is the container itself; a CMD would bake one deployment's
     # addresses into every image.
     assert "--core-url" in _subparser("serve")._option_string_actions
-    assert _final("CMD") == []
+    assert _final_stage_args("CMD") == []
 
 
 def test_no_stage_bakes_in_a_credential_or_the_llm_stub():
@@ -145,5 +145,5 @@ def test_dockerignore_keeps_out_a_checkouts_egg_info():
 
 
 def test_final_stage_runs_as_a_non_root_user():
-    (user,) = _final("USER")
+    (user,) = _final_stage_args("USER")
     assert user.split(":")[0] not in {"root", "0"}
