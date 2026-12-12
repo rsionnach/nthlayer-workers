@@ -1562,3 +1562,17 @@ def test_a_loaded_manifest_with_a_refused_window_reports_not_evaluable(tmp_path)
     assert [(r.slo_name, r.status) for r in report if r.slo_name == "reversal_rate"] == [
         ("reversal_rate", "not_evaluable")
     ]
+
+
+def test_an_absent_window_defaults_to_7d(tmp_path):
+    # srm/v1 passes `window: ~` through as None (config.get keeps an
+    # explicit null): only None takes the 7d default; 0 and "" are refused.
+    assert "      window: 7d\n    latency:" in SAMPLE_SPEC
+    (tmp_path / "fraud-detect.yaml").write_text(
+        SAMPLE_SPEC.replace("      window: 7d\n    latency:", "      window: ~\n    latency:")
+    )
+    rev = next(s for s in load_specs(tmp_path).slos if s.slo_name == "reversal_rate")
+    assert (rev.query, rev.query_kind) == (
+        judgment_ratio_query("reversal_rate", "fraud-detect", "7d"),
+        "judgment_rate",
+    )
