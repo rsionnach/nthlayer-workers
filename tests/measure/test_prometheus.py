@@ -6,7 +6,11 @@ import logging
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from nthlayer_common.manifest import ERROR_BUDGET_REMAINING
+from nthlayer_common.manifest import (
+    ERROR_BUDGET_REMAINING,
+    JUDGMENT_RATIOS,
+    judgment_ratio_query,
+)
 from nthlayer_common.manifest.models import SLODefinition as ManifestSLO
 
 from nthlayer_workers.measure.adapters.prometheus import (
@@ -114,12 +118,69 @@ def test_judgment_query_builder_reversal_rate():
     # Series names from OpenSRM's Telemetry Addendum A1 §4.5 (the "Name"
     # column for Decisions and Reversals), not from the builder: reversals
     # over decisions, each filtered on N3's `service` label (opensrm-vgub).
+    # Zero when decisions exist and no reversal has yet (a counter has no
+    # series before its first event); no sample, not NaN, when there are
+    # no decisions (opensrm-wo62.3, the expression generate records).
     q = _JUDGMENT_SLO_QUERIES["reversal_rate"]("fraud-detect", "5m")
-    assert q == (
-        'sum(increase(nthlayer_reversals_total{service="fraud-detect"}[5m]))'
-        " / "
-        'sum(increase(nthlayer_decisions_total{service="fraud-detect"}[5m]))'
+    reversals = 'sum(increase(nthlayer_reversals_total{service="fraud-detect"}[5m]))'
+    decisions = 'sum(increase(nthlayer_decisions_total{service="fraud-detect"}[5m]))'
+    assert q == f"({reversals} or (0 * {decisions})) / ({decisions} > 0)"
+
+
+def test_reversal_rate_query_is_commons_contract():
+    # One expression for generate's rules and this query (opensrm-wo62.3).
+    q = _JUDGMENT_SLO_QUERIES["reversal_rate"]("fraud-detect", "5m")
+    assert q == judgment_ratio_query("reversal_rate", "fraud-detect", "5m")
+
+
+def test_every_contract_ratio_kind_has_a_query():
+    # A kind nthlayer-common adds to JUDGMENT_RATIOS gets recording rules
+    # from generate; measure must query it too, not fall through to the
+    # generic recording-rule convention (opensrm-wo62.3).
+    assert set(JUDGMENT_RATIOS) <= set(_JUDGMENT_SLO_QUERIES)
+    for kind in JUDGMENT_RATIOS:
+        assert _JUDGMENT_SLO_QUERIES[kind]("svc", "7d") == judgment_ratio_query(kind, "svc", "7d")
+
+
+@pytest.mark.parametrize("window", ["1h30m", "0d", "P7D", 7, 0, ""])
+def test_a_window_the_contract_refuses_is_not_evaluable(window, caplog):
+    # srm/v1 and v2 parsers take window unchecked; the contract refuses
+    # these (1h30m, P7D, an int and "" break schema.json's Duration; 0d is
+    # its own positive-range rule). A falsy window is refused too, not
+    # defaulted to 7d. The SLO is then not evaluable, with a warning saying why,
+    # instead of a query Prometheus rejects.
+    slo = ManifestSLO(
+        name="model-quality",
+        target=98.5,
+        slo_type="judgment",
+        window=window,
+        judgment_type="reversal_rate",
     )
+    with caplog.at_level(logging.WARNING, logger="nthlayer_workers.measure.adapters.prometheus"):
+        assert _query_for("fraud-detect", slo) == ("", "not_evaluable")
+    (record,) = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert record.args[:2] == ("fraud-detect", "model-quality")
+    # ... and says why: the contract's refusal, naming the window.
+    assert isinstance(record.args[2], ValueError)
+    assert repr(window) in str(record.args[2])
+
+
+@pytest.mark.parametrize("service", ["", 123])
+def test_a_name_the_contract_refuses_is_not_evaluable(service, caplog):
+    # srm/v1 loads metadata.name 123 as an int, unchecked; "" would select
+    # every series lacking the label.
+    slo = ManifestSLO(
+        name="model-quality",
+        target=98.5,
+        slo_type="judgment",
+        window="7d",
+        judgment_type="reversal_rate",
+    )
+    with caplog.at_level(logging.WARNING, logger="nthlayer_workers.measure.adapters.prometheus"):
+        assert _query_for(service, slo) == ("", "not_evaluable")
+    (record,) = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert isinstance(record.args[2], ValueError)
+    assert repr(service) in str(record.args[2])
 
 
 def test_reversal_rate_reads_no_gen_ai_series():
@@ -1494,3 +1555,37 @@ def test_evaluate_once_still_exits_2_on_a_breach_with_a_current_config(tmp_path)
     finally:
         store.close()
     assert any(v.metadata.custom.get("breach") for v in written)
+
+
+def test_a_loaded_manifest_with_a_refused_window_reports_not_evaluable(tmp_path):
+    # SAMPLE_SPEC with reversal_rate's window as srm/v1 loads it unchecked
+    # (opensrm-wo62.3): the SLO is listed NOT EVALUABLE, never queried, and
+    # the other SLOs are unaffected.
+    from nthlayer_workers.measure import cli
+
+    assert "      window: 7d\n    latency:" in SAMPLE_SPEC
+    (tmp_path / "fraud-detect.yaml").write_text(
+        SAMPLE_SPEC.replace("      window: 7d\n    latency:", "      window: 1h30m\n    latency:")
+    )
+    slos = load_specs(tmp_path).slos
+    by_name = {s.slo_name: s for s in slos}
+    assert (by_name["reversal_rate"].query, by_name["reversal_rate"].query_kind) == ("", "not_evaluable")
+    assert by_name["availability"].query_kind == "error_budget"
+    report = cli.unevaluated_report(slos, [])
+    assert [(r.slo_name, r.status) for r in report if r.slo_name == "reversal_rate"] == [
+        ("reversal_rate", "not_evaluable")
+    ]
+
+
+def test_an_absent_window_defaults_to_7d(tmp_path):
+    # srm/v1 passes `window: ~` through as None (config.get keeps an
+    # explicit null): only None takes the 7d default; 0 and "" are refused.
+    assert "      window: 7d\n    latency:" in SAMPLE_SPEC
+    (tmp_path / "fraud-detect.yaml").write_text(
+        SAMPLE_SPEC.replace("      window: 7d\n    latency:", "      window: ~\n    latency:")
+    )
+    rev = next(s for s in load_specs(tmp_path).slos if s.slo_name == "reversal_rate")
+    assert (rev.query, rev.query_kind) == (
+        judgment_ratio_query("reversal_rate", "fraud-detect", "7d"),
+        "judgment_rate",
+    )

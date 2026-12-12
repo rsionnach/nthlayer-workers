@@ -8,12 +8,11 @@ from typing import Any
 
 import httpx
 from nthlayer_common.manifest import (
-    DECISIONS_SERIES,
     ERROR_BUDGET_REMAINING,
-    REVERSALS_SERIES,
     ManifestLoadError,
     SuffixCollision,
     foreign_yaml_reason,
+    judgment_ratio_query,
     load_manifest,
     scan_manifest_files,
 )
@@ -204,8 +203,10 @@ def _query_for(service: str, slo: ManifestSLO) -> tuple[str, str]:
     other classical kind is ``not_evaluable`` with an empty query (ruling
     D5): generate writes no budget for it, so there is nothing to ask
     Prometheus, and evaluate_slos reports it rather than querying a series
-    nobody writes. Judgment SLOs always get a query: one reaching
-    evaluation with none would be dropped silently.
+    nobody writes. Judgment SLOs always get a query, one reaching
+    evaluation with none would be dropped silently, unless nthlayer-common's
+    ratio contract refuses the window or name: then ``not_evaluable``,
+    with a warning giving the reason (opensrm-wo62.3).
     """
     name = slo.name
     if slo.judgment_type:
@@ -217,7 +218,22 @@ def _query_for(service: str, slo: ManifestSLO) -> tuple[str, str]:
         builder = _JUDGMENT_SLO_QUERIES.get(slo.judgment_type)
         if builder is not None:
             kind = _JUDGMENT_QUERY_KINDS[slo.judgment_type]
-            return builder(service, slo.window or "7d"), kind
+            # The default is for an absent window only: a falsy one (srm/v1
+            # `window: 0` or "") reaches the contract and is refused.
+            window = "7d" if slo.window is None else slo.window
+            try:
+                return builder(service, window), kind
+            except ValueError as exc:
+                # nthlayer-common's ratio contract refuses a window or name
+                # the manifest parsers accept unchecked (srm/v1 loads
+                # `window: 1h30m`); a query built from it would be rejected
+                # by Prometheus and read as no data. Not evaluable instead,
+                # and say why, at WARNING: workers configures no logging, and
+                # Python's last-resort handler shows WARNING and above only.
+                logger.warning(
+                    "%s/%s is not evaluable: %s", service, slo.name, exc,
+                )
+                return "", "not_evaluable"
     if not slo.judgment_type:
         if _classical_kind(slo) not in BUDGETED_KINDS:
             return "", "not_evaluable"
@@ -234,22 +250,22 @@ def _query_for(service: str, slo: ManifestSLO) -> tuple[str, str]:
 # SLO's name — in v2 the two are independent. Lambdas take (service,
 # window).
 #
-# reversal_rate counts REVERSALS_SERIES over DECISIONS_SERIES. Both names
-# come from nthlayer-common (imported above, opensrm-l3rp), the same names
-# nthlayer-generate's recording rules use: A1 §4.5's, with the `nthlayer_`
-# prefix (N1) and a `service` label equal to the manifest's metadata.name
-# (N3). They were gen_ai_decisions_total and gen_ai_overrides_total until
-# opensrm-vgub. There is no fallback to the old names, so a deployment
-# exporting only those reads no data here.
+# reversal_rate is nthlayer-common's judgment ratio contract
+# (judgment_ratio_query, opensrm-wo62.3): nthlayer_reversals_total over
+# nthlayer_decisions_total, A1 §4.5's names (N1) on a `service` label equal
+# to the manifest's metadata.name (N3), the expression nthlayer-generate's
+# recording rules record. Zero, not no data, when there are decisions and no
+# reversal yet (a counter has no series before its first event); no sample,
+# not NaN, for a window with no decisions. It was a bare reversals/decisions
+# division until then, and gen_ai_* names until opensrm-vgub, with no
+# fallback to those.
 #
 # high_confidence_failure still reads the pre-A1 gen_ai_* counters. §4.5
 # redefines it over outcomes, which needs the decision/outcome join
 # (opensrm-r860); it moves under opensrm-9v3o.
 _JUDGMENT_SLO_QUERIES = {
-    "reversal_rate": lambda service, window: (
-        f'sum(increase({REVERSALS_SERIES}{{service="{service}"}}[{window}]))'
-        f' / '
-        f'sum(increase({DECISIONS_SERIES}{{service="{service}"}}[{window}]))'
+    "reversal_rate": lambda service, window: judgment_ratio_query(
+        "reversal_rate", service, window
     ),
     "high_confidence_failure": lambda service, window: (
         f'sum(increase(gen_ai_overrides_hcf_total{{service="{service}"}}[{window}]))'
@@ -415,12 +431,13 @@ async def evaluate_slos(
     async with httpx.AsyncClient() as client:
         for slo in slos:
             if slo.query_kind == "not_evaluable":
-                # E3's no_data_source: no series is defined for this kind.
-                # The CLI reports it; there is nothing to query or to count
-                # toward hysteresis.
+                # E3's no_data_source: there is nothing to query, for one of
+                # two causes. A classical kind generate writes no error
+                # budget for, or a judgment SLO whose window or name the
+                # ratio contract refused (warned at load, with the reason).
+                # The CLI reports it; nothing to count toward hysteresis.
                 logger.info(
-                    "%s/%s is not evaluable (no_data_source): generate writes "
-                    "no error budget for its kind",
+                    "%s/%s is not evaluable (no_data_source): nothing to query",
                     slo.service, slo.slo_name,
                 )
                 continue
