@@ -10,7 +10,8 @@
 #      score-store schema) are in the image and load [opensrm-tpxk];
 #   6. serve imports every module and starts its runner, and keeps running
 #      while core is unreachable (it retries; it does not exit).
-# Removes its container and image tag on exit. Needs docker.
+# Removes its container and image tag on exit. Needs docker and python3
+# (3.11+, for tomllib).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

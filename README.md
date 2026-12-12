@@ -148,6 +148,10 @@ docker run --rm -e NTHLAYER_LLM_STUB=canned nthlayer-workers \
 - Workers listen on no port and keep no local state (state lives in core,
   under `component_state`), so the image exposes nothing and has no volume.
   A worker container can be restarted or replaced at any time.
+- Run one replica. Each module's `component_state` is keyed by the module's
+  name, not by `--instance-id`, so two workers processes would overwrite each
+  other's state and run every module twice. `--instance-id` (default
+  `workers-1`) only labels the heartbeat.
 - It runs as the non-root uid/gid 10001, the same as the `nthlayer-core`
   image.
 - No credentials are baked in. Pass `ANTHROPIC_API_KEY` (or the key for your
