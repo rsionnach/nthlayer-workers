@@ -25,7 +25,7 @@ PACKAGE_NAME = "nthlayer_workers"
 
 
 def _data_paths() -> dict[str, pathlib.Path]:
-    """``module.CONSTANT`` -> path, for every module-level YAML path."""
+    """``module.CONSTANT`` -> path, for every module-level non-Python data path."""
     package = importlib.import_module(PACKAGE_NAME)
     found: dict[str, pathlib.Path] = {}
     for info in pkgutil.walk_packages(package.__path__, prefix=f"{PACKAGE_NAME}."):
@@ -38,13 +38,13 @@ def _data_paths() -> dict[str, pathlib.Path]:
 
 DATA_PATHS = _data_paths()
 DATA_NAMES = sorted(DATA_PATHS)
-PROMPT_PATHS = sorted(n for n, p in DATA_PATHS.items() if p.parent.name == "prompts")
+PROMPT_NAMES = sorted(n for n, p in DATA_PATHS.items() if p.parent.name == "prompts")
 
 # The seven prompts, the safe-action policy and the score store's schema,
 # checked at collection: a walk that found none would otherwise collect zero
 # cases below and pass.
 assert len(DATA_NAMES) >= 9, DATA_NAMES
-assert len(PROMPT_PATHS) >= 7, PROMPT_PATHS
+assert len(PROMPT_NAMES) >= 7, PROMPT_NAMES
 
 
 @pytest.mark.parametrize("name", DATA_NAMES)
@@ -52,7 +52,7 @@ def test_each_data_file_is_installed(name: str):
     assert DATA_PATHS[name].is_file(), f"{name} -> {DATA_PATHS[name]} is not installed"
 
 
-@pytest.mark.parametrize("name", PROMPT_PATHS)
+@pytest.mark.parametrize("name", PROMPT_NAMES)
 def test_each_prompt_loads(name: str):
     # Each prompt file names itself after its stem (``name: triage`` in
     # triage.yaml); a file that parsed to something else would not.

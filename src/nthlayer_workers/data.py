@@ -6,7 +6,9 @@ in ``src/prompts`` and ``src/registry``, outside the package: a source
 checkout found them, and every pip install did not.
 
 ``pyproject.toml``'s ``[tool.setuptools.package-data]`` is what puts them in
-the wheel; ``tests/test_package_data.py`` keeps the two in step.
+the wheel; ``tests/test_package_data.py`` keeps the two in step. The measure
+score store's ``schema.sql`` is package data too, but stays beside the store
+that reads it (``measure/store/sqlite.py``), shipped by its own glob.
 """
 
 from pathlib import Path
