@@ -42,6 +42,11 @@ _CORE_LIMIT_CAP = 1000
 
 _T0 = datetime(2026, 11, 1, 12, 0, tzinfo=UTC)
 
+_NOT_OUTCOME_KINDS = sorted(VALID_RELATION_KINDS - {"outcome_of", "reverses"})
+# annotates, cause, evidence, trigger at common 5.21.0: an empty list would
+# collect nothing and pass.
+assert len(_NOT_OUTCOME_KINDS) >= 4, _NOT_OUTCOME_KINDS
+
 
 def _unavailable() -> APIResult:
     return APIResult(ok=False, status_code=503, error="unavailable")
@@ -310,7 +315,7 @@ class TestAResolvedVerdictIsLeftAlone:
     # Every relation kind but the two only outcome children carry (common's
     # RELATION_RULES): a descendant naming the verdict by one of these is not
     # its outcome, and its own type decides what it says.
-    @pytest.mark.parametrize("kind", sorted(VALID_RELATION_KINDS - {"outcome_of", "reverses"}))
+    @pytest.mark.parametrize("kind", _NOT_OUTCOME_KINDS)
     async def test_a_descendant_naming_it_otherwise_is_not_its_outcome(self, breach, kind):
         core = _Core([_at(breach, "vrd-1", _T0)])
         execution = _execution("vrd-exec", "vrd-1", _T0 + timedelta(minutes=5))
