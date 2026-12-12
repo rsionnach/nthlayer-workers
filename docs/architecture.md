@@ -14,6 +14,8 @@ src/nthlayer_workers/
   cli_output.py     # warn_parse_failures(), warn_suffix_collisions() —
                     #   operator-facing stderr shared by the observe and
                     #   measure CLIs [opensrm-fxln, opensrm-j9wq]
+  data.py           # PACKAGE_DIR / PROMPTS_DIR / REGISTRY_DIR: where the
+                    #   package-data files live [opensrm-tpxk]
   runner.py         # ModuleRunner orchestrator (see below)
 ```
 
