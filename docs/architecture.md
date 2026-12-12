@@ -431,10 +431,14 @@ logged as a warning, listed by `evaluate-once` as NO DATA, and not
 evaluated. Module-level `_JUDGMENT_SLO_QUERIES`
 lookup dict of lambdas keyed by **`spec.judgment_type`**, not by SLO
 name: in v2 `metadata.name` is author-chosen and independent of the type.
-`reversal_rate` reads A1 §4.5's `nthlayer_reversals_total` /
-`nthlayer_decisions_total` (`REVERSALS_SERIES`, `DECISIONS_SERIES`, from
-`nthlayer_common.manifest` [opensrm-l3rp]), with no
-fallback to the `gen_ai_*` names it read before [opensrm-vgub];
+`reversal_rate` is `nthlayer_common.manifest.judgment_ratio_query`, the
+judgment ratio contract generate's recording rules also build from
+[opensrm-wo62.3]: A1 §4.5's `nthlayer_reversals_total` over
+`nthlayer_decisions_total`, zero when there are decisions and no reversal
+yet, no sample (not NaN) for a window with no decisions, and no fallback to
+the `gen_ai_*` names it read before [opensrm-vgub]. A window or name the
+contract refuses (the parsers accept them unchecked) makes the SLO
+`not_evaluable`, with a warning;
 `high_confidence_failure` still reads the `gen_ai_*` counters until the
 outcome join exists (opensrm-r860, then opensrm-9v3o). A queried SLO of any
 kind that returns nothing is in `unevaluated_slos`' `no_data` and listed by
