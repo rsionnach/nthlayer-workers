@@ -30,7 +30,8 @@ SHORT = 0.05  # drain and final-save timeouts in these tests
 BOUND = 2.0  # how long run() may take to return after the shutdown request
 
 # Kubernetes' default terminationGracePeriodSeconds: what a pod deletion
-# allows before SIGKILL (https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#pod-termination).
+# allows before SIGKILL. Source:
+# https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#pod-termination
 K8S_DEFAULT_GRACE_SECONDS = 30
 
 
@@ -100,8 +101,12 @@ class _Module:
         return {"cycles": self.cycles_finished}
 
 
-def _runner(core: _Core, *modules: _Module, drain: float = SHORT, save: float = SHORT) -> ModuleRunner:
-    runner = ModuleRunner(client=core, tick_interval=0.01, drain_timeout=drain, final_save_timeout=save)
+def _runner(
+    core: _Core, *modules: _Module, drain: float = SHORT, save: float = SHORT
+) -> ModuleRunner:
+    runner = ModuleRunner(
+        client=core, tick_interval=0.01, drain_timeout=drain, final_save_timeout=save
+    )
     for module in modules:
         runner.register(module, interval_seconds=3600)
     return runner

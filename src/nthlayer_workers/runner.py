@@ -298,8 +298,9 @@ async def _wait_settled(task: asyncio.Task, timeout: float | None = None) -> Non
     """Wait for a task to finish, or time out, without raising its outcome.
 
     Unlike ``asyncio.wait_for``, a timeout neither cancels the task nor
-    raises: the caller decides. Unlike ``await task``, a task cancelled by the drain timer or a second
-    signal does not raise here; cancelling run() itself still does.
+    raises: the caller decides. Unlike ``await task``, a task cancelled by
+    the drain timer or a second signal does not raise here; cancelling run()
+    itself still does.
     """
     try:
         await asyncio.wait({task}, timeout=timeout)
