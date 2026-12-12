@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import structlog
 from nthlayer_common.prompts import extract_confidence, load_prompt, render_user_prompt
 
+from nthlayer_workers.data import PROMPTS_DIR
 from nthlayer_workers.respond.agents.base import AgentBase
 from nthlayer_workers.respond.agents.response_models import RemediationResponse
 from nthlayer_workers.respond.safe_actions.registry import SafeActionRegistry
@@ -17,7 +17,7 @@ from nthlayer_workers.respond.types import (
     RemediationResult,
 )
 
-_PROMPT_PATH = Path(__file__).parent.parent.parent.parent / "prompts" / "remediation.yaml"
+_PROMPT_PATH = PROMPTS_DIR / "remediation.yaml"
 
 logger = structlog.get_logger(__name__)
 

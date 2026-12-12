@@ -555,10 +555,9 @@ def bare_agent(verdict_store, tmp_path):
     safe-action policy YAML loading so we can exercise pure metadata-builder
     methods (`_build_metadata`, `_build_degraded_metadata`) without setting
     up the full agent harness. The standard `agent` fixture loads
-    `register_builtin_actions(registry)` which reads
-    `src/registry/safe-actions.yaml` — that path doesn't exist in this tree
-    (pre-existing infrastructure rot), so tests that don't need the registry
-    use this slimmer fixture instead."""
+    `register_builtin_actions(registry)`, which reads the packaged
+    `nthlayer_workers/registry/safe-actions.yaml`; tests that don't need
+    the registry use this slimmer fixture instead."""
     return RemediationAgent(
         model="test-model",
         max_tokens=256,

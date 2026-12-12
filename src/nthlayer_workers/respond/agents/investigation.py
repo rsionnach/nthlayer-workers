@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from typing import Any
 
 import structlog
 from nthlayer_common.prompts import extract_confidence, load_prompt, render_user_prompt
 
+from nthlayer_workers.data import PROMPTS_DIR
 from nthlayer_workers.respond.agents.base import AgentBase
 from nthlayer_workers.respond.agents.response_models import InvestigationResponse
 from nthlayer_workers.respond.types import (
@@ -18,7 +18,7 @@ from nthlayer_workers.respond.types import (
     InvestigationResult,
 )
 
-_PROMPT_PATH = Path(__file__).parent.parent.parent.parent / "prompts" / "investigation.yaml"
+_PROMPT_PATH = PROMPTS_DIR / "investigation.yaml"
 
 log = structlog.get_logger(__name__)
 

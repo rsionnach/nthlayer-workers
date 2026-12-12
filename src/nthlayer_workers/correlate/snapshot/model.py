@@ -14,15 +14,15 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import UTC, datetime
-from pathlib import Path
 
 import structlog
 from nthlayer_common.prompts import load_prompt
 
 from nthlayer_workers.correlate.types import CorrelationGroup
+from nthlayer_workers.data import PROMPTS_DIR
 from nthlayer_workers.observe.assessment import Assessment
 
-_PROMPT_PATH = Path(__file__).parent.parent.parent.parent / "prompts" / "snapshot.yaml"
+_PROMPT_PATH = PROMPTS_DIR / "snapshot.yaml"
 
 logger = structlog.get_logger()
 

@@ -10,16 +10,16 @@ from __future__ import annotations
 import asyncio
 import uuid
 from dataclasses import replace
-from pathlib import Path
 from typing import Protocol
 
 from nthlayer_common.llm_structured import structured_call_with_usage
 from nthlayer_common.prompts import load_prompt, render_user_prompt
 from pydantic import BaseModel, Field
 
+from nthlayer_workers.data import PROMPTS_DIR
 from nthlayer_workers.measure.types import AgentOutput, QualityScore
 
-_PROMPT_PATH = Path(__file__).parent.parent.parent.parent / "prompts" / "evaluator.yaml"
+_PROMPT_PATH = PROMPTS_DIR / "evaluator.yaml"
 
 
 # ---------------------------------------------------------------------------

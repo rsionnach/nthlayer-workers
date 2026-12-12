@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from typing import Any
 
 from nthlayer_common.prompts import extract_confidence, load_prompt, render_user_prompt
 
+from nthlayer_workers.data import PROMPTS_DIR
 from nthlayer_workers.respond.agents.base import AgentBase
 from nthlayer_workers.respond.agents.response_models import TriageResponse
 from nthlayer_workers.respond.types import AgentRole, IncidentContext, TriageResult
 
-_PROMPT_PATH = Path(__file__).parent.parent.parent.parent / "prompts" / "triage.yaml"
+_PROMPT_PATH = PROMPTS_DIR / "triage.yaml"
 
 
 class TriageAgent(AgentBase):

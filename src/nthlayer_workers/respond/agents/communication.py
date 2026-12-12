@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from pathlib import Path
 
 from nthlayer_common.prompts import extract_confidence, load_prompt
 
+from nthlayer_workers.data import PROMPTS_DIR
 from nthlayer_workers.respond.agents.base import AgentBase
 from nthlayer_workers.respond.agents.response_models import CommunicationResponse
 from nthlayer_workers.respond.types import (
@@ -16,7 +16,7 @@ from nthlayer_workers.respond.types import (
     IncidentContext,
 )
 
-_PROMPT_PATH = Path(__file__).parent.parent.parent.parent / "prompts" / "communication.yaml"
+_PROMPT_PATH = PROMPTS_DIR / "communication.yaml"
 
 
 class CommunicationAgent(AgentBase):

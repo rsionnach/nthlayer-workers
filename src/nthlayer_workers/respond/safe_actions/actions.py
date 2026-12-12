@@ -1,7 +1,7 @@
 # src/nthlayer_respond/safe_actions/actions.py
 """Built-in safe actions — policy from YAML, handlers in Python.
 
-The registry YAML (registry/safe-actions.yaml) defines which actions exist,
+The registry YAML (nthlayer_workers/registry/safe-actions.yaml) defines which actions exist,
 their descriptions, risk levels, approval requirements, and applicability.
 This file provides the handler stubs and loads the YAML policy.
 """
@@ -12,12 +12,13 @@ from pathlib import Path
 import structlog
 import yaml
 
+from nthlayer_workers.data import REGISTRY_DIR
 from nthlayer_workers.respond.safe_actions.registry import SafeAction, SafeActionRegistry
 from nthlayer_workers.respond.types import IncidentContext
 
 logger = structlog.get_logger(__name__)
 
-_REGISTRY_PATH = Path(__file__).parent.parent.parent.parent / "registry" / "safe-actions.yaml"
+_REGISTRY_PATH = REGISTRY_DIR / "safe-actions.yaml"
 
 
 # ------------------------------------------------------------------ #

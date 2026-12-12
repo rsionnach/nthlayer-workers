@@ -476,7 +476,7 @@ fallback_text)`: Slack Block Kit for SLO breach notifications.
 `pipeline/evaluator.py` — P3-C.3 Instructor-backed LLM evaluator.
 `Evaluator` Protocol: async `evaluate(output, dimensions, model?) ->
 QualityScore`. `ModelEvaluator(model, max_tokens=4096, timeout=30.0)`:
-`build_prompt()` from `prompts/evaluator.yaml` via `load_prompt` /
+`build_prompt()` from `nthlayer_workers/prompts/evaluator.yaml` via `load_prompt` /
 `render_user_prompt`. `evaluate()` calls `structured_call_with_usage`
 via `asyncio.to_thread` + `asyncio.wait_for(timeout+5s)`,
 `max_retries=3`. `DimensionScore(score [0-1], reasoning="")` +
@@ -485,7 +485,7 @@ Instructor. `_compute_cost`: `_MODEL_PRICING` lookup dict
 (sonnet-4: 3.0/15.0, haiku-4: 0.80/4.0, opus-4: 15.0/75.0 per M
 tokens), None for unknown models. `_to_quality_score`: empty reasoning
 strings excluded from `QualityScore.reasoning` dict. Prompt path:
-`prompts/evaluator.yaml` (4 levels up from file).
+`PROMPTS_DIR / "evaluator.yaml"` (`nthlayer_workers/data.py`).
 
 ## `correlate/` — session window-based event correlation
 
@@ -1207,7 +1207,9 @@ to `ASSESSMENT_KINDS` in `nthlayer_common/cloudevents.py` [P3-F.1].
 ## YAML data contracts
 
 ```
-src/prompts/         # YAML prompt data-contract files
+src/nthlayer_workers/prompts/   # YAML prompt data-contract files
+                     # (package data: shipped in the wheel, located
+                     # by nthlayer_workers/data.py, opensrm-tpxk)
                      # (name/version/system/response_schema; no logic
                      # in YAML — schema defined once, used in prompt
                      # loader and parser)
@@ -1220,10 +1222,9 @@ src/prompts/         # YAML prompt data-contract files
   snapshot.yaml
   evaluator.yaml     # ModelEvaluator prompt (P3-C.3): dimensions,
                      # agent_name, task_id, output_content. Loaded via
-                     # load_prompt() 4 levels up from
-                     # pipeline/evaluator.py.
+                     # load_prompt(PROMPTS_DIR / "evaluator.yaml").
 
-src/registry/
+src/nthlayer_workers/registry/
   safe-actions.yaml  # Safe action policy: 5 actions each with risk /
                      # requires_approval / cooldown_seconds /
                      # target_type / applicable_to / not_applicable_to /
