@@ -6,7 +6,9 @@
 #   2. the installed package is this checkout's version;
 #   3. pip finds no broken requirement (nthlayer-common resolved from PyPI);
 #   4. the process runs as the non-root uid 10001;
-#   5. serve imports every module and starts its runner, and keeps running
+#   5. the data files the code loads at runtime (prompts, safe-action policy,
+#      score-store schema) are in the image and load [opensrm-tpxk];
+#   6. serve imports every module and starts its runner, and keeps running
 #      while core is unreachable (it retries; it does not exit).
 # Removes its container and image tag on exit. Needs docker.
 set -euo pipefail
@@ -51,6 +53,24 @@ echo "ok: pip check"
 uid=$(docker run --rm --entrypoint id "$TAG" -u)
 [ "$uid" = "10001" ] || fail "image runs as uid $uid, not 10001"
 echo "ok: runs as uid 10001"
+
+# The release smoke checks the same in the wheel; this is the image's copy,
+# installed from that wheel, read through the same constants the code uses.
+docker run --rm --entrypoint python "$TAG" -c '
+import tempfile
+from pathlib import Path
+from nthlayer_common.prompts import load_prompt
+from nthlayer_workers.data import PROMPTS_DIR
+from nthlayer_workers.measure.store.sqlite import SQLiteScoreStore
+from nthlayer_workers.respond.safe_actions.actions import load_safe_action_policy
+prompts = sorted(PROMPTS_DIR.glob("*.yaml"))
+assert len(prompts) >= 7, prompts
+for path in prompts:
+    load_prompt(path)
+assert load_safe_action_policy(), "no safe actions"
+SQLiteScoreStore(Path(tempfile.mkdtemp()) / "scores.db")
+' || fail "the image is missing data files the code loads"
+echo "ok: prompts, safe-action policy and score-store schema load"
 
 # Port 9 on the container's own loopback: nothing listens, so every core and
 # Prometheus call fails fast. The canned LLM keeps respond off the network.

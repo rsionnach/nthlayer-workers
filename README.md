@@ -152,7 +152,8 @@ docker run --rm -e NTHLAYER_LLM_STUB=canned nthlayer-workers \
   the free canned LLM.
 
 `scripts/docker_smoke.sh` builds the image and checks `serve --help`, the
-version, `pip check`, the uid, and that serve starts and keeps running while
+version, `pip check`, the uid, that the prompts, safe-action policy and
+score-store schema load, and that serve starts and keeps running while
 core is unreachable. `tests/test_dockerfile.py` checks the Dockerfile against
 the package without docker.
 
