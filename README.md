@@ -127,6 +127,43 @@ workers:
 
 LLM models are resolved via `NTHLAYER_MODEL` (default `anthropic/claude-sonnet-4-20250514`).
 
+## Container image
+
+The `Dockerfile` builds an image that runs `nthlayer-workers serve`, the same
+process a pip install runs. `nthlayer-common` comes from PyPI within the
+declared range, not from the sibling checkout.
+
+```bash
+git clone https://github.com/rsionnach/nthlayer-workers && cd nthlayer-workers
+docker build -t nthlayer-workers .
+docker run --rm -e NTHLAYER_LLM_STUB=canned nthlayer-workers \
+  --core-url http://nthlayer-core:8000 --prometheus-url http://prometheus:9090
+```
+
+- Build from a clean checkout. The build context is the working tree, so an
+  untracked module under `src/` would be packaged into the image.
+- Everything after the image name is `serve`'s flags. The image sets no
+  defaults for them, because serve's own defaults point at `localhost`, which
+  inside a container is the container itself.
+- Workers listen on no port and keep no local state (state lives in core,
+  under `component_state`), so the image exposes nothing and has no volume.
+  A worker container can be restarted or replaced at any time.
+- Run one replica. Each module's `component_state` is keyed by the module's
+  name, not by `--instance-id`, so two workers processes would overwrite each
+  other's state and run every module twice. `--instance-id` (default
+  `workers-1`) only labels the heartbeat.
+- It runs as the non-root uid/gid 10001, the same as the `nthlayer-core`
+  image.
+- No credentials are baked in. Pass `ANTHROPIC_API_KEY` (or the key for your
+  `NTHLAYER_MODEL` provider) at run time, or `NTHLAYER_LLM_STUB=canned` for
+  the free canned LLM.
+
+`scripts/docker_smoke.sh` builds the image and checks `serve --help`, the
+version, `pip check`, the uid, that the prompts, safe-action policy and
+score-store schema load, and that serve starts and keeps running while
+core is unreachable. `tests/test_dockerfile.py` checks the Dockerfile against
+the package without docker.
+
 ## NthLayer ecosystem
 
 | Repo | Tier | Role |
