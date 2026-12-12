@@ -15,7 +15,73 @@ core changes, this copy does not notice: core pins the behaviour itself in
 
 from __future__ import annotations
 
+import copy
+from collections.abc import Iterable
+
 from nthlayer_common.api_client import APIResult
+
+# -- core's read: store.py _with_derived (nthlayer-core 4.2.0 to 4.4.4) ------
+#
+# A COPY of core's rule, read from its source and CLAUDE.md hard rule 2, not
+# from learn [opensrm-5lo1, opensrm-i0jq]. Every verdict read
+# (``get_verdict``, ``query_verdicts``, ``descendants_of``) returns the
+# verdict's outcome in effect and ``derived = {reversed, outcome_in_effect_id}``:
+#
+# - an outcome child names the verdict by an ``outcome_of`` relation, or is a
+#   legacy ``outcome_resolution`` row naming it in ``parent_ids`` with no
+#   ``outcome_of`` relation at all;
+# - the child in effect has the latest ``created_at``, a tie going to the row
+#   stored last (core's rowid; here, insertion order); its ``outcome`` replaces
+#   the verdict's, or, for a legacy child with none, one built from its
+#   top-level ``outcome_status`` and ``resolution``;
+# - ``reversed``: a ``reverses`` relation names the verdict, or its stored
+#   status is ``overridden`` and it names nothing by ``outcome_of`` or
+#   ``reverses`` (overridden in place by a core before opensrm-9pz6).
+
+
+def relation_targets(verdict: dict, kinds: set[str]) -> set[str]:
+    relations = verdict.get("relations")
+    if not isinstance(relations, list):
+        return set()
+    return {r["id"] for r in relations if isinstance(r, dict) and r.get("kind") in kinds}
+
+
+def _is_outcome_child_per_core(child: dict, verdict_id: str) -> bool:
+    # Core's rule, legacy parent_ids children included. Not learn's
+    # _names_as_outcome_of, which asks only about children written now.
+    if verdict_id in relation_targets(child, {"outcome_of"}):
+        return True
+    return (child.get("type") == "outcome_resolution"
+            and verdict_id in (child.get("parent_ids") or [])
+            and not relation_targets(child, {"outcome_of"}))
+
+
+def core_read(stored: dict, rows: Iterable[dict]) -> dict:
+    """``stored`` as core returns it, ``rows`` being every verdict core holds
+    in the order it stored them."""
+    rows = list(rows)
+    verdict = copy.deepcopy(stored)
+    vid = verdict["id"]
+    reversed_ = any(vid in relation_targets(v, {"reverses"}) for v in rows)
+    stored_outcome = stored.get("outcome")
+    if (isinstance(stored_outcome, dict) and stored_outcome.get("status") == "overridden"
+            and not relation_targets(stored, {"outcome_of", "reverses"})):
+        reversed_ = True
+    children = [(i, v) for i, v in enumerate(rows) if _is_outcome_child_per_core(v, vid)]
+    in_effect = None
+    if children:
+        _, in_effect = max(children, key=lambda c: (c[1].get("created_at") or "", c[0]))
+        outcome = in_effect.get("outcome")
+        verdict["outcome"] = (
+            copy.deepcopy(outcome) if isinstance(outcome, dict)
+            else {"status": in_effect.get("outcome_status"),
+                  "resolution": in_effect.get("resolution")}
+        )
+    verdict["derived"] = {
+        "reversed": reversed_,
+        "outcome_in_effect_id": in_effect["id"] if in_effect else None,
+    }
+    return verdict
 
 
 def ok(data=None, status_code: int = 200) -> APIResult:
@@ -30,6 +96,9 @@ class FakeCore:
     """Verdicts with lineage, assessments and cases, behind the client's
     method names. ``fail`` names methods that answer 503 until removed."""
 
+    # False stands for a core before 4.2.0, which returned rows as stored.
+    derives = True
+
     def __init__(self) -> None:
         self.verdicts: dict[str, dict] = {}
         # descendant id -> {ancestor id: hop distance}
@@ -39,6 +108,9 @@ class FakeCore:
         self.submitted: list[dict] = []
         self.refused: list[dict] = []
         self.fail: set[str] = set()
+        # Ids whose descendants read fails, and every descendants read asked.
+        self.fail_descendants_of: set[str] = set()
+        self.descendant_reads: list[str] = []
         self.manifests: list[dict] = []
 
     # -- writes ---------------------------------------------------------
@@ -77,17 +149,21 @@ class FakeCore:
             return failed()
         if verdict_id not in self.verdicts:
             return APIResult(ok=False, status_code=404, error="not_found")
-        return ok(self.verdicts[verdict_id])
+        return ok(self._read(self.verdicts[verdict_id]))
 
     async def get_descendants(self, verdict_id):
-        if "get_descendants" in self.fail:
+        self.descendant_reads.append(verdict_id)
+        if "get_descendants" in self.fail or verdict_id in self.fail_descendants_of:
             return failed()
         found = [
             (ancestors[verdict_id], vid)
             for vid, ancestors in self._ancestors.items()
             if verdict_id in ancestors
         ]
-        return ok([self.verdicts[vid] for _hops, vid in sorted(found)])
+        return ok([self._read(self.verdicts[vid]) for _hops, vid in sorted(found)])
+
+    def _read(self, stored: dict) -> dict:
+        return core_read(stored, self.verdicts.values()) if self.derives else stored
 
     async def get_cases(self, *, state=None, priority=None, service=None, limit=100):
         if "get_cases" in self.fail:

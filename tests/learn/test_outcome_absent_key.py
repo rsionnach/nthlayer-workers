@@ -36,6 +36,7 @@ from nthlayer_workers.learn.worker import (
     _outcome_status,
 )
 from nthlayer_workers.measure.worker import MeasureModule
+from tests.learn.core_fake import core_read
 from tests.measure.test_measure_worker import _manifest_with_judgment_slos
 
 
@@ -264,10 +265,18 @@ class _FakeCore:
     - ``descendants_of`` is transitive: nthlayer-core ``store.py``
       ``_populate_lineage`` copies every ancestor row of the parent, and
       ``descendants_of`` orders by hop distance.
-    - ``POST /verdicts/{id}/outcome`` (``server.py`` ``post_verdict_outcome``)
-      stores a child ``out-<id>`` of type ``outcome_resolution`` and never
-      mutates the original.
+    - ``POST /verdicts/{id}/outcome`` (``server.py`` ``post_verdict_outcome``,
+      ``_outcome_child``) stores a child ``out-<id>`` of type
+      ``outcome_resolution`` naming the original by ``outcome_of`` and in
+      ``parent_ids``, its ``outcome`` the body's, and never mutates the
+      original. (Core 4.4.4 also mirrors the outcome in top-level
+      ``outcome_status``, ``resolution`` and ``reasoning``; opensrm-i0jq drops
+      them, so they are left out here: learn must not read them.)
+    - every read returns core's derived outcome (``core_fake.core_read``).
     """
+
+    # False stands for a core before 4.2.0, which returned rows as stored.
+    derives = True
 
     def __init__(self, verdicts: list[dict]):
         self.verdicts = {v["id"]: v for v in verdicts}
@@ -283,7 +292,10 @@ class _FakeCore:
     async def get_descendants(self, verdict_id: str) -> APIResult:
         hops = {v["id"]: self._hops(v, verdict_id) for v in self.verdicts.values()}
         ids = sorted((i for i, h in hops.items() if h is not None), key=lambda i: hops[i])
-        return _ok([self.verdicts[i] for i in ids])
+        return _ok([self._read(self.verdicts[i]) for i in ids])
+
+    def _read(self, stored: dict) -> dict:
+        return core_read(stored, self.verdicts.values()) if self.derives else stored
 
     async def resolve_outcome(self, verdict_id: str, body: dict) -> APIResult:
         original = self.verdicts[verdict_id]
@@ -294,11 +306,10 @@ class _FakeCore:
             "service": original.get("service"),
             "created_at": datetime.now(UTC).isoformat(),
             "parent_ids": [verdict_id],
+            "relations": [{"kind": "outcome_of", "id": verdict_id, "target_kind": "verdict"}],
             "chain_depth": 1,
             "pipeline_latency_ms": None,
-            "outcome_status": body["outcome_status"],
-            "resolution": body.get("resolution"),
-            "reasoning": None,
+            "outcome": {"status": body["outcome_status"], "resolution": body.get("resolution")},
         }
         self.verdicts[record["id"]] = record
         return _ok({"id": record["id"]}, status_code=201)

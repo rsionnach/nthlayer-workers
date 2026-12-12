@@ -16,13 +16,9 @@ source rather than from learn:
   legacy top-level ``outcome_status``, ``resolution`` and ``reasoning``. The
   original is never mutated.
 - Every verdict read (``store.py`` ``_with_derived``: ``get_verdict``,
-  ``query_verdicts``, ``descendants_of``): the original's ``outcome`` becomes
-  that of its latest outcome child (``outcome_of`` relation, or a legacy
-  ``outcome_resolution`` child in ``parent_ids`` with no ``outcome_of``), and
-  each verdict carries ``derived = {reversed, outcome_in_effect_id}``;
-  ``reversed`` is true when a ``reverses`` relation names it, or when its stored
-  status is ``overridden`` and it names nothing by ``outcome_of`` or
-  ``reverses`` (an override made in place by a core before opensrm-9pz6).
+  ``query_verdicts``, ``descendants_of``) returns the outcome in effect and
+  ``derived = {reversed, outcome_in_effect_id}``. ``_Core`` does this for every
+  read already, by the rule ``core_fake.core_read`` copies [opensrm-i0jq].
 - ``POST /assessments`` (``server.py`` ``post_assessment``): an id core already
   holds is answered 409 ``duplicate``.
 
@@ -32,7 +28,6 @@ test_outcome_sweeps.py cites.
 
 from __future__ import annotations
 
-import copy
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
@@ -138,13 +133,6 @@ def _outcome_child(original: dict, status: str, at: datetime) -> dict:
     return record
 
 
-def _names(verdict: dict, kinds: set[str]) -> set[str]:
-    relations = verdict.get("relations")
-    if not isinstance(relations, list):
-        return set()
-    return {r["id"] for r in relations if isinstance(r, dict) and r.get("kind") in kinds}
-
-
 class _OverrideCore(_Core):
     def __init__(self, verdicts: list[dict]):
         super().__init__(verdicts)
@@ -164,52 +152,6 @@ class _OverrideCore(_Core):
         self.verdicts[verdict_id] = {
             **self.verdicts[verdict_id], "outcome": {"status": "overridden"},
         }
-
-    # -- store.py _with_derived ----------------------------------------------
-
-    def _outcome_children(self, verdict_id: str) -> list[dict]:
-        children = []
-        for v in self.verdicts.values():
-            if verdict_id in _names(v, {"outcome_of"}) or (v.get("type") == "outcome_resolution"
-                  and verdict_id in (v.get("parent_ids") or [])
-                  and not _names(v, {"outcome_of"})):
-                children.append(v)
-        return children
-
-    def _read(self, stored: dict) -> dict:
-        verdict = copy.deepcopy(stored)
-        vid = verdict["id"]
-        reversed_ = any(vid in _names(v, {"reverses"}) for v in self.verdicts.values())
-        stored_outcome = stored.get("outcome")
-        if (isinstance(stored_outcome, dict) and stored_outcome.get("status") == "overridden"
-                and not _names(stored, {"outcome_of", "reverses"})):
-            reversed_ = True
-        children = self._outcome_children(vid)
-        in_effect = None
-        if children:
-            # Insertion order stands in for rowid; the stamps here never tie.
-            in_effect = max(children, key=lambda c: c.get("created_at") or "")
-            outcome = in_effect.get("outcome")
-            verdict["outcome"] = (
-                copy.deepcopy(outcome) if isinstance(outcome, dict)
-                else {"status": in_effect.get("outcome_status"),
-                      "resolution": in_effect.get("resolution")}
-            )
-        verdict["derived"] = {
-            "reversed": reversed_,
-            "outcome_in_effect_id": in_effect["id"] if in_effect else None,
-        }
-        return verdict
-
-    async def get_verdicts(self, **kwargs) -> APIResult:
-        result = await super().get_verdicts(**kwargs)
-        return _ok([self._read(v) for v in result.data])
-
-    async def get_descendants(self, verdict_id: str) -> APIResult:
-        result = await super().get_descendants(verdict_id)
-        if not result.ok:
-            return result
-        return _ok([self._read(v) for v in result.data])
 
     async def get_verdict(self, verdict_id: str) -> APIResult:
         self.verdict_reads.append(verdict_id)
@@ -366,6 +308,35 @@ class TestTheOverrideChild:
 
 
 class TestTheOverriddenVerdict:
+    async def test_an_override_after_the_page_read_is_not_resolved_over(self, breach):
+        """The page read said pending; by the lineage read the operator had
+        overridden the verdict. Core stores ``override-<id>``, so no 409 would
+        stop a POST: learn reads the child's ``outcome_of`` and leaves the
+        verdict alone, so the override stays the outcome in effect
+        [opensrm-i0jq]."""
+        core = _OverrideCore([_at(breach, "vrd-1", _T0)])
+        client = core.client()
+        page_read = client.get_verdicts.side_effect
+
+        async def _then_overridden(**kwargs):
+            page = await page_read(**kwargs)
+            if "override-vrd-1" not in core.verdicts:
+                core.override("vrd-1", _T0 + timedelta(minutes=30))
+            return page
+
+        client.get_verdicts = AsyncMock(side_effect=_then_overridden)
+        # The resolution sweep alone, so its page read is the one raced.
+        module = LearnOutcomeModule(client=client, clock=_Clock(_T0 + timedelta(hours=2)),
+                                    expiry_threshold_days=0)
+
+        await module.process_cycle()
+
+        assert core.lineage_reads == ["vrd-1"]
+        client.resolve_outcome.assert_not_awaited()
+        assert core.signals == []
+        assert core._read(core.verdicts["vrd-1"])["derived"]["outcome_in_effect_id"] == (
+            "override-vrd-1")
+
     async def test_an_override_older_than_the_cursor_is_caught_at_the_expiry_sweep(self, breach):
         """The override's own time is before the resolution cursor (delivered
         late), so the child is never in that sweep's window. The expiry sweep

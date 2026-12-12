@@ -88,10 +88,13 @@ def _respond_chain(core: FakeCore, snapshot: dict, *, first_minutes_ago: float =
 
 def _outcome(core: FakeCore, original_id: str, *, minutes_ago: float = 1,
              status: str = "confirmed") -> dict:
-    """The child core creates on POST /verdicts/{id}/outcome."""
+    """The child core creates on POST /verdicts/{id}/outcome (``server.py``
+    ``_outcome_child``): ``out-<id>``, naming the original by ``outcome_of``
+    and in ``parent_ids``."""
     return core.put_verdict({
         "id": f"out-{original_id}", "type": "outcome_resolution",
         "created_at": _at(minutes_ago), "parent_ids": [original_id],
+        "relations": [{"kind": "outcome_of", "id": original_id, "target_kind": "verdict"}],
         "outcome": {"status": status},
     })
 
@@ -174,6 +177,69 @@ async def test_outcome_resolutions_are_not_decisions_but_mark_theirs_resolved():
     assert all(v["type"] != "outcome_resolution" for v in chain.decisions)
     # Whether a child exists, never which outcome it carries.
     assert chain.resolved_ids == {"vrd-breach-1", respond[0]["id"]}
+
+
+async def test_resolved_is_what_core_read_from_an_outcome_child():
+    """``derived.outcome_in_effect_id``, core's read of each decision. A
+    decision overridden in place by a core before opensrm-9pz6 has no child
+    and is not listed, as before; a decision read from a core before 4.2.0
+    (no ``derived`` block) is not listed either [opensrm-i0jq]."""
+    core = FakeCore()
+    snapshot, respond = _incident(core)
+    core.verdicts[respond[1]["id"]]["outcome"] = {"status": "overridden"}
+    _outcome(core, respond[2]["id"], status="expired")
+
+    chain = await fetch_incident_chain(core, snapshot)
+
+    assert chain.resolved_ids == {respond[2]["id"]}
+    reversed_in_place = next(v for v in chain.decisions if v["id"] == respond[1]["id"])
+    assert reversed_in_place["derived"]["reversed"] is True
+
+    stored_only = FakeCore()
+    snapshot, respond = _incident(stored_only)
+    _outcome(stored_only, respond[2]["id"])
+    stored_only.derives = False
+
+    chain = await fetch_incident_chain(stored_only, snapshot)
+
+    assert chain.resolved_ids == frozenset()
+
+
+async def test_a_triggers_own_lineage_is_never_read():
+    """Core's read of the trigger says whether it is resolved, so the
+    trigger's descendants are not read: an unreadable lineage there does not
+    cost the chain [opensrm-i0jq]."""
+    core = FakeCore()
+    snapshot, respond = _incident(core)
+    _outcome(core, "vrd-breach-1")
+    core.fail_descendants_of.add("vrd-breach-1")
+
+    chain = await fetch_incident_chain(core, snapshot)
+
+    assert chain is not None
+    assert core.descendant_reads == [snapshot["id"]]
+    assert chain.resolved_ids == {"vrd-breach-1"}
+
+
+# Not what core writes (store.py ``in_effect_id`` is a str or None): a guard
+# against a derived block learn cannot use as an id.
+@pytest.mark.parametrize("in_effect", ["", 7, ["out-x"]])
+async def test_an_unusable_outcome_in_effect_id_is_not_resolved(in_effect):
+    core = FakeCore()
+    snapshot, respond = _incident(core)
+    real_read = core._read
+
+    def _read(stored):
+        verdict = real_read(stored)
+        if verdict["id"] == respond[0]["id"]:
+            verdict["derived"]["outcome_in_effect_id"] = in_effect
+        return verdict
+
+    core._read = _read
+
+    chain = await fetch_incident_chain(core, snapshot)
+
+    assert respond[0]["id"] not in chain.resolved_ids
 
 
 async def test_an_outcome_of_another_incidents_decision_resolves_nothing_here():

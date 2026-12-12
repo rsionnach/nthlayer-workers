@@ -32,6 +32,7 @@ import httpx
 import pytest
 import structlog
 from nthlayer_common.api_client import APIResult, CoreAPIClient
+from nthlayer_common.verdicts import VALID_RELATION_KINDS
 
 from nthlayer_workers.learn.worker import LearnOutcomeModule
 from tests.learn.test_outcome_absent_key import _FakeCore, _measure_verdicts, _ok
@@ -40,6 +41,11 @@ from tests.learn.test_outcome_absent_key import _FakeCore, _measure_verdicts, _o
 _CORE_LIMIT_CAP = 1000
 
 _T0 = datetime(2026, 11, 1, 12, 0, tzinfo=UTC)
+
+_NOT_OUTCOME_KINDS = sorted(VALID_RELATION_KINDS - {"outcome_of", "reverses"})
+# annotates, cause, evidence, trigger at common 5.21.0: an empty list would
+# collect nothing and pass.
+assert len(_NOT_OUTCOME_KINDS) >= 4, _NOT_OUTCOME_KINDS
 
 
 def _unavailable() -> APIResult:
@@ -93,7 +99,7 @@ class _Core(_FakeCore):
             and (before is None or v["created_at"] <= before)
         ]
         rows.sort(key=lambda v: (v["created_at"], v["id"]), reverse=order != "asc")
-        return _ok(rows[:limit])
+        return _ok([self._read(v) for v in rows[:limit]])
 
     async def get_descendants(self, verdict_id: str) -> APIResult:
         if self.lineage_down:
@@ -278,10 +284,54 @@ class TestAResolvedVerdictIsLeftAlone:
         assert [s["data"]["verdict_id"] for s in core.signals] == ["vrd-2"]
         assert logs == []
 
+    async def test_resolved_after_the_page_was_read_is_left_alone(self, breach):
+        """Core's read of the page said pending; by the lineage read another
+        writer had stored out-<id>. The lineage read finds it naming the
+        verdict by outcome_of, so nothing is posted or signalled, though an
+        execution would confirm it [opensrm-i0jq]."""
+        core = _Core([_at(breach, "vrd-1", _T0)])
+        core.add(_execution("vrd-exec", "vrd-1", _T0 + timedelta(minutes=5)))
+        client = core.client()
+        page_read = client.get_verdicts.side_effect
+
+        async def _then_resolved(**kwargs):
+            page = await page_read(**kwargs)
+            if "out-vrd-1" not in core.verdicts:
+                await core.resolve_outcome("vrd-1", {"outcome_status": "expired"})
+                core.posts.clear()
+            return page
+
+        client.get_verdicts = AsyncMock(side_effect=_then_resolved)
+        # The resolution sweep alone, so its page read is the one raced.
+        module = LearnOutcomeModule(client=client, clock=_Clock(_T0 + timedelta(hours=2)),
+                                    expiry_threshold_days=0)
+
+        await module.process_cycle()
+
+        assert core.lineage_reads == ["vrd-1"]
+        client.resolve_outcome.assert_not_awaited()
+        assert core.signals == []
+
+    # Every relation kind but the two only outcome children carry (common's
+    # RELATION_RULES): a descendant naming the verdict by one of these is not
+    # its outcome, and its own type decides what it says.
+    @pytest.mark.parametrize("kind", _NOT_OUTCOME_KINDS)
+    async def test_a_descendant_naming_it_otherwise_is_not_its_outcome(self, breach, kind):
+        core = _Core([_at(breach, "vrd-1", _T0)])
+        execution = _execution("vrd-exec", "vrd-1", _T0 + timedelta(minutes=5))
+        core.add({**execution,
+                  "relations": [{"kind": kind, "id": "vrd-1", "target_kind": "verdict"}]})
+        module = _module(core, _Clock(_T0 + timedelta(hours=2)))
+
+        await module.process_cycle()
+
+        assert core.posted("confirmed") == ["vrd-1"]
+
     async def test_a_verdict_overridden_in_place_is_not_resolved_again(self, breach):
         """Read from a core before 4.2.0, with no ``derived`` block: the
         override is the outcome, so nothing is read, posted or signalled."""
         core = _Core([_at(breach, "vrd-1", _T0)])
+        core.derives = False
         core.override_in_place("vrd-1")
         module = _module(core, _Clock(_T0 + timedelta(days=8)))
 
