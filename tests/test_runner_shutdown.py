@@ -41,12 +41,17 @@ class _Core:
         self.hang = set(hang)
         self.state = state or {}
         self.calls: list[tuple[str, str]] = []
+        self.cancelled: list[str] = []  # hanging calls that were cancelled
         self.entered = asyncio.Event()  # set when a hanging call starts
 
     async def _maybe_hang(self, method: str) -> None:
         if method in self.hang:
             self.entered.set()
-            await asyncio.Event().wait()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                self.cancelled.append(method)
+                raise
 
     async def get_component_state(self, name: str) -> APIResult:
         self.calls.append(("get", name))
@@ -151,7 +156,10 @@ class TestCoreUnreachable:
         runner = _runner(core, module)
         task = await _shutdown_when(runner, module.cycle_started)
         await asyncio.wait_for(task, BOUND)
-        assert ("heartbeat", "workers") in core.calls
+        # The drain cut the 0.2s cycle off, so the only heartbeat is the final
+        # save's, and its timeout cancelled it before run() returned: nothing
+        # is left talking to core after run() says it stopped.
+        assert core.cancelled == ["heartbeat"]
 
     async def test_a_second_signal_stops_at_once_without_a_final_save(self):
         core = _Core(hang={"put_component_state", "heartbeat"})
@@ -212,6 +220,8 @@ class TestCancellation:
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, BOUND)
+        await asyncio.sleep(0)  # let the inner cancellation land
+        assert core.cancelled == ["get_component_state"]
 
 
     async def test_a_cancellation_no_shutdown_asked_for_is_still_raised(self):
