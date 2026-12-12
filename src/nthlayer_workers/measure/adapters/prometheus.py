@@ -203,8 +203,10 @@ def _query_for(service: str, slo: ManifestSLO) -> tuple[str, str]:
     other classical kind is ``not_evaluable`` with an empty query (ruling
     D5): generate writes no budget for it, so there is nothing to ask
     Prometheus, and evaluate_slos reports it rather than querying a series
-    nobody writes. Judgment SLOs always get a query: one reaching
-    evaluation with none would be dropped silently.
+    nobody writes. Judgment SLOs always get a query, one reaching
+    evaluation with none would be dropped silently, unless nthlayer-common's
+    ratio contract refuses the window or name: then ``not_evaluable``,
+    with a warning giving the reason (opensrm-wo62.3).
     """
     name = slo.name
     if slo.judgment_type:
@@ -226,7 +228,8 @@ def _query_for(service: str, slo: ManifestSLO) -> tuple[str, str]:
                 # the manifest parsers accept unchecked (srm/v1 loads
                 # `window: 1h30m`); a query built from it would be rejected
                 # by Prometheus and read as no data. Not evaluable instead,
-                # and say why: WARNING, as workers configures no logging.
+                # and say why, at WARNING: workers configures no logging, and
+                # Python's last-resort handler shows WARNING and above only.
                 logger.warning(
                     "%s/%s is not evaluable: %s", service, slo.name, exc,
                 )
@@ -428,15 +431,13 @@ async def evaluate_slos(
     async with httpx.AsyncClient() as client:
         for slo in slos:
             if slo.query_kind == "not_evaluable":
-                # E3's no_data_source: no series is defined for this kind.
-                # The CLI reports it; there is nothing to query or to count
-                # toward hysteresis.
-                # Two causes: a classical kind generate writes no error
+                # E3's no_data_source: there is nothing to query, for one of
+                # two causes. A classical kind generate writes no error
                 # budget for, or a judgment SLO whose window or name the
                 # ratio contract refused (warned at load, with the reason).
+                # The CLI reports it; nothing to count toward hysteresis.
                 logger.info(
-                    "%s/%s is not evaluable (no_data_source): no series is "
-                    "defined for it",
+                    "%s/%s is not evaluable (no_data_source): nothing to query",
                     slo.service, slo.slo_name,
                 )
                 continue

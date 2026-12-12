@@ -6,7 +6,11 @@ import logging
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from nthlayer_common.manifest import ERROR_BUDGET_REMAINING, judgment_ratio_query
+from nthlayer_common.manifest import (
+    ERROR_BUDGET_REMAINING,
+    JUDGMENT_RATIOS,
+    judgment_ratio_query,
+)
 from nthlayer_common.manifest.models import SLODefinition as ManifestSLO
 
 from nthlayer_workers.measure.adapters.prometheus import (
@@ -127,6 +131,15 @@ def test_reversal_rate_query_is_commons_contract():
     # One expression for generate's rules and this query (opensrm-wo62.3).
     q = _JUDGMENT_SLO_QUERIES["reversal_rate"]("fraud-detect", "5m")
     assert q == judgment_ratio_query("reversal_rate", "fraud-detect", "5m")
+
+
+def test_every_contract_ratio_kind_has_a_query():
+    # A kind nthlayer-common adds to JUDGMENT_RATIOS gets recording rules
+    # from generate; measure must query it too, not fall through to the
+    # generic recording-rule convention (opensrm-wo62.3).
+    assert set(JUDGMENT_RATIOS) <= set(_JUDGMENT_SLO_QUERIES)
+    for kind in JUDGMENT_RATIOS:
+        assert _JUDGMENT_SLO_QUERIES[kind]("svc", "7d") == judgment_ratio_query(kind, "svc", "7d")
 
 
 @pytest.mark.parametrize("window", ["1h30m", "0d", "P7D", 7, 0, ""])
