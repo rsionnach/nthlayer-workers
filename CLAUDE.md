@@ -156,6 +156,9 @@ verdict chain, or make module composition impossible.
 - Source layout, per-module design decisions, test-suite
   cross-reference: `docs/architecture.md`.
 - Build / test / lint / run / CI / release: `AGENTS.md`.
+- Container image: `Dockerfile` (packaging only, opensrm-7qwi), checked
+  by `tests/test_dockerfile.py` and end to end by `scripts/docker_smoke.sh`;
+  operator notes in `README.md` → "Container image".
 - Verdict / assessment / record models the workers consume:
   `nthlayer-common/docs/architecture.md`.
 - LLM provider routing, env vars, canned-LLM stub:

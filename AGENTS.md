@@ -26,6 +26,8 @@ uv run pytest -q                       # full suite (1873 passed, 1 skipped)
 uv run pytest tests/test_<name>.py -v  # single file
 uv run pytest -k "<expr>" -v           # single test by name
 uv run ruff check src/ tests/          # lint
+docker build -t nthlayer-workers .            # container image (Dockerfile)
+scripts/docker_smoke.sh                        # build the image; check serve --help, version, pip check, uid, and that serve starts
 
 # Run all worker modules in one process
 nthlayer-workers serve \
