@@ -9,7 +9,8 @@ a container that will not start:
   subcommand ``cli.build_parser`` has;
 - there is no CMD: where core and Prometheus are is the runner's to say;
 - no stage bakes a credential or the LLM stub switch into the image;
-- every file the build COPYs from the context is one ``.dockerignore`` lets in;
+- every file the build COPYs from the context is one ``.dockerignore`` lets in,
+  and a checkout's stale egg-info is not;
 - the final stage runs as a non-root user.
 
 Building and running the image is ``scripts/docker_smoke.sh`` (needs
@@ -121,6 +122,14 @@ def test_every_copied_context_path_is_let_in_by_dockerignore():
                 copied.update(source.rstrip("/") for source in sources)
     assert copied, "the build copies nothing from the context"
     assert copied <= allowed, f"ignored by .dockerignore: {sorted(copied - allowed)}"
+
+
+def test_dockerignore_keeps_out_a_checkouts_egg_info():
+    # The build context is a working tree. Its src/*.egg-info/SOURCES.txt is
+    # a manifest setuptools reuses when it has no VCS to ask, so a stale one
+    # would ship whatever it lists.
+    lines = {line.strip() for line in DOCKERIGNORE.read_text(encoding="utf-8").splitlines()}
+    assert "**/*.egg-info" in lines
 
 
 def test_final_stage_runs_as_a_non_root_user():

@@ -134,11 +134,14 @@ process a pip install runs. `nthlayer-common` comes from PyPI within the
 declared range, not from the sibling checkout.
 
 ```bash
+git clone https://github.com/rsionnach/nthlayer-workers && cd nthlayer-workers
 docker build -t nthlayer-workers .
 docker run --rm -e NTHLAYER_LLM_STUB=canned nthlayer-workers \
   --core-url http://nthlayer-core:8000 --prometheus-url http://prometheus:9090
 ```
 
+- Build from a clean checkout. The build context is the working tree, so an
+  untracked module under `src/` would be packaged into the image.
 - Everything after the image name is `serve`'s flags. The image sets no
   defaults for them, because serve's own defaults point at `localhost`, which
   inside a container is the container itself.
