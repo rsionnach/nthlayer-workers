@@ -275,6 +275,9 @@ class _FakeCore:
     - every read returns core's derived outcome (``core_fake.core_read``).
     """
 
+    # False stands for a core before 4.2.0, which returned rows as stored.
+    derives = True
+
     def __init__(self, verdicts: list[dict]):
         self.verdicts = {v["id"]: v for v in verdicts}
         self.resolutions: dict[str, str] = {}
@@ -290,9 +293,6 @@ class _FakeCore:
         hops = {v["id"]: self._hops(v, verdict_id) for v in self.verdicts.values()}
         ids = sorted((i for i, h in hops.items() if h is not None), key=lambda i: hops[i])
         return _ok([self._read(self.verdicts[i]) for i in ids])
-
-    # False stands for a core before 4.2.0, which returned rows as stored.
-    derives = True
 
     def _read(self, stored: dict) -> dict:
         return core_read(stored, self.verdicts.values()) if self.derives else stored

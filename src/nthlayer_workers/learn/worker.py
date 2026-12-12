@@ -465,8 +465,9 @@ class LearnOutcomeModule:
         left alone: its new outcome child (``out-<id>``, or an override's
         ``override-<id>``) is among its descendants, naming it by
         ``outcome_of``. Resolving it again would put a later outcome in effect
-        over the override [opensrm-i0jq]. A write that races the lineage read
-        is answered 409 when the child is ``out-<id>``.
+        over the one just recorded [opensrm-i0jq]. A child written after the
+        lineage read is not seen: core answers the POST 409 when that child is
+        ``out-<id>``, but an ``override-<id>`` does not stop it.
         Then, in priority order: an overridden descendant (divergence: an
         execution that was overridden is not a confirmation), an execution
         (lineage). Core's lineage is transitive, so both may sit under a
@@ -720,8 +721,8 @@ async def fetch_incident_chain(client: CoreAPIClient, snapshot: dict) -> Inciden
 
     Outcome resolutions (the ``out-<id>`` child core creates when an outcome
     is resolved) are not decisions and are left out of the chain; a decision
-    that has one is listed in ``resolved_ids``, which core's read of the
-    decision says (``derived.outcome_in_effect_id``) [opensrm-i0jq].
+    that has one is in ``resolved_ids``: core's read of the decision names an
+    outcome in effect (``derived.outcome_in_effect_id``) [opensrm-i0jq].
 
     THIS IS THE ONE PLACE THAT KNOWS HOW AN INCIDENT'S VERDICTS ARE FOUND.
     Core pins the behaviour it leans on in

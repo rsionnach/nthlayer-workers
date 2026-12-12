@@ -1210,8 +1210,10 @@ opensrm-jmy.6.
   timeline[:20], recommendations, outcome_coverage{resolved, pending,
   total}}`. `closed_by` is `quiet` or `max_age`; a `max_age`
   retrospective may describe an open incident. `outcome_coverage`
-  counts a decision as resolved when core read an outcome in effect for
-  it from a child, whatever that child says.
+  counts a decision as resolved when core's read of it names an outcome
+  in effect (`derived.outcome_in_effect_id`), whatever that outcome is.
+  Learn reads core's derived outcome throughout, so it needs nthlayer-core
+  4.2.0 or later: against an older core, no decision reads as resolved.
 
 Both assessment kinds (`retrospective`, `calibration_signal`) added
 to `ASSESSMENT_KINDS` in `nthlayer_common/cloudevents.py` [P3-F.1].

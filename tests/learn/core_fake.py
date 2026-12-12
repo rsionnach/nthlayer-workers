@@ -46,7 +46,9 @@ def relation_targets(verdict: dict, kinds: set[str]) -> set[str]:
     return {r["id"] for r in relations if isinstance(r, dict) and r.get("kind") in kinds}
 
 
-def _names_as_outcome(child: dict, verdict_id: str) -> bool:
+def _is_outcome_child_per_core(child: dict, verdict_id: str) -> bool:
+    # Core's rule, legacy parent_ids children included. Not learn's
+    # _names_as_outcome_of, which asks only about children written now.
     if verdict_id in relation_targets(child, {"outcome_of"}):
         return True
     return (child.get("type") == "outcome_resolution"
@@ -65,7 +67,7 @@ def core_read(stored: dict, rows: Iterable[dict]) -> dict:
     if (isinstance(stored_outcome, dict) and stored_outcome.get("status") == "overridden"
             and not relation_targets(stored, {"outcome_of", "reverses"})):
         reversed_ = True
-    children = [(i, v) for i, v in enumerate(rows) if _names_as_outcome(v, vid)]
+    children = [(i, v) for i, v in enumerate(rows) if _is_outcome_child_per_core(v, vid)]
     in_effect = None
     if children:
         _, in_effect = max(children, key=lambda c: (c[1].get("created_at") or "", c[0]))
@@ -93,6 +95,9 @@ def failed(status_code: int = 503) -> APIResult:
 class FakeCore:
     """Verdicts with lineage, assessments and cases, behind the client's
     method names. ``fail`` names methods that answer 503 until removed."""
+
+    # False stands for a core before 4.2.0, which returned rows as stored.
+    derives = True
 
     def __init__(self) -> None:
         self.verdicts: dict[str, dict] = {}
@@ -156,9 +161,6 @@ class FakeCore:
             if verdict_id in ancestors
         ]
         return ok([self._read(self.verdicts[vid]) for _hops, vid in sorted(found)])
-
-    # False stands for a core before 4.2.0, which returned rows as stored.
-    derives = True
 
     def _read(self, stored: dict) -> dict:
         return core_read(stored, self.verdicts.values()) if self.derives else stored
