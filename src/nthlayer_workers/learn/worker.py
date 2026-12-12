@@ -100,6 +100,20 @@ def _outcome_status(verdict: dict) -> Any:
     return _PENDING if status is None else status
 
 
+def _names_as_outcome_of(descendant: dict, verdict_id: str) -> bool:
+    """Whether ``descendant`` is an outcome child of ``verdict_id`` itself: it
+    names the verdict by an ``outcome_of`` relation, as every outcome child
+    core 4.2.0 and later writes does (``out-<id>`` and ``override-<id>``
+    alike) [opensrm-5lo1, opensrm-i0jq]."""
+    relations = descendant.get("relations")
+    if not isinstance(relations, list):
+        return False
+    return any(
+        isinstance(r, dict) and r.get("kind") == "outcome_of" and r.get("id") == verdict_id
+        for r in relations
+    )
+
+
 def _outcome_in_effect_id(verdict: dict) -> str | None:
     """The id of the outcome child core read this verdict's outcome from, or
     None when it has none (``derived.outcome_in_effect_id``).
@@ -151,6 +165,7 @@ class _Lineage(Enum):
 
     UNREADABLE = "unreadable"  # core did not answer
     REFUSED = "refused"  # core will not answer for this verdict
+    RESOLVED = "resolved"  # an outcome child was written after the page was read
     SIGNAL = "signal"  # a descendant resolves it; the resolution is not recorded yet
     SILENT = "silent"  # nothing resolves it
 
@@ -425,7 +440,7 @@ class LearnOutcomeModule:
         lineage, resolution = await self._read_lineage(verdict["id"])
         if lineage is _Lineage.UNREADABLE:
             return _Step.HALT
-        if lineage is _Lineage.REFUSED:
+        if lineage in (_Lineage.RESOLVED, _Lineage.REFUSED):
             return _Step.DONE
 
         if resolution is not None:
@@ -447,11 +462,15 @@ class LearnOutcomeModule:
         The verdict is pending as core read it: core reads each verdict's
         outcome in effect from its outcome children, so a verdict already
         resolved never reaches here. One resolved since the page was read is
-        refused at the write, which core answers 409 because the child it
-        would store, ``out-<id>``, exists [opensrm-i0jq].
-        In priority order: an overridden descendant (divergence: an execution
-        that was overridden is not a confirmation), an execution (lineage).
-        Core's lineage is transitive, so both may sit under a child.
+        left alone: its new outcome child (``out-<id>``, or an override's
+        ``override-<id>``) is among its descendants, naming it by
+        ``outcome_of``. Resolving it again would put a later outcome in effect
+        over the override [opensrm-i0jq]. A write that races the lineage read
+        is answered 409 when the child is ``out-<id>``.
+        Then, in priority order: an overridden descendant (divergence: an
+        execution that was overridden is not a confirmation), an execution
+        (lineage). Core's lineage is transitive, so both may sit under a
+        child.
         """
         descendants = await self.client.get_descendants(verdict_id)
         if not descendants.ok:
@@ -474,6 +493,9 @@ class LearnOutcomeModule:
                 status_code=descendants.status_code,
             )
             return _Lineage.UNREADABLE, None
+
+        if any(isinstance(d, dict) and _names_as_outcome_of(d, verdict_id) for d in found):
+            return _Lineage.RESOLVED, None
 
         overridden = next((d for d in found if _outcome_status(d) == "overridden"), None)
         if overridden is not None:

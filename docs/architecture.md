@@ -1113,9 +1113,10 @@ opensrm-jmy.6.
   original with its outcome in effect, read from that child. So a
   verdict whose own outcome child exists reads as resolved on the page
   and is skipped: nothing is posted and no signal is emitted. One
-  resolved after the page was read is refused at the POST with a 409,
-  which means the same. Learn never looks for the child itself
-  (opensrm-i0jq).
+  resolved after the page was read (an outcome, or an operator
+  override) is skipped too: the lineage read finds a child naming it by
+  `outcome_of`. A POST that still races it is answered 409 when the
+  child is `out-<id>`, which means the same (opensrm-i0jq).
 
   An operator override (`POST /verdicts/{id}/override`) is a resolution
   too, and gets one `calibration_signal` with `observed_outcome`

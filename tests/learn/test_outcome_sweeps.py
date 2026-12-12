@@ -278,11 +278,11 @@ class TestAResolvedVerdictIsLeftAlone:
         assert [s["data"]["verdict_id"] for s in core.signals] == ["vrd-2"]
         assert logs == []
 
-    async def test_resolved_after_the_page_was_read_is_refused_at_the_write(self, breach):
+    async def test_resolved_after_the_page_was_read_is_left_alone(self, breach):
         """Core's read of the page said pending; by the lineage read another
-        writer had stored out-<id>. The POST is answered 409 (core stores the
-        child under that id), so nothing is written or signalled twice
-        [opensrm-i0jq]."""
+        writer had stored out-<id>. The lineage read finds it naming the
+        verdict by outcome_of, so nothing is posted or signalled, though an
+        execution would confirm it [opensrm-i0jq]."""
         core = _Core([_at(breach, "vrd-1", _T0)])
         core.add(_execution("vrd-exec", "vrd-1", _T0 + timedelta(minutes=5)))
         client = core.client()
@@ -303,8 +303,7 @@ class TestAResolvedVerdictIsLeftAlone:
         await module.process_cycle()
 
         assert core.lineage_reads == ["vrd-1"]
-        assert client.resolve_outcome.await_count == 1
-        assert core.posts == []
+        client.resolve_outcome.assert_not_awaited()
         assert core.signals == []
 
     async def test_a_verdict_overridden_in_place_is_not_resolved_again(self, breach):

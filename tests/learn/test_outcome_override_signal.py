@@ -308,6 +308,35 @@ class TestTheOverrideChild:
 
 
 class TestTheOverriddenVerdict:
+    async def test_an_override_after_the_page_read_is_not_resolved_over(self, breach):
+        """The page read said pending; by the lineage read the operator had
+        overridden the verdict. Core stores ``override-<id>``, so no 409 would
+        stop a POST: learn reads the child's ``outcome_of`` and leaves the
+        verdict alone, so the override stays the outcome in effect
+        [opensrm-i0jq]."""
+        core = _OverrideCore([_at(breach, "vrd-1", _T0)])
+        client = core.client()
+        page_read = client.get_verdicts.side_effect
+
+        async def _then_overridden(**kwargs):
+            page = await page_read(**kwargs)
+            if "override-vrd-1" not in core.verdicts:
+                core.override("vrd-1", _T0 + timedelta(minutes=30))
+            return page
+
+        client.get_verdicts = AsyncMock(side_effect=_then_overridden)
+        # The resolution sweep alone, so its page read is the one raced.
+        module = LearnOutcomeModule(client=client, clock=_Clock(_T0 + timedelta(hours=2)),
+                                    expiry_threshold_days=0)
+
+        await module.process_cycle()
+
+        assert core.lineage_reads == ["vrd-1"]
+        client.resolve_outcome.assert_not_awaited()
+        assert core.signals == []
+        assert core._read(core.verdicts["vrd-1"])["derived"]["outcome_in_effect_id"] == (
+            "override-vrd-1")
+
     async def test_an_override_older_than_the_cursor_is_caught_at_the_expiry_sweep(self, breach):
         """The override's own time is before the resolution cursor (delivered
         late), so the child is never in that sweep's window. The expiry sweep
