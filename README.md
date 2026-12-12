@@ -152,6 +152,10 @@ docker run --rm -e NTHLAYER_LLM_STUB=canned nthlayer-workers \
   name, not by `--instance-id`, so two workers processes would overwrite each
   other's state and run every module twice. `--instance-id` (default
   `workers-1`) only labels the heartbeat.
+- On SIGTERM, serve finishes the work in hand and saves each module's state,
+  within 20 seconds even while core is unreachable (10s for work still
+  running, then 10s for the final save), so the default 30-second grace
+  period is enough. A second SIGTERM stops it at once without saving.
 - It runs as the non-root uid/gid 10001, the same as the `nthlayer-core`
   image.
 - No credentials are baked in. Pass `ANTHROPIC_API_KEY` (or the key for your

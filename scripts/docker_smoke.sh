@@ -9,7 +9,9 @@
 #   5. the data files the code loads at runtime (prompts, safe-action policy,
 #      score-store schema) are in the image and load [opensrm-tpxk];
 #   6. serve imports every module and starts its runner, and keeps running
-#      while core is unreachable (it retries; it does not exit).
+#      while core is unreachable (it retries; it does not exit);
+#   7. with core still unreachable, `docker stop` ends serve cleanly within
+#      its 30s grace, not by SIGKILL (exit 137) [opensrm-c07l].
 # Removes its container and image tag on exit. Needs docker and python3
 # (3.11+, for tomllib).
 set -euo pipefail
@@ -86,3 +88,11 @@ runner_started || { docker logs "$NAME" >&2 2>&1; fail "serve did not start its 
 sleep 5
 running || { docker logs "$NAME" >&2 2>&1; fail "serve exited while core was unreachable"; }
 echo "ok: serve starts and survives an unreachable core"
+
+# docker stop sends SIGTERM and waits -t seconds before SIGKILL, as a pod
+# deletion does with terminationGracePeriodSeconds (default 30). serve bounds
+# its shutdown at drain_timeout + final_save_timeout (20s) whatever core does.
+docker stop -t 30 "$NAME" >/dev/null
+code="$(docker inspect -f '{{.State.ExitCode}}' "$NAME")"
+[ "$code" = 0 ] || { docker logs "$NAME" >&2 2>&1; fail "docker stop ended serve with exit $code, not 0 (137 = SIGKILL)"; }
+echo "ok: SIGTERM stops serve cleanly while core is unreachable"
