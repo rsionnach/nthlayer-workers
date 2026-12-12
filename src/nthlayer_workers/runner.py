@@ -81,10 +81,12 @@ class ModuleRunner:
     period [opensrm-c07l]. Work still in flight ``drain_timeout`` seconds
     after the signal is cancelled; the final save (each module's state, then
     a heartbeat) gets ``final_save_timeout`` more. A second signal cancels
-    whatever is running at once and skips the final save. The final save skips a module it would
-    otherwise save over core's copy with something worse: one whose state
-    was never restored, and one whose cycle was cut off part way. Core keeps
-    the last state that module saved.
+    whatever is running at once and skips the final save.
+
+    The final save skips a module whose state was never restored, and one
+    whose cycle was cut off part way: either would save a blank or
+    half-advanced state over core's copy. Core keeps the last state that
+    module saved.
 
     One limit: cancelling stops an await, not a thread. A blocking call a
     module runs through ``asyncio.to_thread`` (an LLM request, say) keeps
@@ -127,11 +129,12 @@ class ModuleRunner:
         try:
             logger.info("runner_starting", modules=[m.module.name for m in self._modules])
             self._work = asyncio.create_task(self._restore_and_loop())
-            await _wait_for(self._work)
-            if not self._shutdown or not self._work.cancelled():
-                # An error in the loop is still raised, and so is a
-                # cancellation no shutdown asked for (a module's stray
-                # CancelledError is a crash, not a clean stop).
+            await _wait_settled(self._work)
+            # Cancelled by the drain or a second signal: a clean stop. An
+            # error in the loop is raised, and so is a cancellation no
+            # shutdown asked for (a module's stray CancelledError is a crash).
+            clean_stop = self._shutdown and self._work.cancelled()
+            if not clean_stop:
                 self._work.result()
 
             if self._forced:
@@ -139,11 +142,11 @@ class ModuleRunner:
                 return
             logger.info("runner_shutting_down", not_saved=dict(self._unsaveable))
             self._final_save = asyncio.create_task(self._save_and_heartbeat())
-            await _wait_for(self._final_save, self.final_save_timeout)
+            await _wait_settled(self._final_save, self.final_save_timeout)
             if not self._final_save.done():
                 logger.warning("final_save_timed_out", seconds=self.final_save_timeout)
                 self._final_save.cancel()
-                await _wait_for(self._final_save)
+                await _wait_settled(self._final_save)
             logger.info("runner_stopped")
         finally:
             if self._drain_timer is not None:
@@ -216,8 +219,9 @@ class ModuleRunner:
                 logger.info("state_restored", module=name, had_state=bool(keys), keys=keys)
             except Exception:
                 logger.exception("state_restore_failed", module=name)
-            # restore_state ran (as before, a module whose restore raised runs
-            # on and is saved); a cancellation before this line skips it.
+            # Restored, even if restore_state raised (such a module still runs
+            # and is saved, as before). A cancellation above leaves it
+            # marked not_restored.
             self._unsaveable.pop(name, None)
 
     async def _run_module(self, reg: RegisteredModule) -> None:
@@ -290,10 +294,11 @@ class ModuleRunner:
             loop.remove_signal_handler(sig)
 
 
-async def _wait_for(task: asyncio.Task, timeout: float | None = None) -> None:
+async def _wait_settled(task: asyncio.Task, timeout: float | None = None) -> None:
     """Wait for a task to finish, or time out, without raising its outcome.
 
-    Unlike ``await task``, a task cancelled by the drain timer or a second
+    Unlike ``asyncio.wait_for``, a timeout neither cancels the task nor
+    raises: the caller decides. Unlike ``await task``, a task cancelled by the drain timer or a second
     signal does not raise here; cancelling run() itself still does.
     """
     try:
