@@ -236,3 +236,45 @@ class TestRunnerCycle:
         assert fast.cycle_count >= 3
         assert slow.cycle_count >= 1
         assert fast.cycle_count > slow.cycle_count
+
+
+class TestFirstRun:
+    """A module runs on the first tick, whatever the host's uptime [opensrm-8in7].
+
+    time.monotonic() counts from an unspecified start, in practice the host's
+    boot (https://docs.python.org/3/library/time.html#time.monotonic). On a
+    fresh CI VM or a just-booted k3s node it is small, so the runner is driven
+    here on a clock that starts a few seconds after boot: the case the
+    developer machine, up for days, never shows.
+    """
+
+    UPTIME_AT_START = 5.0
+
+    @pytest.fixture
+    def just_booted(self, monkeypatch):
+        import time as _time
+
+        real = _time.monotonic
+        start = real()
+        monkeypatch.setattr(_time, "monotonic", lambda: real() - start + self.UPTIME_AT_START)
+
+    async def test_a_long_interval_module_runs_at_startup_then_waits(self, just_booted):
+        client = AsyncMock()
+        client.get_component_state.return_value = _mock_api_result(ok=False)
+        client.put_component_state.return_value = _mock_api_result()
+        client.heartbeat.return_value = _mock_api_result()
+        runner = ModuleRunner(client=client, tick_interval=0.01)
+        module = MockModule(name="topology")
+        runner.register(module, interval_seconds=3600)  # far longer than the uptime
+
+        async def stop_after_first_cycle_and_some_ticks():
+            while module.cycle_count < 1:
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.1)  # ~10 more ticks: not due again
+            runner._shutdown = True
+
+        await asyncio.wait_for(
+            asyncio.gather(runner.run(), stop_after_first_cycle_and_some_ticks()),
+            timeout=5.0,
+        )
+        assert module.cycle_count == 1

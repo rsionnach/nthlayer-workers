@@ -29,7 +29,9 @@ instance_id, tick_interval=1.0, injectable client)`.
 
 1. `restore_all_state` — calls each module's `restore_state` with
    prior persisted state (or None if first cycle / API failure).
-2. Interval loop — drives each module on its registered cadence.
+2. Interval loop — drives each module on its registered cadence. Every
+   module runs on the first tick, then each `interval_seconds`, whatever the
+   host's uptime [opensrm-8in7].
 3. Heartbeat only when ≥1 module ran in the tick.
 4. SIGTERM / SIGINT shutdown → `persist_all_state` + final heartbeat.
 

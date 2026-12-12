@@ -112,7 +112,7 @@ class TestSaveAfterACycle:
         client.put_component_state.return_value = _REFUSED
         runner = _runner(client, _Module())
         reg: RegisteredModule = runner._modules[0]
-        assert reg.last_run == 0.0
+        assert reg.last_run is None
         await runner._run_module(reg)
         assert reg.last_run > 0.0
 

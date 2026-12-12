@@ -56,7 +56,10 @@ class RegisteredModule:
 
     module: WorkerModule
     interval_seconds: float
-    last_run: float = 0.0
+    # time.monotonic() of the last run; None until the first, which is due at
+    # once. (A 0.0 start made the first run wait until the host's uptime
+    # passed the interval: a day for topology on a fresh node [opensrm-8in7].)
+    last_run: float | None = None
 
 
 @dataclass
@@ -111,7 +114,7 @@ class ModuleRunner:
                     break
 
                 now = time.monotonic()
-                if now - reg.last_run >= reg.interval_seconds:
+                if reg.last_run is None or now - reg.last_run >= reg.interval_seconds:
                     await self._run_module(reg)
                     ran_any = True
 
