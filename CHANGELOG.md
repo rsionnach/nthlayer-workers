@@ -6,6 +6,21 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.3.1](https://github.com/rsionnach/nthlayer-workers/compare/v5.3.0...v5.3.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* reversal_rate queries common's ratio contract (opensrm-wo62.3) ([b1050af](https://github.com/rsionnach/nthlayer-workers/commit/b1050afee7950199057f1d05aa3f8675a633dc29))
+* ship the prompts and safe-action policy in the wheel (opensrm-tpxk) ([4fac85b](https://github.com/rsionnach/nthlayer-workers/commit/4fac85bdd9959553923e1035352f46c1068c3f07))
+
+
+### Documentation
+
+* advisory clarity fold-in from the opensrm-tpxk gate ([973f0da](https://github.com/rsionnach/nthlayer-workers/commit/973f0da2205e17256ba2e31c5a8dcaff74015c08))
+* advisory excellence fold-in from the opensrm-tpxk gate ([c295462](https://github.com/rsionnach/nthlayer-workers/commit/c29546273eb1a02d405d9eb91b4fae9edf90d90e))
+* advisory fold-ins for the ratio contract (opensrm-wo62.3) ([fd90d79](https://github.com/rsionnach/nthlayer-workers/commit/fd90d79103c4032e8e885880a1347ee82cb89723))
+
 ## [5.3.0](https://github.com/rsionnach/nthlayer-workers/compare/v5.2.0...v5.3.0) (2026-12-10)
 
 
