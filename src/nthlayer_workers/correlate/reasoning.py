@@ -13,14 +13,14 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from pathlib import Path
 
 import structlog
 from nthlayer_common.prompts import load_prompt
 
 from nthlayer_workers.correlate.types import CorrelationGroup
+from nthlayer_workers.data import PROMPTS_DIR
 
-_PROMPT_PATH = Path(__file__).parent.parent.parent / "prompts" / "reasoning.yaml"
+_PROMPT_PATH = PROMPTS_DIR / "reasoning.yaml"
 
 logger = structlog.get_logger(__name__)
 
