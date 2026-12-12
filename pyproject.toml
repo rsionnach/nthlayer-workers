@@ -101,11 +101,12 @@ nthlayer-common = { path = "../nthlayer-common", editable = true }
 [tool.setuptools.packages.find]
 where = ["src"]
 
-# The YAML the code loads at runtime (nthlayer_workers/data.py). Without this
-# the wheel carries only .py files, and every install fails to find its
-# prompts [opensrm-tpxk]; tests/test_package_data.py reads these globs.
+# The non-Python files the code loads at runtime: the prompts and safe-action
+# policy (nthlayer_workers/data.py) and the measure score store's schema.
+# Without this the wheel carries only .py files, and every install fails to
+# find them [opensrm-tpxk]; tests/test_package_data.py reads these globs.
 [tool.setuptools.package-data]
-nthlayer_workers = ["prompts/*.yaml", "registry/*.yaml"]
+nthlayer_workers = ["prompts/*.yaml", "registry/*.yaml", "measure/store/*.sql"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
