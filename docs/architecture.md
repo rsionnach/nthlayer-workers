@@ -1109,9 +1109,13 @@ opensrm-jmy.6.
 
   Core holds the record of what is resolved. `POST
   /verdicts/{id}/outcome` creates an `out-<id>` child and never marks
-  the original, so a verdict whose own `outcome_resolution` child
-  exists is skipped: nothing is posted and no signal is emitted. A 409
-  from that POST means the same.
+  the original, but every core read (since core 4.2.0) returns the
+  original with its outcome in effect, read from that child. So a
+  verdict whose own outcome child exists reads as resolved on the page
+  and is skipped: nothing is posted and no signal is emitted. One
+  resolved after the page was read is refused at the POST with a 409,
+  which means the same. Learn never looks for the child itself
+  (opensrm-i0jq).
 
   An operator override (`POST /verdicts/{id}/override`) is a resolution
   too, and gets one `calibration_signal` with `observed_outcome`
@@ -1177,9 +1181,10 @@ opensrm-jmy.6.
     one before, and core's `/verdicts/{id}/descendants` answers for any
     ancestor id. It is the one place that knows how an incident's
     verdicts are found. `outcome_resolution` children are not
-    decisions: they stay out of the chain and mark their decision in
-    `resolved_ids`. A failed read gives no chain (retry next cycle),
-    never half of one.
+    decisions and stay out of the chain; a decision is in
+    `resolved_ids` when core's read of it names an outcome in effect
+    (`derived.outcome_in_effect_id`, opensrm-i0jq). A failed read gives
+    no chain (retry next cycle), never half of one.
   - `has_open_case(client, ids, service)`: whether core holds an
     unresolved case, for the service respond files the incident under
     (`incident_service`), whose `underlying_verdict` is in the chain
@@ -1204,8 +1209,8 @@ opensrm-jmy.6.
   timeline[:20], recommendations, outcome_coverage{resolved, pending,
   total}}`. `closed_by` is `quiet` or `max_age`; a `max_age`
   retrospective may describe an open incident. `outcome_coverage`
-  counts a decision as resolved when core holds an outcome child for
-  it, whatever that child says.
+  counts a decision as resolved when core read an outcome in effect for
+  it from a child, whatever that child says.
 
 Both assessment kinds (`retrospective`, `calibration_signal`) added
 to `ASSESSMENT_KINDS` in `nthlayer_common/cloudevents.py` [P3-F.1].

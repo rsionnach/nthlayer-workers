@@ -88,10 +88,13 @@ def _respond_chain(core: FakeCore, snapshot: dict, *, first_minutes_ago: float =
 
 def _outcome(core: FakeCore, original_id: str, *, minutes_ago: float = 1,
              status: str = "confirmed") -> dict:
-    """The child core creates on POST /verdicts/{id}/outcome."""
+    """The child core creates on POST /verdicts/{id}/outcome (``server.py``
+    ``_outcome_child``): ``out-<id>``, naming the original by ``outcome_of``
+    and in ``parent_ids``."""
     return core.put_verdict({
         "id": f"out-{original_id}", "type": "outcome_resolution",
         "created_at": _at(minutes_ago), "parent_ids": [original_id],
+        "relations": [{"kind": "outcome_of", "id": original_id, "target_kind": "verdict"}],
         "outcome": {"status": status},
     })
 
@@ -174,6 +177,32 @@ async def test_outcome_resolutions_are_not_decisions_but_mark_theirs_resolved():
     assert all(v["type"] != "outcome_resolution" for v in chain.decisions)
     # Whether a child exists, never which outcome it carries.
     assert chain.resolved_ids == {"vrd-breach-1", respond[0]["id"]}
+
+
+async def test_resolved_is_what_core_read_from_an_outcome_child():
+    """``derived.outcome_in_effect_id``, core's read of each decision. A
+    decision overridden in place by a core before opensrm-9pz6 has no child
+    and is not listed, as before; a decision read from a core before 4.2.0
+    (no ``derived`` block) is not listed either [opensrm-i0jq]."""
+    core = FakeCore()
+    snapshot, respond = _incident(core)
+    core.verdicts[respond[1]["id"]]["outcome"] = {"status": "overridden"}
+    _outcome(core, respond[2]["id"], status="expired")
+
+    chain = await fetch_incident_chain(core, snapshot)
+
+    assert chain.resolved_ids == {respond[2]["id"]}
+    reversed_in_place = next(v for v in chain.decisions if v["id"] == respond[1]["id"])
+    assert reversed_in_place["derived"]["reversed"] is True
+
+    stored_only = FakeCore()
+    snapshot, respond = _incident(stored_only)
+    _outcome(stored_only, respond[2]["id"])
+    stored_only.derives = False
+
+    chain = await fetch_incident_chain(stored_only, snapshot)
+
+    assert chain.resolved_ids == frozenset()
 
 
 async def test_an_outcome_of_another_incidents_decision_resolves_nothing_here():

@@ -93,7 +93,7 @@ class _Core(_FakeCore):
             and (before is None or v["created_at"] <= before)
         ]
         rows.sort(key=lambda v: (v["created_at"], v["id"]), reverse=order != "asc")
-        return _ok(rows[:limit])
+        return _ok([self._read(v) for v in rows[:limit]])
 
     async def get_descendants(self, verdict_id: str) -> APIResult:
         if self.lineage_down:
@@ -278,10 +278,40 @@ class TestAResolvedVerdictIsLeftAlone:
         assert [s["data"]["verdict_id"] for s in core.signals] == ["vrd-2"]
         assert logs == []
 
+    async def test_resolved_after_the_page_was_read_is_refused_at_the_write(self, breach):
+        """Core's read of the page said pending; by the lineage read another
+        writer had stored out-<id>. The POST is answered 409 (core stores the
+        child under that id), so nothing is written or signalled twice
+        [opensrm-i0jq]."""
+        core = _Core([_at(breach, "vrd-1", _T0)])
+        core.add(_execution("vrd-exec", "vrd-1", _T0 + timedelta(minutes=5)))
+        client = core.client()
+        page_read = client.get_verdicts.side_effect
+
+        async def _then_resolved(**kwargs):
+            page = await page_read(**kwargs)
+            if "out-vrd-1" not in core.verdicts:
+                await core.resolve_outcome("vrd-1", {"outcome_status": "expired"})
+                core.posts.clear()
+            return page
+
+        client.get_verdicts = AsyncMock(side_effect=_then_resolved)
+        # The resolution sweep alone, so its page read is the one raced.
+        module = LearnOutcomeModule(client=client, clock=_Clock(_T0 + timedelta(hours=2)),
+                                    expiry_threshold_days=0)
+
+        await module.process_cycle()
+
+        assert core.lineage_reads == ["vrd-1"]
+        assert client.resolve_outcome.await_count == 1
+        assert core.posts == []
+        assert core.signals == []
+
     async def test_a_verdict_overridden_in_place_is_not_resolved_again(self, breach):
         """Read from a core before 4.2.0, with no ``derived`` block: the
         override is the outcome, so nothing is read, posted or signalled."""
         core = _Core([_at(breach, "vrd-1", _T0)])
+        core.derives = False
         core.override_in_place("vrd-1")
         module = _module(core, _Clock(_T0 + timedelta(days=8)))
 

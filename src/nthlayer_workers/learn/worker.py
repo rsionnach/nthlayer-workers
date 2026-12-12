@@ -100,17 +100,19 @@ def _outcome_status(verdict: dict) -> Any:
     return _PENDING if status is None else status
 
 
-def _resolves(descendant: dict, verdict_id: str) -> bool:
-    """Whether ``descendant`` is the resolution record of ``verdict_id`` itself.
+def _outcome_in_effect_id(verdict: dict) -> str | None:
+    """The id of the outcome child core read this verdict's outcome from, or
+    None when it has none (``derived.outcome_in_effect_id``).
 
-    Core's lineage is transitive, so the descendants of a verdict include the
-    resolution records of its children. Expiring an autonomy_change must not
-    read as a confirmation of the quality_breach above it [opensrm-eel4].
+    Core derives it on every read since 4.2.0, from the children naming the
+    verdict by ``outcome_of`` (or, written before that, by ``parent_ids``
+    alone) [opensrm-5lo1, opensrm-i0jq].
     """
-    if descendant.get("type") not in _RESOLUTION_RECORD_TYPES:
-        return False
-    parent_ids = descendant.get("parent_ids")
-    return isinstance(parent_ids, list) and verdict_id in parent_ids
+    derived = verdict.get("derived")
+    if not isinstance(derived, dict):
+        return None
+    child_id = derived.get("outcome_in_effect_id")
+    return child_id if isinstance(child_id, str) and child_id else None
 
 
 # ---------------------------------------------------------------------------
@@ -149,7 +151,6 @@ class _Lineage(Enum):
 
     UNREADABLE = "unreadable"  # core did not answer
     REFUSED = "refused"  # core will not answer for this verdict
-    RESOLVED = "resolved"  # core already holds this verdict's resolution record
     SIGNAL = "signal"  # a descendant resolves it; the resolution is not recorded yet
     SILENT = "silent"  # nothing resolves it
 
@@ -424,7 +425,7 @@ class LearnOutcomeModule:
         lineage, resolution = await self._read_lineage(verdict["id"])
         if lineage is _Lineage.UNREADABLE:
             return _Step.HALT
-        if lineage in (_Lineage.RESOLVED, _Lineage.REFUSED):
+        if lineage is _Lineage.REFUSED:
             return _Step.DONE
 
         if resolution is not None:
@@ -443,12 +444,14 @@ class LearnOutcomeModule:
     async def _read_lineage(self, verdict_id: str) -> tuple[_Lineage, dict | None]:
         """What the verdict's descendants say, and the resolution to record if any.
 
-        The verdict's own resolution record is looked for first: core never
-        marks the original, so that child is the only sign it is resolved, and
-        a resolved verdict is not resolved again whatever else descends from it.
-        Then, in priority order: an overridden descendant (divergence: an
-        execution that was overridden is not a confirmation), an execution
-        (lineage). Core's lineage is transitive, so both may sit under a child.
+        The verdict is pending as core read it: core reads each verdict's
+        outcome in effect from its outcome children, so a verdict already
+        resolved never reaches here. One resolved since the page was read is
+        refused at the write, which core answers 409 because the child it
+        would store, ``out-<id>``, exists [opensrm-i0jq].
+        In priority order: an overridden descendant (divergence: an execution
+        that was overridden is not a confirmation), an execution (lineage).
+        Core's lineage is transitive, so both may sit under a child.
         """
         descendants = await self.client.get_descendants(verdict_id)
         if not descendants.ok:
@@ -471,9 +474,6 @@ class LearnOutcomeModule:
                 status_code=descendants.status_code,
             )
             return _Lineage.UNREADABLE, None
-
-        if any(_resolves(desc, verdict_id) for desc in found):
-            return _Lineage.RESOLVED, None
 
         overridden = next((d for d in found if _outcome_status(d) == "overridden"), None)
         if overridden is not None:
@@ -664,8 +664,8 @@ class IncidentChain:
     """The decisions of one incident, oldest first, and which of them have
     an outcome.
 
-    ``resolved_ids`` says only that core holds an outcome child for the
-    decision, never which outcome it carries.
+    ``resolved_ids`` says only that core read an outcome in effect from a
+    child of the decision, never which outcome it carries.
     """
 
     decisions: tuple[dict, ...]
@@ -698,9 +698,8 @@ async def fetch_incident_chain(client: CoreAPIClient, snapshot: dict) -> Inciden
 
     Outcome resolutions (the ``out-<id>`` child core creates when an outcome
     is resolved) are not decisions and are left out of the chain; a decision
-    that has one is listed in ``resolved_ids``. A trigger's outcome child
-    descends from the trigger, not from the snapshot, so each trigger's
-    descendants are read too, for that child alone.
+    that has one is listed in ``resolved_ids``, which core's read of the
+    decision says (``derived.outcome_in_effect_id``) [opensrm-i0jq].
 
     THIS IS THE ONE PLACE THAT KNOWS HOW AN INCIDENT'S VERDICTS ARE FOUND.
     Core pins the behaviour it leans on in
@@ -715,15 +714,12 @@ async def fetch_incident_chain(client: CoreAPIClient, snapshot: dict) -> Inciden
     trigger_ids = [p for p in (data.get("parent_ids") or []) if isinstance(p, str) and p]
 
     decisions: dict[str, dict] = {}
-    outcome_children: list[dict] = []
 
-    def take(verdicts: Any, *, outcomes_only: bool = False) -> None:
+    def take(verdicts: Any) -> None:
         for verdict in verdicts if isinstance(verdicts, list) else []:
             if not isinstance(verdict, dict) or not verdict.get("id"):
                 continue
-            if verdict.get("type") == _OUTCOME_RESOLUTION:
-                outcome_children.append(verdict)
-            elif not outcomes_only:
+            if verdict.get("type") != _OUTCOME_RESOLUTION:
                 decisions[verdict["id"]] = verdict
 
     if snapshot_id:
@@ -742,17 +738,8 @@ async def fetch_incident_chain(client: CoreAPIClient, snapshot: dict) -> Inciden
             # Pruned by retention, or never stored: the chain goes on
             # without it.
             continue
-        descendants = await client.get_descendants(trigger_id)
-        if not descendants.ok:
-            return None
-        take(descendants.data, outcomes_only=True)
 
-    resolved = {
-        parent
-        for child in outcome_children
-        for parent in (child.get("parent_ids") or [])
-        if parent in decisions
-    }
+    resolved = {vid for vid, v in decisions.items() if _outcome_in_effect_id(v) is not None}
     ordered = sorted(decisions.values(), key=lambda v: str(v.get("created_at") or ""))
     return IncidentChain(decisions=tuple(ordered), resolved_ids=frozenset(resolved))
 
