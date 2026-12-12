@@ -32,6 +32,7 @@ import httpx
 import pytest
 import structlog
 from nthlayer_common.api_client import APIResult, CoreAPIClient
+from nthlayer_common.verdicts import VALID_RELATION_KINDS
 
 from nthlayer_workers.learn.worker import LearnOutcomeModule
 from tests.learn.test_outcome_absent_key import _FakeCore, _measure_verdicts, _ok
@@ -305,6 +306,21 @@ class TestAResolvedVerdictIsLeftAlone:
         assert core.lineage_reads == ["vrd-1"]
         client.resolve_outcome.assert_not_awaited()
         assert core.signals == []
+
+    # Every relation kind but the two only outcome children carry (common's
+    # RELATION_RULES): a descendant naming the verdict by one of these is not
+    # its outcome, and its own type decides what it says.
+    @pytest.mark.parametrize("kind", sorted(VALID_RELATION_KINDS - {"outcome_of", "reverses"}))
+    async def test_a_descendant_naming_it_otherwise_is_not_its_outcome(self, breach, kind):
+        core = _Core([_at(breach, "vrd-1", _T0)])
+        execution = _execution("vrd-exec", "vrd-1", _T0 + timedelta(minutes=5))
+        core.add({**execution,
+                  "relations": [{"kind": kind, "id": "vrd-1", "target_kind": "verdict"}]})
+        module = _module(core, _Clock(_T0 + timedelta(hours=2)))
+
+        await module.process_cycle()
+
+        assert core.posted("confirmed") == ["vrd-1"]
 
     async def test_a_verdict_overridden_in_place_is_not_resolved_again(self, breach):
         """Read from a core before 4.2.0, with no ``derived`` block: the

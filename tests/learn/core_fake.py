@@ -103,6 +103,9 @@ class FakeCore:
         self.submitted: list[dict] = []
         self.refused: list[dict] = []
         self.fail: set[str] = set()
+        # Ids whose descendants read fails, and every descendants read asked.
+        self.fail_descendants_of: set[str] = set()
+        self.descendant_reads: list[str] = []
         self.manifests: list[dict] = []
 
     # -- writes ---------------------------------------------------------
@@ -144,7 +147,8 @@ class FakeCore:
         return ok(self._read(self.verdicts[verdict_id]))
 
     async def get_descendants(self, verdict_id):
-        if "get_descendants" in self.fail:
+        self.descendant_reads.append(verdict_id)
+        if "get_descendants" in self.fail or verdict_id in self.fail_descendants_of:
             return failed()
         found = [
             (ancestors[verdict_id], vid)

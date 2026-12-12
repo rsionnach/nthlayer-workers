@@ -205,6 +205,43 @@ async def test_resolved_is_what_core_read_from_an_outcome_child():
     assert chain.resolved_ids == frozenset()
 
 
+async def test_a_triggers_own_lineage_is_never_read():
+    """Core's read of the trigger says whether it is resolved, so the
+    trigger's descendants are not read: an unreadable lineage there does not
+    cost the chain [opensrm-i0jq]."""
+    core = FakeCore()
+    snapshot, respond = _incident(core)
+    _outcome(core, "vrd-breach-1")
+    core.fail_descendants_of.add("vrd-breach-1")
+
+    chain = await fetch_incident_chain(core, snapshot)
+
+    assert chain is not None
+    assert core.descendant_reads == [snapshot["id"]]
+    assert chain.resolved_ids == {"vrd-breach-1"}
+
+
+# Not what core writes (store.py ``in_effect_id`` is a str or None): a guard
+# against a derived block learn cannot use as an id.
+@pytest.mark.parametrize("in_effect", ["", 7, ["out-x"]])
+async def test_an_unusable_outcome_in_effect_id_is_not_resolved(in_effect):
+    core = FakeCore()
+    snapshot, respond = _incident(core)
+    real_read = core._read
+
+    def _read(stored):
+        verdict = real_read(stored)
+        if verdict["id"] == respond[0]["id"]:
+            verdict["derived"]["outcome_in_effect_id"] = in_effect
+        return verdict
+
+    core._read = _read
+
+    chain = await fetch_incident_chain(core, snapshot)
+
+    assert respond[0]["id"] not in chain.resolved_ids
+
+
 async def test_an_outcome_of_another_incidents_decision_resolves_nothing_here():
     core = FakeCore()
     first, _ = _incident(core, snapshot_id="csn-fraud-1")
