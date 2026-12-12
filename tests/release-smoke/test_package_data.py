@@ -35,22 +35,21 @@ def _data_paths() -> dict[str, pathlib.Path]:
 
 
 DATA_PATHS = _data_paths()
+DATA_NAMES = sorted(DATA_PATHS)
+PROMPT_PATHS = sorted(n for n, p in DATA_PATHS.items() if p.parent.name == "prompts")
+
+# The seven prompts and the safe-action policy, checked at collection: a walk
+# that found none would otherwise collect zero cases below and pass.
+assert len(DATA_NAMES) >= 8, DATA_NAMES
+assert len(PROMPT_PATHS) >= 7, PROMPT_PATHS
 
 
-def test_the_code_names_its_data_files():
-    # The seven prompts and the safe-action policy. A walk that found none
-    # would make every test below pass vacuously.
-    assert len(DATA_PATHS) >= 8, sorted(DATA_PATHS)
-
-
-@pytest.mark.parametrize("name", sorted(DATA_PATHS))
+@pytest.mark.parametrize("name", DATA_NAMES)
 def test_each_data_file_is_installed(name: str):
     assert DATA_PATHS[name].is_file(), f"{name} -> {DATA_PATHS[name]} is not installed"
 
 
-@pytest.mark.parametrize(
-    "name", sorted(n for n, p in DATA_PATHS.items() if p.parent.name == "prompts")
-)
+@pytest.mark.parametrize("name", PROMPT_PATHS)
 def test_each_prompt_loads(name: str):
     # Each prompt file names itself after its stem (``name: triage`` in
     # triage.yaml); a file that parsed to something else would not.
