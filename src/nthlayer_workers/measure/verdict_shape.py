@@ -57,14 +57,18 @@ def _evidence(assessment_id: str | None) -> list[Relation]:
     return [Relation(kind="evidence", id=assessment_id, target_kind="assessment")]
 
 
+def _display(value: Any) -> Any:
+    """A summary's text for a value: "unknown" when it is missing, where
+    ``metadata.custom`` keeps the null [opensrm-ttdh]."""
+    return "unknown" if value is None else value
+
+
 def slo_breach_verdict(*, verdict_id: str, service: str, slo_name: str, slo_key: str,
                        severity: str, judgment_type: str | None, target: Any,
                        current_value: Any, evaluation_id: str | None) -> dict:
     """A judgment SLO's HEALTHY -> BREACH transition."""
-    def shown(value: Any) -> Any:
-        return "unknown" if value is None else value
-
-    summary = f"{slo_name} breach on {service}: {shown(current_value)} vs target {shown(target)}"
+    summary = (f"{slo_name} breach on {service}: "
+               f"{_display(current_value)} vs target {_display(target)}")
     return _verdict(
         verdict_id=verdict_id, verdict_type="quality_breach", service=service, ref=slo_key,
         summary=summary,

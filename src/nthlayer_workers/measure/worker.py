@@ -721,6 +721,10 @@ _BUDGET_CONSUMPTION_TYPES = frozenset({
     "outcomes", "audit_sampling",
 })
 
+# What a breach gets when it cannot be bucketed: an unknown type, or a
+# missing target or value. "high" for safety.
+_UNBUCKETED_SEVERITY = "high"
+
 
 def classify_severity(
     judgment_type: str | None,
@@ -731,14 +735,13 @@ def classify_severity(
 
     Returns 'low', 'high', or 'critical'. Fully deterministic. A missing
     target or value cannot be bucketed, so it gets the unknown-type
-    default, "high" [opensrm-ttdh].
+    default, ``_UNBUCKETED_SEVERITY`` [opensrm-ttdh].
     """
     if target is None or current_value is None:
-        return "high"
+        return _UNBUCKETED_SEVERITY
     if judgment_type in _BUDGET_CONSUMPTION_TYPES:
         return _classify_budget_consumption(target, current_value)
-    # Unknown type → "high" for safety
-    return "high"
+    return _UNBUCKETED_SEVERITY
 
 
 def _classify_budget_consumption(target: float, current_value: float) -> str:
