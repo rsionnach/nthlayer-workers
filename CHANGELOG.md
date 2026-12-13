@@ -6,6 +6,14 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.3.2](https://github.com/rsionnach/nthlayer-workers/compare/v5.3.1...v5.3.2) (2026-12-13)
+
+
+### Bug Fixes
+
+* every module runs at startup on a just-booted host (opensrm-8in7) ([3f94d69](https://github.com/rsionnach/nthlayer-workers/commit/3f94d694ebc1513dd47cb12b99bc7d36e265619b))
+* serve stops within 20s of SIGTERM while core is down (opensrm-c07l) ([91fc03e](https://github.com/rsionnach/nthlayer-workers/commit/91fc03eb12bc5fa2d0220cb8966a8dfff7e6758d))
+
 ## [5.3.1](https://github.com/rsionnach/nthlayer-workers/compare/v5.3.0...v5.3.1) (2026-12-12)
 
 
