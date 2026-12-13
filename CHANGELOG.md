@@ -6,6 +6,13 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.3.3](https://github.com/rsionnach/nthlayer-workers/compare/v5.3.2...v5.3.3) (2026-12-13)
+
+
+### Bug Fixes
+
+* a breach with no value or target says null, not 0 (opensrm-ttdh) ([722e21b](https://github.com/rsionnach/nthlayer-workers/commit/722e21bd990c84aa2695aeffa9bf6e555d0110a8))
+
 ## [5.3.2](https://github.com/rsionnach/nthlayer-workers/compare/v5.3.1...v5.3.2) (2026-12-13)
 
 
