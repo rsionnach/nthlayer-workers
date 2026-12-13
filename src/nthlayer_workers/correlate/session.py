@@ -15,6 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from nthlayer_workers.correlate.timestamps import parse_utc
 from nthlayer_workers.correlate.types import SitRepEvent
 
 
@@ -180,10 +181,7 @@ class SessionWindowManager:
 
 def _parse_event_ts(event: SitRepEvent) -> datetime:
     """Parse event timestamp to datetime. Always timezone-aware (UTC)."""
-    ts = event.timestamp
-    if isinstance(ts, datetime):
-        return ts if ts.tzinfo else ts.replace(tzinfo=UTC)
-    dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=UTC)
-    return dt
+    parsed = parse_utc(event.timestamp)
+    if parsed is None:
+        raise ValueError(f"unparseable event timestamp: {event.timestamp!r}")
+    return parsed
