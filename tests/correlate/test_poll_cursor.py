@@ -43,6 +43,9 @@ async def test_mixed_offsets_pick_the_latest_instant_not_the_latest_text():
 
 
 async def test_a_datetime_timestamp_competes_with_strings():
+    # Defensive: core serves created_at as a JSON string, so no datetime
+    # arrives on this path today; parse_aware accepts one, and so must the
+    # cursor, stored as text like every other cursor.
     cursor = await _poll(assessments=[_assessment("a", "2026-04-24T12:00:00+00:00"),
                                       _assessment("b", datetime(2026, 4, 24, 12, 5, tzinfo=UTC))])
     assert cursor == "2026-04-24T12:05:00+00:00"

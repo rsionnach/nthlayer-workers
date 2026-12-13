@@ -545,9 +545,10 @@ string; an offset is kept, naive reads as UTC; anything else `None`
   (`slo_status`, `drift_signal`) → `verdict_to_event` /
   `assessment_to_event` → `SessionWindowManager.ingest` →
   `close_ready` → `_emit_snapshot`. Cursor tracks the most recent event
-  timestamp by instant (parsed, not compared as text; an unparseable one
-  is passed over; never moves back), stored in the event's own form
-  [opensrm-4epo]. v1.5 limitation: assessments API has no `created_after`
+  timestamp by instant (parsed, not compared as text; never moves back),
+  stored as the event's own string (a datetime as its isoformat). An
+  unparseable timestamp is passed over and logged as
+  `correlate_cursor_timestamps_unparseable` [opensrm-4epo]. v1.5 limitation: assessments API has no `created_after`
   filter — client-side filter, misses beyond page boundary (tracked
   constraint). `_emit_snapshot`: builds `correlation_snapshot`
   assessment `{domain, window metadata, event_count, event_types,
