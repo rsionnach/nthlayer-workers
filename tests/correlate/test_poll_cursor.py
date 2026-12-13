@@ -66,3 +66,11 @@ async def test_the_cursor_never_moves_back():
 async def test_no_parseable_timestamp_leaves_no_cursor():
     cursor = await _poll(assessments=[_assessment("a", "not a time")])
     assert cursor is None
+
+
+async def test_an_unparseable_restored_cursor_is_replaced():
+    # A corrupt cursor from component_state cannot be compared, so the first
+    # event that parses takes its place.
+    cursor = await _poll(cursor="garbage",
+                         assessments=[_assessment("a", "2026-04-24T12:00:00Z")])
+    assert cursor == "2026-04-24T12:00:00Z"
