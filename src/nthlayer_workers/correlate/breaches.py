@@ -16,7 +16,7 @@ import math
 from datetime import UTC, datetime
 from typing import Any
 
-from nthlayer_workers.correlate.timestamps import parse_utc
+from nthlayer_workers.correlate.timestamps import parse_aware
 from nthlayer_workers.correlate.types import EventType, SitRepEvent
 
 
@@ -63,7 +63,7 @@ def snapshot_breaches(events: list[SitRepEvent]) -> list[dict]:
 
 
 def _time_key(entry: dict) -> tuple[int, datetime]:
-    parsed = parse_utc(entry["at"])
+    parsed = parse_aware(entry["at"])
     if parsed is None:
         return (1, datetime.min.replace(tzinfo=UTC))
     return (0, parsed)

@@ -1,4 +1,4 @@
-"""correlate's one timestamp parser [opensrm-c6sf].
+"""correlate's shared timestamp parser [opensrm-c6sf].
 
 Fixture provenance: the accepted forms are ISO 8601 as Python's
 ``datetime.fromisoformat`` reads it (3.11+, which accepts ``Z``), with and
@@ -17,7 +17,7 @@ import pytest
 from nthlayer_common.api_client import APIResult
 
 from nthlayer_workers.correlate.session import SessionWindowManager
-from nthlayer_workers.correlate.timestamps import parse_utc
+from nthlayer_workers.correlate.timestamps import parse_aware
 from nthlayer_workers.correlate.types import EventType, SitRepEvent
 from nthlayer_workers.correlate.worker import CorrelateSessionModule
 
@@ -33,19 +33,19 @@ NOON = datetime(2026, 4, 24, 12, 0, tzinfo=UTC)
     NOON.replace(tzinfo=None),      # a naive datetime: read as UTC
 ])
 def test_every_form_of_one_instant_parses_to_it(ts):
-    parsed = parse_utc(ts)
+    parsed = parse_aware(ts)
     assert parsed == NOON
     assert parsed.tzinfo is not None
 
 
 def test_an_offset_is_kept_not_rewritten_to_utc():
-    parsed = parse_utc("2026-04-24T13:00:00+01:00")
+    parsed = parse_aware("2026-04-24T13:00:00+01:00")
     assert parsed.utcoffset() == timedelta(hours=1)
 
 
 @pytest.mark.parametrize("ts", [None, "", "not a time", "2026-13-01T00:00:00", 1714000000, b"2026-04-24"])
 def test_anything_else_is_none(ts):
-    assert parse_utc(ts) is None
+    assert parse_aware(ts) is None
 
 
 async def test_a_naive_cursor_filters_aware_assessments():
@@ -92,7 +92,7 @@ def _session_event(timestamp, event_id):
 
 
 def test_session_windows_read_every_form_as_one_clock():
-    """Session windows use parse_utc too: a naive and a Z event join an aware
+    """Session windows use parse_aware too: a naive and a Z event join an aware
     one's window, ordered by instant (a naive parse here would raise
     comparing with the aware window times)."""
     manager = SessionWindowManager(gap_seconds=3600, max_duration_seconds=3600)
