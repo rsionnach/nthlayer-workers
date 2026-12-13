@@ -88,6 +88,16 @@ def test_slo_breach_values_and_evidence():
     assert row["parent_ids"] == []
 
 
+def test_slo_breach_with_no_value_or_target_carries_null_not_zero():
+    """A missing value or target stays null, as correlate's snapshots and
+    respond's prompt read it (absent), and the summary says so [opensrm-ttdh]."""
+    row = _slo(target=None, current_value=None)
+    custom = row["metadata"]["custom"]
+    assert (custom["target"], custom["current_value"]) == (None, None)
+    assert row["subject"]["summary"] == "rr breach on svc: unknown vs target unknown"
+    assert from_dict(json.loads(json.dumps(row))).metadata.custom == custom
+
+
 @pytest.mark.parametrize("missing", [None, ""])
 def test_slo_breach_without_an_evaluation_id_names_no_evidence(missing):
     """Before 5.0 a missing evaluation id became an empty-string parent."""

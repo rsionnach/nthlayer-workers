@@ -293,9 +293,12 @@ class MeasureModule:
 
                 # Find SLO data for severity classification
                 slo_data = self._find_slo(manifests, service, slo_name)
-                target = slo_data.get("target", 0) if slo_data else 0
+                # None when missing, never 0: the verdict carries these to
+                # correlate's snapshots and respond's prompt, where a 0 reads
+                # as a real measurement [opensrm-ttdh].
+                target = slo_data.get("target") if slo_data else None
                 judgment_type = slo_data.get("judgment_type") if slo_data else None
-                current_value = evaluation_ids.get(f"__val__{slo_key}", 0)
+                current_value = evaluation_ids.get(f"__val__{slo_key}")
 
                 severity = classify_severity(judgment_type, target, current_value)
                 self._breach_severities[slo_key] = severity
@@ -718,20 +721,27 @@ _BUDGET_CONSUMPTION_TYPES = frozenset({
     "outcomes", "audit_sampling",
 })
 
+# What a breach gets when it cannot be bucketed: an unknown type, or a
+# missing target or value. "high" for safety.
+_UNBUCKETED_SEVERITY = "high"
+
 
 def classify_severity(
     judgment_type: str | None,
-    target: float,
-    current_value: float,
+    target: float | None,
+    current_value: float | None,
 ) -> str:
     """Classify breach severity per judgment SLO type.
 
-    Returns 'low', 'high', or 'critical'. Fully deterministic.
+    Returns 'low', 'high', or 'critical'. Fully deterministic. A missing
+    target or value cannot be bucketed, so it gets the unknown-type
+    default, ``_UNBUCKETED_SEVERITY`` [opensrm-ttdh].
     """
+    if target is None or current_value is None:
+        return _UNBUCKETED_SEVERITY
     if judgment_type in _BUDGET_CONSUMPTION_TYPES:
         return _classify_budget_consumption(target, current_value)
-    # Unknown type → "high" for safety
-    return "high"
+    return _UNBUCKETED_SEVERITY
 
 
 def _classify_budget_consumption(target: float, current_value: float) -> str:

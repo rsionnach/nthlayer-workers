@@ -351,6 +351,9 @@ in `measure/worker.py`):
 - Segments: variance-based (`_classify_variance`).
 - Calibration: delta-based (`_classify_calibration`).
 - Unknown type defaults to "high".
+- A missing target or value is "high" too, and the quality_breach verdict
+  carries it as null, never 0, so downstream readers see it as absent
+  [opensrm-ttdh].
 
 `_BUDGET_CONSUMPTION_TYPES = frozenset` of 5 types. P3-C.3 implemented
 as `ModelEvaluator` in `pipeline/evaluator.py` (Instructor-backed
