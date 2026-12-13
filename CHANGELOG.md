@@ -6,6 +6,13 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.3.5](https://github.com/rsionnach/nthlayer-workers/compare/v5.3.4...v5.3.5) (2026-12-13)
+
+
+### Bug Fixes
+
+* correlate poll cursor advances by instant (opensrm-4epo) ([f4dadab](https://github.com/rsionnach/nthlayer-workers/commit/f4dadabdf03ab7ea52c83ddfec46c0f600c2bc9c))
+
 ## [5.3.4](https://github.com/rsionnach/nthlayer-workers/compare/v5.3.3...v5.3.4) (2026-12-13)
 
 
