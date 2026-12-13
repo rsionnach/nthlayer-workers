@@ -23,6 +23,7 @@ from nthlayer_workers.correlate.session import (
     SessionWindow,
     SessionWindowManager,
 )
+from nthlayer_workers.correlate.timestamps import parse_aware
 from nthlayer_workers.correlate.types import EventType, SitRepEvent
 
 logger = structlog.get_logger()
@@ -121,13 +122,13 @@ class CorrelateSessionModule:
         # Client-side filtering against cursor. If volume exceeds limit=100,
         # newer assessments beyond page boundary are silently missed until
         # the next cycle. Tracked as a known v1.5 constraint.
-        cursor_dt = _parse_iso(self._cursor) if self._cursor else None
+        cursor_dt = parse_aware(self._cursor)
         for kind in ("slo_status", "drift_signal"):
             result = await self.client.get_assessments(kind=kind, limit=100)
             if result.ok and result.data:
                 for a in result.data:
                     if cursor_dt:
-                        a_dt = _parse_iso(a.get("created_at", ""))
+                        a_dt = parse_aware(a.get("created_at"))
                         if a_dt and a_dt <= cursor_dt:
                             continue
                     events.append(assessment_to_event(a))
@@ -309,21 +310,10 @@ def _window_anchor(window: SessionWindow) -> datetime:
     """
     times = []
     for event in window.events:
-        ts = event.timestamp
-        parsed = ts if isinstance(ts, datetime) else _parse_iso(ts)
+        parsed = parse_aware(event.timestamp)
         if parsed is not None:
-            times.append(parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC))
+            times.append(parsed)
     return min(times, default=window.opened_at)
-
-
-def _parse_iso(ts: str | None) -> datetime | None:
-    """Parse ISO 8601 timestamp, handling both Z and +00:00 suffixes."""
-    if not ts:
-        return None
-    try:
-        return datetime.fromisoformat(ts.replace("Z", "+00:00"))
-    except (ValueError, AttributeError):
-        return None
 
 
 # ---------------------------------------------------------------------------

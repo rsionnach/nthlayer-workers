@@ -517,6 +517,12 @@ dependencies, dependents, ttl=86400)`. `TemporalGroup`,
 `ChangeCandidate`, `TopologyCorrelation`, `CorrelationGroup`,
 `AgentState`.
 
+`timestamps.py`: `parse_aware(ts)`, correlate's shared timestamp parser
+(session windows, the poll cursor, snapshot breach order; the remaining
+parses move onto it under opensrm-o7kk). A `datetime` or ISO 8601
+string; an offset is kept, naive reads as UTC; anything else `None`
+[opensrm-c6sf].
+
 `session.py`:
 
 - `CorrelationDomain(service, environment)` — frozen dataclass,
@@ -1306,6 +1312,7 @@ tests/
     test_session.py
     test_correlate_worker.py     # incl. snapshot change fields, breaches, serve flags
     test_breaches.py             # opensrm-pf17.1 breach entries
+    test_timestamps.py           # opensrm-c6sf parse_aware + mixed-form cursor
     test_change_lookup.py        # opensrm-l6qh.3 change lookup + status
     test_correlation_changes.py  # rank_change_candidates (signed, skew)
     test_topology_module.py
