@@ -88,10 +88,11 @@ BAD_TARGETS = [
                  "/manifests[1].slos[0].target", id=f"target-{tid}")
     for tid, t in [("missing", {}), ("null", {"target": None}),
                    ("string", {"target": "98.5"}), ("bool", {"target": True}),
-                   ("nan", {"target": float("nan")}), ("inf", {"target": float("inf")})]
+                   ("nan", {"target": float("nan")}), ("inf", {"target": float("inf")}),
+                   ("huge-int", {"target": 10**400})]
 ]
 # Collection-time lists: an empty one would parametrize nothing and pass.
-assert len(MALFORMED + BAD_TARGETS) == 16
+assert len(MALFORMED + BAD_TARGETS) == 17
 
 
 class _Clock:

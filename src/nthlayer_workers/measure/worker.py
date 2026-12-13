@@ -701,9 +701,16 @@ def _judgment_slos(manifests: list, seen_problems: set[str]) -> list[tuple[str, 
 
 
 def _is_target(value: object) -> bool:
-    """Whether *value* can be an SLO target: a finite number, not a bool."""
-    return (isinstance(value, int | float) and not isinstance(value, bool)
-            and math.isfinite(value))
+    """Whether *value* can be an SLO target: a number, not a bool, that is
+    finite as a float. An int too large for a float is not one: the checks
+    and the severity buckets do float arithmetic on it, and float() of it
+    raises out of the cycle."""
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _skip_once(seen_problems: set[str], token: str, where: str) -> None:
