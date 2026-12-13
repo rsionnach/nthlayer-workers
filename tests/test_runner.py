@@ -258,6 +258,44 @@ class TestFirstRun:
         start = real()
         monkeypatch.setattr(_time, "monotonic", lambda: real() - start + self.UPTIME_AT_START)
 
+    @staticmethod
+    def _client():
+        client = AsyncMock()
+        client.get_component_state.return_value = _mock_api_result(ok=False)
+        client.put_component_state.return_value = _mock_api_result()
+        client.heartbeat.return_value = _mock_api_result()
+        return client
+
+    async def _run_ticks_after_first_cycle(self, runner, module):
+        async def stop_after_first_cycle_and_some_ticks():
+            while module.cycle_count < 1:
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.1)  # ~10 more ticks: not due again
+            runner._shutdown = True
+
+        await asyncio.wait_for(
+            asyncio.gather(runner.run(), stop_after_first_cycle_and_some_ticks()),
+            timeout=5.0,
+        )
+
+    async def test_a_failed_first_cycle_also_waits_its_interval(self, just_booted):
+        # "Never run" is what makes a module due at once, so a first cycle that
+        # raises must still count as run, or it would retry every tick.
+        runner = ModuleRunner(client=self._client(), tick_interval=0.01)
+
+        async def fail():
+            # A retry would spin the loop without yielding (nothing here awaits
+            # a real suspension), starving the stopper and wait_for alike, so a
+            # second cycle ends the run itself.
+            if module.cycle_count > 1:
+                runner._shutdown = True
+            raise RuntimeError("core unreachable")
+
+        module = MockModule(name="drift", cycle_callback=fail)
+        runner.register(module, interval_seconds=3600)
+        await self._run_ticks_after_first_cycle(runner, module)
+        assert module.cycle_count == 1
+
     async def test_a_long_interval_module_runs_at_startup_then_waits(self, just_booted):
         client = AsyncMock()
         client.get_component_state.return_value = _mock_api_result(ok=False)
