@@ -157,7 +157,7 @@ class TestCoreUnreachable:
 
     async def test_a_final_save_that_never_returns_is_bounded(self):
         core = _Core(hang={"heartbeat"})
-        module = _Module("a", cycle_seconds=0.2)
+        module = _Module("a", cycle_seconds=5)  # the drain always cuts it off
         runner = _runner(core, module)
         task = await _shutdown_when(runner, module.cycle_started)
         await asyncio.wait_for(task, BOUND)
