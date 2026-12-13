@@ -15,12 +15,12 @@ Two things (opensrm-jarh):
 PROVENANCE OF THE SHAPES. The well-formed manifest is what nthlayer-core
 serves: ``catalogue.to_dict_list()`` is a list of ``manifest_to_dict``
 dicts, each with a string ``name`` and a list ``slos``. The malformed
-entries are NOT shapes core produces; no core version serves them (a
-judgment SLO with no numeric target included: the spec requires one,
-common's SLODefinition.target is a required float, and manifest_to_dict
-always writes it). They
+entries are NOT shapes core produces; no core version serves them. They
 stand for a response that is not what core sends (a proxy's error body, a
-different server behind the URL), which is what the guard is for.
+different server behind the URL), which is what the guard is for. That
+includes a judgment SLO with no numeric target: the spec requires one,
+common's SLODefinition.target is a required float, and manifest_to_dict
+always writes it (opensrm-8wn9).
 """
 
 from __future__ import annotations

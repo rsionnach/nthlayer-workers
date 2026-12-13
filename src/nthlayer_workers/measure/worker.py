@@ -688,19 +688,20 @@ def _judgment_slos(manifests: list, seen_problems: set[str]) -> list[tuple[str, 
                 continue
             if not slo.get("judgment_type"):
                 continue
-            if not _is_target(slo.get("target")):
+            if not _is_usable_target(slo.get("target")):
                 # The spec requires a judgment SLO's target and core always
                 # serves one, so this is a response core did not send. It is
                 # not evaluated: a made-up target would judge it and record
                 # the invention as declared (opensrm-8wn9).
-                _skip_once(seen_problems, f"target:{service}:{j}",
+                _skip_once(seen_problems,
+                           f"target:{service}:{j}:{type(slo.get('target')).__name__}",
                            f"/manifests[{i}].slos[{j}].target")
                 continue
             found.append((service, slo))
     return found
 
 
-def _is_target(value: object) -> bool:
+def _is_usable_target(value: object) -> bool:
     """Whether *value* can be an SLO target: a number, not a bool, that is
     finite as a float. An int too large for a float is not one: the checks
     and the severity buckets do float arithmetic on it, and float() of it
