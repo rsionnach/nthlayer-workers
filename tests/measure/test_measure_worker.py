@@ -577,6 +577,16 @@ class TestMissingBreachInputs:
         assert (custom["target"], custom["current_value"]) == (None, 92.0)
         assert custom["severity"] == "high"
 
+    async def test_a_breach_on_an_slo_the_manifest_lacks_carries_null(self):
+        # The other missing case: _find_slo finds no SLO for the key at all.
+        async def breach_on_ghost(self, service, slo, provider, current_status, evaluation_ids):
+            current_status[f"{service}:ghost"] = "breach"
+            evaluation_ids[f"__val__{service}:ghost"] = 92.0
+
+        _, custom = await self._breach_verdict(_manifest_with_judgment_slos(), breach_on_ghost)
+        assert (custom["slo_name"], custom["target"], custom["judgment_type"]) == ("ghost", None, None)
+        assert custom["severity"] == "high"
+
     async def test_a_measured_zero_stays_zero(self):
         # A real 0 is a measurement, not a missing one: the None checks must
         # not be loosened to truthiness.
