@@ -133,16 +133,23 @@ class CorrelateSessionModule:
                             continue
                     events.append(assessment_to_event(a))
 
-        # Update cursor to most recent event
-        if events:
-            latest = max(
-                (e.timestamp for e in events),
-                default=self._cursor,
+        # Advance the cursor to the latest event by instant, not by text:
+        # producers write Z, +00:00 and other offsets, which sort wrongly as
+        # strings [opensrm-4epo]. A timestamp that does not parse cannot be
+        # placed, so it is passed over, and the cursor never moves back.
+        candidates = [(e.timestamp, parse_aware(e.timestamp)) for e in events]
+        candidates.append((self._cursor, cursor_dt))
+        dated = [(ts, at) for ts, at in candidates if at is not None]
+        unparseable = sum(1 for ts, at in candidates if ts is not None and at is None)
+        if unparseable:
+            logger.warning(
+                "correlate_cursor_timestamps_unparseable",
+                count=unparseable,
+                cursor_unparseable=self._cursor is not None and cursor_dt is None,
             )
-            if isinstance(latest, str):
-                self._cursor = latest
-            elif isinstance(latest, datetime):
-                self._cursor = latest.isoformat()
+        if dated:
+            latest, _ = max(dated, key=lambda pair: pair[1])
+            self._cursor = latest.isoformat() if isinstance(latest, datetime) else latest
 
         return events
 

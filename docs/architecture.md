@@ -544,8 +544,11 @@ string; an offset is kept, naive reads as UTC; anything else `None`
   (`quality_breach`, `autonomy_change`) + GET /assessments
   (`slo_status`, `drift_signal`) → `verdict_to_event` /
   `assessment_to_event` → `SessionWindowManager.ingest` →
-  `close_ready` → `_emit_snapshot`. Cursor tracks most-recent event
-  timestamp. v1.5 limitation: assessments API has no `created_after`
+  `close_ready` → `_emit_snapshot`. Cursor tracks the most recent event
+  timestamp by instant (parsed, not compared as text; never moves back),
+  stored as the event's own string (a datetime as its isoformat). An
+  unparseable timestamp is passed over and logged as
+  `correlate_cursor_timestamps_unparseable` [opensrm-4epo]. v1.5 limitation: assessments API has no `created_after`
   filter — client-side filter, misses beyond page boundary (tracked
   constraint). `_emit_snapshot`: builds `correlation_snapshot`
   assessment `{domain, window metadata, event_count, event_types,
@@ -1313,6 +1316,7 @@ tests/
     test_correlate_worker.py     # incl. snapshot change fields, breaches, serve flags
     test_breaches.py             # opensrm-pf17.1 breach entries
     test_timestamps.py           # opensrm-c6sf parse_aware + mixed-form cursor
+    test_poll_cursor.py          # opensrm-4epo cursor advances by instant
     test_change_lookup.py        # opensrm-l6qh.3 change lookup + status
     test_correlation_changes.py  # rank_change_candidates (signed, skew)
     test_topology_module.py
