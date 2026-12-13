@@ -23,7 +23,9 @@ src/nthlayer_workers/
 
 `WorkerModule` Protocol (`name`, `restore_state`, `process_cycle`,
 `get_state`), `RegisteredModule` dataclass, `ModuleRunner(core_url,
-instance_id, tick_interval=1.0, injectable client)`.
+instance_id, tick_interval=1.0, injectable client, drain_timeout=10.0,
+final_save_timeout=10.0)`. `request_shutdown()` stops it as SIGTERM
+does; a second call stops it at once, skipping the final save.
 
 `run()`:
 
@@ -33,7 +35,15 @@ instance_id, tick_interval=1.0, injectable client)`.
    module runs on the first tick, then each `interval_seconds`, whatever the
    host's uptime [opensrm-8in7].
 3. Heartbeat only when ≥1 module ran in the tick.
-4. SIGTERM / SIGINT shutdown → `persist_all_state` + final heartbeat.
+4. SIGTERM / SIGINT shutdown → `persist_all_state` + final heartbeat,
+   bounded even while core is unreachable [opensrm-c07l]: work still in
+   flight `drain_timeout` seconds after the signal is cancelled, and the
+   final save gets `final_save_timeout` more. A second signal stops at once
+   with no final save. The final save skips (logging
+   `shutdown_persist_skipped`) a module never restored or whose cycle was cut
+   off, so core keeps its last saved state. A blocking call already running
+   in a thread is not bounded. `scripts/docker_smoke.sh` checks that
+   `docker stop -t 30` ends serve with exit 0 while core is down.
 
 State restored via `result.ok` check on `get_component_state`; the module
 gets the body as core sent it (with core 4.0.13, the saved object plus
@@ -1268,6 +1278,7 @@ Test layout broadly mirrors `src/` per-module:
 ```
 tests/
   test_runner.py                 # ModuleRunner tests
+  test_runner_shutdown.py        # SIGTERM drain / final-save bounds [opensrm-c07l]
   release-smoke/                 # Walks every module via pkgutil,
                                  # asserts every __all__ resolves;
                                  # pins the resolved nthlayer-common

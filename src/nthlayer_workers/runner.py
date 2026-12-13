@@ -5,7 +5,8 @@ implements the WorkerModule protocol: restore_state → process_cycle → persis
 
 One heartbeat emitted per runner cycle (not per module). State persisted to
 core via the HTTP API after each cycle. Graceful shutdown on SIGTERM: finish
-current cycle, persist state, then exit.
+current cycle, persist state, then exit, within a bound even while core is
+unreachable (see ModuleRunner).
 
 Usage:
     runner = ModuleRunner(core_url="http://localhost:8000")
@@ -72,18 +73,44 @@ class ModuleRunner:
       3. Persist state for each module that ran
       4. Emit one heartbeat to core (only on ticks where a module ran)
 
-    Graceful shutdown: SIGTERM sets the shutdown flag. The current cycle
-    completes, state is persisted, then the runner exits.
+    Graceful shutdown: SIGTERM (or SIGINT) sets the shutdown flag. The current
+    cycle completes, state is persisted, then the runner exits.
+
+    Shutdown is explicitly bounded, because with core unreachable every core call retries
+    with backoff before it returns, so one call can outlast a pod's grace
+    period [opensrm-c07l]. Work still in flight ``drain_timeout`` seconds
+    after the signal is cancelled; the final save (each module's state, then
+    a heartbeat) gets ``final_save_timeout`` more. A second signal cancels
+    whatever is running at once and skips the final save.
+
+    The final save skips a module whose state was never restored, and one
+    whose cycle was cut off part way: either would save a blank or
+    half-advanced state over core's copy. Core keeps the last state that
+    module saved.
+
+    One limit: cancelling stops an await, not a thread. A blocking call a
+    module runs through ``asyncio.to_thread`` (an LLM request, say) keeps
+    going, and the process exits only once it returns.
     """
 
     core_url: str = "http://localhost:8000"
     instance_id: str = "workers-1"
     tick_interval: float = 1.0  # seconds between scheduler ticks
+    # After SIGTERM: how long work in flight may run on, then how long the
+    # final save may take. Together well inside Kubernetes' default 30s grace.
+    drain_timeout: float = 10.0
+    final_save_timeout: float = 10.0
 
     client: CoreAPIClient | None = None  # inject for testing; created lazily if None
 
     _modules: list[RegisteredModule] = field(default_factory=list, init=False)
     _shutdown: bool = field(default=False, init=False)
+    _forced: bool = field(default=False, init=False)
+    _work: asyncio.Task | None = field(default=None, init=False)
+    _final_save: asyncio.Task | None = field(default=None, init=False)
+    _drain_timer: asyncio.TimerHandle | None = field(default=None, init=False)
+    # Modules the final save must not save, with why.
+    _unsaveable: dict[str, str] = field(default_factory=dict, init=False)
 
     def register(self, module: WorkerModule, interval_seconds: float) -> None:
         """Register a module to run at the specified interval."""
@@ -97,11 +124,57 @@ class ModuleRunner:
         """Run the module loop until SIGTERM."""
         if self.client is None:
             self.client = CoreAPIClient(base_url=self.core_url)
+        self._unsaveable = {reg.module.name: "not_restored" for reg in self._modules}
         self._install_signal_handlers()
+        try:
+            logger.info("runner_starting", modules=[m.module.name for m in self._modules])
+            self._work = asyncio.create_task(self._restore_and_loop())
+            await _wait_settled(self._work)
+            # Cancelled by the drain or a second signal: a clean stop. An
+            # error in the loop is raised, and so is a cancellation no
+            # shutdown asked for (a module's stray CancelledError is a crash).
+            clean_stop = self._shutdown and self._work.cancelled()
+            if not clean_stop:
+                self._work.result()
 
-        logger.info("runner_starting", modules=[m.module.name for m in self._modules])
+            if self._forced:
+                logger.warning("runner_stopped", final_save=False)
+                return
+            logger.info("runner_shutting_down", not_saved=dict(self._unsaveable))
+            self._final_save = asyncio.create_task(self._save_and_heartbeat())
+            await _wait_settled(self._final_save, self.final_save_timeout)
+            if not self._final_save.done():
+                logger.warning("final_save_timed_out", seconds=self.final_save_timeout)
+                self._final_save.cancel()
+                await _wait_settled(self._final_save)
+            logger.info("runner_stopped", final_save=True)
+        finally:
+            if self._drain_timer is not None:
+                self._drain_timer.cancel()
+            self._remove_signal_handlers()
 
-        # Restore state for all modules
+    def request_shutdown(self) -> None:
+        """Stop the runner: drain, save, exit. A second request stops it now."""
+        if self._shutdown:
+            logger.warning("shutdown_forced")
+            self._forced = True
+            for task in (self._work, self._final_save):
+                if task is not None:
+                    task.cancel()
+            return
+        self._shutdown = True
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:  # not running yet: run() will see the flag
+            return
+        self._drain_timer = loop.call_later(self.drain_timeout, self._end_drain)
+
+    def _end_drain(self) -> None:
+        if self._work is not None and not self._work.done():
+            logger.warning("drain_timed_out", seconds=self.drain_timeout)
+            self._work.cancel()
+
+    async def _restore_and_loop(self) -> None:
         await self._restore_all_state()
 
         # Main loop
@@ -128,15 +201,15 @@ class ModuleRunner:
             if sleep_time > 0 and not self._shutdown:
                 await asyncio.sleep(sleep_time)
 
-        # Graceful shutdown: persist state and emit final heartbeat
-        logger.info("runner_shutting_down")
+    async def _save_and_heartbeat(self) -> None:
         await self._persist_all_state()
         await self._emit_heartbeat()
-        logger.info("runner_stopped")
 
     async def _restore_all_state(self) -> None:
         """Restore state for all modules from core API."""
         for reg in self._modules:
+            if self._shutdown:
+                break
             name = reg.module.name
             result = await self.client.get_component_state(name)
             state = result.data if result.ok else None
@@ -146,6 +219,10 @@ class ModuleRunner:
                 logger.info("state_restored", module=name, had_state=bool(keys), keys=keys)
             except Exception:
                 logger.exception("state_restore_failed", module=name)
+            # Restored, even if restore_state raised (such a module still runs
+            # and is saved, as before). A cancellation above leaves it
+            # marked not_restored.
+            self._unsaveable.pop(name, None)
 
     async def _run_module(self, reg: RegisteredModule) -> None:
         """Run a single module's processing cycle."""
@@ -154,6 +231,9 @@ class ModuleRunner:
 
         try:
             await reg.module.process_cycle()
+        except asyncio.CancelledError:
+            self._unsaveable[name] = "cycle_interrupted"
+            raise
         except Exception:
             logger.exception("cycle_failed", module=name)
             reg.last_run = time.monotonic()
@@ -175,6 +255,10 @@ class ModuleRunner:
     async def _persist_all_state(self) -> None:
         """Persist state for all modules (shutdown path)."""
         for reg in self._modules:
+            reason = self._unsaveable.get(reg.module.name)
+            if reason is not None:
+                logger.warning("shutdown_persist_skipped", module=reg.module.name, reason=reason)
+                continue
             try:
                 state = await reg.module.get_state()
                 result = await self.client.put_component_state(reg.module.name, state)
@@ -199,10 +283,30 @@ class ModuleRunner:
         def _handle_signal(signum: int) -> None:
             sig_name = signal.Signals(signum).name
             logger.info("signal_received", signal=sig_name)
-            self._shutdown = True
+            self.request_shutdown()
 
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(sig, _handle_signal, sig)
+
+    def _remove_signal_handlers(self) -> None:
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            loop.remove_signal_handler(sig)
+
+
+async def _wait_settled(task: asyncio.Task, timeout: float | None = None) -> None:
+    """Wait for a task to finish, or time out, without raising its outcome.
+
+    Unlike ``asyncio.wait_for``, a timeout neither cancels the task nor
+    raises: the caller decides. Unlike ``await task``, a task cancelled by
+    the drain timer or a second signal does not raise here; cancelling run()
+    itself still does.
+    """
+    try:
+        await asyncio.wait({task}, timeout=timeout)
+    except asyncio.CancelledError:
+        task.cancel()
+        raise
 
 
 def _saved_keys(state: object) -> list[str]:
