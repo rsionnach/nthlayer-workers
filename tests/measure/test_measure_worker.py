@@ -564,18 +564,29 @@ class TestMissingBreachInputs:
         assert custom["severity"] == "high"
         assert module._breach_severities["fraud-detect:reversal_rate"] == "high"
 
-    async def test_a_breach_with_no_target_carries_null(self):
+    async def test_an_slo_with_no_target_never_reaches_a_breach(self):
+        # Since opensrm-8wn9 _judgment_slos admits no judgment SLO without a
+        # target, so it is never evaluated and no breach can name it; the
+        # null-target branch is left to the ghost-SLO case below.
         manifest = _manifest_with_judgment_slos()
-        del manifest.data[0]["slos"][0]["target"]
+        for slo in manifest.data[0]["slos"]:
+            del slo["target"]
+        evaluated = []
 
         async def breach_at(self, service, slo, provider, current_status, evaluation_ids):
-            key = f"{service}:{slo['name']}"
-            current_status[key] = "breach"
-            evaluation_ids[f"__val__{key}"] = 92.0
+            evaluated.append(slo["name"])
+            current_status[f"{service}:{slo['name']}"] = "breach"
 
-        _, custom = await self._breach_verdict(manifest, breach_at)
-        assert (custom["target"], custom["current_value"]) == (None, 92.0)
-        assert custom["severity"] == "high"
+        client = AsyncMock()
+        client.get_manifests = AsyncMock(return_value=manifest)
+        client.submit_verdict = AsyncMock(return_value=APIResult(ok=True, status_code=201, data={}))
+        module = MeasureModule(client=client, prometheus_url="http://prom:9090")
+        with patch.object(MeasureModule, "_evaluate_slo", breach_at), \
+                patch("nthlayer_workers.measure.worker.PrometheusProvider", return_value=AsyncMock()):
+            await module.process_cycle()
+
+        assert evaluated == []
+        assert client.submit_verdict.await_count == 0
 
     async def test_a_breach_on_an_slo_the_manifest_lacks_carries_null(self):
         # The other missing case: _find_slo finds no SLO for the key at all.
