@@ -76,7 +76,7 @@ class ModuleRunner:
     Graceful shutdown: SIGTERM (or SIGINT) sets the shutdown flag. The current
     cycle completes, state is persisted, then the runner exits.
 
-    That is bounded, because with core unreachable every core call retries
+    Shutdown is explicitly bounded, because with core unreachable every core call retries
     with backoff before it returns, so one call can outlast a pod's grace
     period [opensrm-c07l]. Work still in flight ``drain_timeout`` seconds
     after the signal is cancelled; the final save (each module's state, then
@@ -147,7 +147,7 @@ class ModuleRunner:
                 logger.warning("final_save_timed_out", seconds=self.final_save_timeout)
                 self._final_save.cancel()
                 await _wait_settled(self._final_save)
-            logger.info("runner_stopped")
+            logger.info("runner_stopped", final_save=True)
         finally:
             if self._drain_timer is not None:
                 self._drain_timer.cancel()

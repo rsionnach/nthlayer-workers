@@ -155,7 +155,7 @@ docker run --rm -e NTHLAYER_LLM_STUB=canned nthlayer-workers \
 - On SIGTERM, serve finishes the work in hand and saves each module's state,
   within 20 seconds even while core is unreachable (10s for work still
   running, then 10s for the final save), so the default 30-second grace
-  period is enough. A second SIGTERM stops it at once without saving. One
+  period is enough (serve has no flag to change these). A second SIGTERM stops it at once without saving. One
   exception: a blocking call already running in a thread, such as an LLM
   request, finishes before the process exits.
 - It runs as the non-root uid/gid 10001, the same as the `nthlayer-core`

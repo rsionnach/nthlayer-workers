@@ -161,7 +161,7 @@ class TestCoreUnreachable:
         runner = _runner(core, module)
         task = await _shutdown_when(runner, module.cycle_started)
         await asyncio.wait_for(task, BOUND)
-        # The drain cut the 0.2s cycle off, so the only heartbeat is the final
+        # The drain cut the cycle off, so the only heartbeat is the final
         # save's, and its timeout cancelled it before run() returned: nothing
         # is left talking to core after run() says it stopped.
         assert core.cancelled == ["heartbeat"]

@@ -24,7 +24,8 @@ src/nthlayer_workers/
 `WorkerModule` Protocol (`name`, `restore_state`, `process_cycle`,
 `get_state`), `RegisteredModule` dataclass, `ModuleRunner(core_url,
 instance_id, tick_interval=1.0, injectable client, drain_timeout=10.0,
-final_save_timeout=10.0)`.
+final_save_timeout=10.0)`. `request_shutdown()` stops it as SIGTERM
+does; a second call stops it at once, skipping the final save.
 
 `run()`:
 
@@ -1277,6 +1278,7 @@ Test layout broadly mirrors `src/` per-module:
 ```
 tests/
   test_runner.py                 # ModuleRunner tests
+  test_runner_shutdown.py        # SIGTERM drain / final-save bounds [opensrm-c07l]
   release-smoke/                 # Walks every module via pkgutil,
                                  # asserts every __all__ resolves;
                                  # pins the resolved nthlayer-common
