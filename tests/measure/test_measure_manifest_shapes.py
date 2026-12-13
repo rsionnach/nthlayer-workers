@@ -90,6 +90,8 @@ BAD_TARGETS = [
                    ("string", {"target": "98.5"}), ("bool", {"target": True}),
                    ("nan", {"target": float("nan")}), ("inf", {"target": float("inf")})]
 ]
+# Collection-time lists: an empty one would parametrize nothing and pass.
+assert len(MALFORMED + BAD_TARGETS) == 16
 
 
 class _Clock:
