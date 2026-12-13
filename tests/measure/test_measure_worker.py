@@ -577,6 +577,18 @@ class TestMissingBreachInputs:
         assert (custom["target"], custom["current_value"]) == (None, 92.0)
         assert custom["severity"] == "high"
 
+    async def test_a_measured_zero_stays_zero(self):
+        # A real 0 is a measurement, not a missing one: the None checks must
+        # not be loosened to truthiness.
+        async def breach_at_zero(self, service, slo, provider, current_status, evaluation_ids):
+            key = f"{service}:{slo['name']}"
+            current_status[key] = "breach"
+            evaluation_ids[f"__val__{key}"] = 0.0
+
+        _, custom = await self._breach_verdict(_manifest_with_judgment_slos(), breach_at_zero)
+        assert (custom["target"], custom["current_value"]) == (98.5, 0.0)
+        assert custom["severity"] == "critical"
+
 
 class TestFraudDetectSeverityRegression:
     """Regression test for the original opensrm-5fff bug.
