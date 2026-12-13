@@ -61,7 +61,10 @@ def slo_breach_verdict(*, verdict_id: str, service: str, slo_name: str, slo_key:
                        severity: str, judgment_type: str | None, target: Any,
                        current_value: Any, evaluation_id: str | None) -> dict:
     """A judgment SLO's HEALTHY -> BREACH transition."""
-    summary = f"{slo_name} breach on {service}: {current_value} vs target {target}"
+    def shown(value: Any) -> Any:
+        return "unknown" if value is None else value
+
+    summary = f"{slo_name} breach on {service}: {shown(current_value)} vs target {shown(target)}"
     return _verdict(
         verdict_id=verdict_id, verdict_type="quality_breach", service=service, ref=slo_key,
         summary=summary,

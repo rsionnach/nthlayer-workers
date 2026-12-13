@@ -525,6 +525,59 @@ class TestClassifySeverity:
         assert classify_severity("custom_type", 99.0, 50.0) == "high"
 
 
+class TestMissingBreachInputs:
+    """A breach whose value or target is missing carries null, not 0, and is
+    "high" (the unknown-type default), not bucketed from a made-up 0
+    [opensrm-ttdh]. Before: value 0 against target 98.5 was "critical"."""
+
+    def test_classify_severity_with_no_value_is_high(self):
+        assert classify_severity("reversal_rate", 98.5, None) == "high"
+
+    def test_classify_severity_with_no_target_is_high(self):
+        assert classify_severity("reversal_rate", None, 92.0) == "high"
+
+    @staticmethod
+    async def _breach_verdict(manifest, evaluate):
+        client = AsyncMock()
+        client.get_manifests = AsyncMock(return_value=manifest)
+        client.submit_assessment = AsyncMock(return_value=APIResult(ok=True, status_code=201, data={}))
+        verdicts = []
+        client.submit_verdict = AsyncMock(
+            side_effect=lambda v: (verdicts.append(v.get("data", v)), APIResult(ok=True, status_code=201, data={}))[1]
+        )
+        module = MeasureModule(client=client, prometheus_url="http://prom:9090")
+        with patch.object(MeasureModule, "_evaluate_slo", evaluate), \
+                patch("nthlayer_workers.measure.worker.PrometheusProvider", return_value=AsyncMock()):
+            await module.process_cycle()
+        breaches = [v for v in verdicts if v.get("type") == "quality_breach"]
+        assert len(breaches) == 1
+        return module, breaches[0]["metadata"]["custom"]
+
+    async def test_a_breach_with_no_value_carries_null(self):
+        # _evaluate_slo always records the value with the status; a status
+        # recorded without one is the case the 0 default covered.
+        async def breach_without_value(self, service, slo, provider, current_status, evaluation_ids):
+            current_status[f"{service}:{slo['name']}"] = "breach"
+
+        module, custom = await self._breach_verdict(_manifest_with_judgment_slos(), breach_without_value)
+        assert (custom["target"], custom["current_value"]) == (98.5, None)
+        assert custom["severity"] == "high"
+        assert module._breach_severities["fraud-detect:reversal_rate"] == "high"
+
+    async def test_a_breach_with_no_target_carries_null(self):
+        manifest = _manifest_with_judgment_slos()
+        del manifest.data[0]["slos"][0]["target"]
+
+        async def breach_at(self, service, slo, provider, current_status, evaluation_ids):
+            key = f"{service}:{slo['name']}"
+            current_status[key] = "breach"
+            evaluation_ids[f"__val__{key}"] = 92.0
+
+        _, custom = await self._breach_verdict(manifest, breach_at)
+        assert (custom["target"], custom["current_value"]) == (None, 92.0)
+        assert custom["severity"] == "high"
+
+
 class TestFraudDetectSeverityRegression:
     """Regression test for the original opensrm-5fff bug.
 
