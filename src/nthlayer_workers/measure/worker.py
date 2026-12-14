@@ -537,7 +537,7 @@ class MeasureModule:
         """Evaluate a single judgment SLO and submit assessment."""
         slo_name = slo.get("name", "unknown")
         slo_key = f"{service}:{slo_name}"
-        target = slo.get("target", 0)
+        target = slo["target"]  # _judgment_slos admits only SLOs with one
         indicator_query = slo.get("indicator_query")
 
         if not indicator_query:
@@ -658,8 +658,9 @@ def _judgment_slos(manifests: list, seen_problems: set[str]) -> list[tuple[str, 
 
     Skipped, with one ``measure_manifest_skipped`` warning per distinct
     problem for the life of the process: a manifest that is not a dict or
-    has no non-empty string ``name``, a ``slos`` that is not a list, and an
-    SLO that is not a dict. A manifest with no ``slos``, or ``slos: null``,
+    has no non-empty string ``name``, a ``slos`` that is not a list, an
+    SLO that is not a dict, and a judgment SLO whose ``target`` is not a
+    finite number (opensrm-8wn9). A manifest with no ``slos``, or ``slos: null``,
     has no SLOs and is not a problem.
 
     nthlayer-core serves a list of dicts today (catalogue.to_dict_list), so
@@ -685,9 +686,32 @@ def _judgment_slos(manifests: list, seen_problems: set[str]) -> list[tuple[str, 
                 _skip_once(seen_problems, f"slo:{service}:{j}:{type(slo).__name__}",
                            f"/manifests[{i}].slos[{j}]")
                 continue
-            if slo.get("judgment_type"):
-                found.append((service, slo))
+            if not slo.get("judgment_type"):
+                continue
+            if not _is_usable_target(slo.get("target")):
+                # The spec requires a judgment SLO's target and core always
+                # serves one, so this is a response core did not send. It is
+                # not evaluated: a made-up target would judge it and record
+                # the invention as declared (opensrm-8wn9).
+                _skip_once(seen_problems,
+                           f"target:{service}:{j}:{type(slo.get('target')).__name__}",
+                           f"/manifests[{i}].slos[{j}].target")
+                continue
+            found.append((service, slo))
     return found
+
+
+def _is_usable_target(value: object) -> bool:
+    """Whether *value* can be an SLO target: a number, not a bool, that is
+    finite as a float. An int too large for a float is not one: the checks
+    and the severity buckets do float arithmetic on it, and float() of it
+    raises out of the cycle."""
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _skip_once(seen_problems: set[str], token: str, where: str) -> None:

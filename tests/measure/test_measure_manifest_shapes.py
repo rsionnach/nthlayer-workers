@@ -17,7 +17,10 @@ serves: ``catalogue.to_dict_list()`` is a list of ``manifest_to_dict``
 dicts, each with a string ``name`` and a list ``slos``. The malformed
 entries are NOT shapes core produces; no core version serves them. They
 stand for a response that is not what core sends (a proxy's error body, a
-different server behind the URL), which is what the guard is for.
+different server behind the URL), which is what the guard is for. That
+includes a judgment SLO with no numeric target: the spec requires one,
+common's SLODefinition.target is a required float, and manifest_to_dict
+always writes it (opensrm-8wn9).
 """
 
 from __future__ import annotations
@@ -47,6 +50,11 @@ _CALIBRATION = {
 }
 
 
+def _without_target(**over) -> dict:
+    slo = {k: v for k, v in _JUDGMENT_SLO.items() if k != "target"}
+    return {**slo, **over}
+
+
 def _manifest(name: str = "fraud-detect", **over) -> dict:
     return {
         "name": name, "tier": "critical", "type": "ai-gate",
@@ -72,6 +80,19 @@ MALFORMED = [
                  id="slo-is-a-string"),
     pytest.param({"name": "other", "slos": [None]}, "/manifests[1].slos[0]", id="slo-is-null"),
 ]
+# A judgment SLO without a usable target (opensrm-8wn9): the spec requires one
+# and core always writes "target": slo.target, a float. Skipped by the SLO
+# phase only; _find_slo is a lookup and does not judge targets.
+BAD_TARGETS = [
+    pytest.param({"name": "other", "slos": [_without_target(**t)]},
+                 "/manifests[1].slos[0].target", id=f"target-{tid}")
+    for tid, t in [("missing", {}), ("null", {"target": None}),
+                   ("string", {"target": "98.5"}), ("bool", {"target": True}),
+                   ("nan", {"target": float("nan")}), ("inf", {"target": float("inf")}),
+                   ("huge-int", {"target": 10**400})]
+]
+# Collection-time lists: an empty one would parametrize nothing and pass.
+assert len(MALFORMED + BAD_TARGETS) == 17
 
 
 class _Clock:
@@ -123,7 +144,7 @@ async def _cycle(module, prov):
 # --- 1. one malformed entry costs only itself -------------------------------
 
 
-@pytest.mark.parametrize(("bad", "where"), MALFORMED)
+@pytest.mark.parametrize(("bad", "where"), MALFORMED + BAD_TARGETS)
 async def test_a_malformed_entry_does_not_stop_the_cycle(bad, where):
     """The well-formed service beside it is still evaluated by the SLO phase
     AND reached by the threshold phase: before the fix the cycle raised in
@@ -144,7 +165,7 @@ async def test_a_malformed_entry_does_not_stop_the_cycle(bad, where):
     assert [(e["log_level"], e["where"]) for e in skipped] == [("warning", where)]
 
 
-@pytest.mark.parametrize(("bad", "where"), MALFORMED)
+@pytest.mark.parametrize(("bad", "where"), MALFORMED + BAD_TARGETS)
 async def test_a_malformed_entry_is_logged_once_not_every_cycle(bad, where):
     module, prov, _, _ = _module([[_manifest(), bad]] * 3)
 
@@ -190,6 +211,26 @@ async def test_a_manifest_with_no_slos_is_not_a_problem(manifest):
 
     assert [a for a in assessments if a["kind"] == "judgment_slo_evaluation"] == []
     assert [e for e in logs if e["event"] == "measure_manifest_skipped"] == []
+
+
+async def test_a_judgment_slo_without_a_target_is_not_judged_against_zero():
+    """Before opensrm-8wn9 the SLO was judged against target 0 (healthy for
+    any SLI) and its assessment recorded target 0 as if declared."""
+    module, prov, assessments, _ = _module([[
+        _manifest(slos=[dict(_JUDGMENT_SLO), _without_target(name="no_target")]),
+    ]])
+
+    await _cycle(module, prov)
+
+    evaluated = [a["data"] for a in assessments if a["kind"] == "judgment_slo_evaluation"]
+    assert [(d["slo_name"], d["target"]) for d in evaluated] == [("reversal_rate", 98.5)]
+    assert module._slo_status == {"fraud-detect:reversal_rate": "healthy"}
+
+
+def test_an_integer_target_is_a_target():
+    found = _judgment_slos([_manifest(slos=[dict(_JUDGMENT_SLO, target=99)])], set())
+
+    assert [slo["target"] for _, slo in found] == [99]
 
 
 def test_judgment_slos_returns_only_judgment_slos_of_well_formed_entries():

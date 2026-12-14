@@ -272,7 +272,8 @@ SLO assessment, drift, discovery, gate, portfolio, verification.
    same way, with one `measure_manifests_not_a_list` warning per body type.
 2. `_judgment_slos` reads the response for the SLO phase. An entry of the
    wrong shape (a manifest that is not a dict or has no string `name`, a
-   `slos` that is not a list, an SLO that is not a dict) is skipped with one
+   `slos` that is not a list, an SLO that is not a dict, a judgment SLO
+   whose `target` is not a finite number [opensrm-8wn9]) is skipped with one
    `measure_manifest_skipped` warning per distinct problem, as the threshold
    phase skips its own; it used to raise out of the cycle, so nothing ran
    for any service. Core serves a list of dicts, so this guards against a
