@@ -514,6 +514,67 @@ async def test_override_landing_before_the_run_wins():
     assert APPROVAL_EXECUTION not in context.metadata
 
 
+async def test_a_reject_during_the_run_is_not_overwritten():
+    """The Bench rejects while the handler runs: the confirmed outcome is
+    not written over the override, and the incident escalates."""
+    core = _Core()
+    module, handler = _module(core)
+    context = _waiting(core, module)
+    core.approve(REM)
+    original = handler.run
+
+    async def run_then_reject(target, ctx, **kw):
+        result = await original(target, ctx, **kw)
+        core.override(REM)
+        return result
+
+    module._registry.get(ACTION).handler = run_then_reject
+    await module.process_cycle()
+    assert handler.calls == [TARGET]
+    assert context.state == IncidentState.ESCALATED
+    assert context.metadata[APPROVAL_DECISION]["reason"] == "rejected_during_run"
+    assert context.metadata[APPROVAL_EXECUTION]["outcome"] == "rejected_during_run"
+    verdict = (await core.get_verdict(REM)).data
+    assert (verdict["outcome"]["status"], verdict["derived"]["reversed"]) == ("overridden", True)
+    assert [c["id"] for c in _outcome_children(core)] == [f"override-{REM}"]
+    await module.process_cycle()
+    assert handler.calls == [TARGET]
+
+
+async def test_a_pending_outcome_write_survives_terminal_retention():
+    core = _Core()
+    module, handler = _module(core)
+    module.config.terminal_retention_seconds = 0.0
+    context = _waiting(core, module)
+    core.approve(REM)
+    core.refuse_outcome_with = 500
+    await module.process_cycle()
+    assert context.state == IncidentState.RESOLVED
+    assert "INC-1" in (await module.get_state())["incidents"]
+    core.refuse_outcome_with = None
+    await module.process_cycle()
+    assert "INC-1" not in (await module.get_state())["incidents"]
+
+
+async def test_marker_write_raising_runs_nothing():
+    """put_component_state raising (not just refusing): nothing runs, and
+    the marker left behind escalates on the next cycle, the safe reading."""
+    core = _Core()
+    module, handler = _module(core)
+    context = _waiting(core, module)
+    core.approve(REM)
+
+    async def raising(component, state):
+        raise RuntimeError("read error")
+
+    core.put_component_state = raising  # type: ignore[method-assign]
+    await module.process_cycle()
+    await module.process_cycle()
+    assert handler.calls == []
+    assert context.state == IncidentState.ESCALATED
+    assert context.metadata[APPROVAL_DECISION]["reason"] == "execution_interrupted"
+
+
 async def test_marker_not_written_runs_nothing_and_waits():
     core = _Core()
     module, handler = _module(core)

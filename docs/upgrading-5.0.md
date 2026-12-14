@@ -92,8 +92,18 @@ cycle (opensrm-zcup):
 - The remediation agent still gets no registry in worker mode, so every
   proposal waits for a person, `requires_approval: false` ones included.
 
+- A reject made in the Bench while the action runs is not overwritten:
+  respond reads the verdict again before confirming its outcome, and
+  escalates instead (`rejected_during_run`).
+
 A webhook binding also needs `NTHLAYER_WEBHOOK_ALLOWLIST` to name its host;
 without it the call fails closed and the incident escalates.
+
+The handler runs inside respond's cycle, and the runner runs modules one
+after another: a binding with retries and `verify_after` (the shipped
+`rollback` can take about 100 seconds) holds every module, heartbeats
+included, until it returns. A shutdown that cancels it mid-run leaves the
+started marker, and the incident escalates after the restart.
 
 ## 5.1: autonomy_change breaches are causes only, with nthlayer-core 4.2.0
 

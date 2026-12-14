@@ -106,6 +106,8 @@ APPROVAL_SEEN_DISABLED = "approval_seen_while_disabled"
 OUTCOME_WRITTEN = "written"
 OUTCOME_PENDING = "pending"
 OUTCOME_TARGET_MISSING = "target_missing"
+# Not written: the remediation verdict was overridden while the action ran.
+OUTCOME_REJECTED_DURING_RUN = "rejected_during_run"
 
 # Operator switch for running approved actions, read once at construction.
 # Default off: an approved proposal then waits, as it did before.
@@ -134,6 +136,17 @@ def _cooldowns_from_state(raw: Any) -> dict[str, dict[str, float]]:
             ):
                 cooldowns.setdefault(name, {})[target] = float(stamp)
     return cooldowns
+
+
+def _outcome_write_pending(context: IncidentContext) -> bool:
+    """A successful run whose outcome has not reached core yet. Kept past
+    terminal retention, or the retry would be pruned with it."""
+    execution = context.metadata.get(APPROVAL_EXECUTION)
+    return (
+        isinstance(execution, dict)
+        and execution.get("state") == EXECUTION_SUCCEEDED
+        and execution.get("outcome") == OUTCOME_PENDING
+    )
 
 
 def _case_id(context: IncidentContext) -> str:
@@ -897,6 +910,14 @@ class RespondModule:
     async def _write_run_outcome(self, context: IncidentContext) -> None:
         """Confirm the remediation verdict's outcome after a successful run.
 
+        First reads the verdict again: a person may have rejected it while
+        the action ran (a webhook with retries and ``verify_after`` takes
+        minutes). Core accepts an outcome over an override, and the newer
+        one would be in effect, so a reject is never overwritten: the
+        incident escalates instead, with the outcome left as the override.
+        Core's outcome route has no "only if still pending" check, so an
+        override landing between this read and the write is not caught.
+
         ``POST /verdicts/{id}/outcome`` writes core's ``out-<id>`` child; a
         409 means that child exists already (an earlier attempt whose answer
         was lost). Any other failure is tried again next cycle.
@@ -909,6 +930,30 @@ class RespondModule:
         ):
             return
         remediation_id = execution["remediation_id"]
+        current = await self.client.get_verdict(remediation_id)
+        if current.status_code == 404:
+            execution["outcome"] = OUTCOME_TARGET_MISSING
+            logger.warning(
+                "respond_approval_outcome_target_missing", incident_id=context.id,
+                verdict_id=remediation_id,
+            )
+            return
+        if not current.ok or not isinstance(current.data, dict):
+            logger.warning(
+                "respond_approval_outcome_read_failed", incident_id=context.id,
+                verdict_id=remediation_id, status_code=current.status_code,
+                error=current.error,
+            )
+            return
+        derived = current.data.get("derived")
+        if isinstance(derived, dict) and derived.get("reversed") is True:
+            execution["outcome"] = OUTCOME_REJECTED_DURING_RUN
+            await self._escalate_approval(
+                context, "rejected_during_run", detail=execution.get("detail"),
+                approval_id=execution.get("approval_id"),
+                approved_by=execution.get("approved_by"),
+            )
+            return
         result = await self.client.resolve_outcome(remediation_id, {
             "outcome_status": "confirmed",
             "resolution": f"executed {execution['action']} on {execution['target']}",
@@ -1133,6 +1178,6 @@ class RespondModule:
             "incidents": {
                 inc_id: incident_context_to_dict(ctx)
                 for inc_id, ctx in self._incidents.items()
-                if not _is_terminal_and_aged(ctx, retention)
+                if not _is_terminal_and_aged(ctx, retention) or _outcome_write_pending(ctx)
             },
         }
