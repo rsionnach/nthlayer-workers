@@ -25,6 +25,7 @@ import asyncio
 from typing import Any
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 import structlog
 from nthlayer_common.api_client import APIResult
@@ -381,7 +382,7 @@ class TestRestoreRetryCadence:
 
         with structlog.testing.capture_logs() as logs:
             await asyncio.wait_for(asyncio.gather(runner.run(), stop_after_ticks()), timeout=5)
-        # The startup restore and the first tick's retry, then nothing for 60s.
+        # The startup restore, then nothing for the 60s retry interval.
         assert client.get_component_state.await_count == 1
         assert [e["retry_seconds"] for e in _events(logs, "state_restore_deferred")] == [60]
 
@@ -396,3 +397,46 @@ class TestRestoreRetryCadence:
         with structlog.testing.capture_logs() as logs:
             await runner._restore_all_state()
         assert [e["retry_seconds"] for e in _events(logs, "state_restore_deferred")] == [0.02]
+
+
+class TestRestoreTransportError:
+    """httpx errors CoreAPIClient._request does not catch: it handles only
+    ConnectError, ConnectTimeout, OSError and TimeoutException, and a reset
+    mid-response is httpx.ReadError / RemoteProtocolError, neither an OSError."""
+
+    @pytest.mark.parametrize("error", [httpx.ReadError("reset"),
+                                       httpx.RemoteProtocolError("closed")],
+                             ids=["read-error", "protocol-error"])
+    async def test_a_raised_fetch_defers_the_module(self, error):
+        client = AsyncMock()
+        client.get_component_state.side_effect = error
+        module = _Module()
+        runner = _runner(client, module)
+        runner._unsaveable = {"measure": "not_restored"}
+        with structlog.testing.capture_logs() as logs:
+            await runner._restore_all_state()
+        assert (module.restored, runner._unsaveable) == ("never called", {"measure": "not_restored"})
+        (event,) = _events(logs, "state_restore_deferred")
+        assert (event["status_code"], event["error"]) == (None, repr(error))
+
+    async def test_a_raised_retry_does_not_stop_the_runner(self):
+        """Core flapping: the startup fetch fails, a retry is reset, the next
+        one answers. The module still restores and runs."""
+        saved = {"cursor": "c-9", "component": "measure"}
+        client = AsyncMock()
+        client.get_component_state.side_effect = [
+            _UNREACHABLE, httpx.ReadError("reset"),
+            APIResult(ok=True, status_code=200, data=saved)]
+        client.put_component_state.return_value = _STORED
+        module = _Counting()
+        runner = ModuleRunner(core_url="http://core", client=client, tick_interval=0.01,
+                              restore_retry_seconds=0.02)
+        runner.register(module, interval_seconds=60)
+
+        async def stop_after_a_cycle():
+            while module.cycles < 1:
+                await asyncio.sleep(0.01)
+            runner.request_shutdown()
+
+        await asyncio.wait_for(asyncio.gather(runner.run(), stop_after_a_cycle()), timeout=5)
+        assert (module.restored, module.cycles) == (saved, 1)

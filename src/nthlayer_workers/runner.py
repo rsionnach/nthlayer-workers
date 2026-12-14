@@ -239,17 +239,20 @@ class ModuleRunner:
         shorter) and runs it as soon as it is restored [opensrm-zlkj].
         """
         name = reg.module.name
-        result = await self.client.get_component_state(name)
+        try:
+            result = await self.client.get_component_state(name)
+        except Exception as exc:
+            # The client returns most failures, but some transport errors
+            # (a connection reset mid-response, as a core restart causes)
+            # escape it. They say no more about core's state than a failed
+            # result, and must not stop the runner and every module with it.
+            return self._defer_restore(reg, status_code=None, error=repr(exc))
         if result.ok:
             state = result.data
         elif result.status_code == 404 and result.error == "not_found":
             state = None
         else:
-            retry = min(self.restore_retry_seconds, reg.interval_seconds)
-            reg.restore_retry_at = time.monotonic() + retry
-            logger.warning("state_restore_deferred", module=name, retry_seconds=retry,
-                           status_code=result.status_code, error=result.error)
-            return False
+            return self._defer_restore(reg, status_code=result.status_code, error=result.error)
         try:
             await reg.module.restore_state(state)
             keys = _saved_keys(state)
@@ -262,6 +265,14 @@ class ModuleRunner:
         reg.restored = True
         self._unsaveable.pop(name, None)
         return True
+
+    def _defer_restore(self, reg: RegisteredModule, *, status_code: int | None,
+                       error: str | None) -> bool:
+        retry = min(self.restore_retry_seconds, reg.interval_seconds)
+        reg.restore_retry_at = time.monotonic() + retry
+        logger.warning("state_restore_deferred", module=reg.module.name, retry_seconds=retry,
+                       status_code=status_code, error=error)
+        return False
 
     async def _run_module(self, reg: RegisteredModule) -> None:
         """Run a single module's processing cycle."""
