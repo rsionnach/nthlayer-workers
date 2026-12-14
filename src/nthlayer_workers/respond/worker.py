@@ -16,7 +16,7 @@ import math
 import os
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 from nthlayer_common.api_client import CoreAPIClient
@@ -45,6 +45,9 @@ from nthlayer_workers.respond.worker_helpers import (
     open_from_breach,
     open_from_snapshot,
 )
+
+if TYPE_CHECKING:
+    from nthlayer_workers.respond.safe_actions.registry import SafeActionRegistry
 
 logger = structlog.get_logger(__name__)
 
@@ -112,6 +115,15 @@ OUTCOME_REJECTED_DURING_RUN = "rejected_during_run"
 # Operator switch for running approved actions, read once at construction.
 # Default off: an approved proposal then waits, as it did before.
 APPROVED_ACTIONS_ENV = "RESPOND_APPROVED_ACTIONS"
+
+
+# What an escalation's verdict says happened to the action, by reason.
+# Any reason not listed escalated before the handler was called.
+_ESCALATION_SUMMARY = {
+    "execution_failed": "approved action failed",
+    "execution_interrupted": "approved action may have run",
+    "rejected_during_run": "approved action ran, then was rejected",
+}
 
 
 def _env_flag(name: str) -> bool:
@@ -258,7 +270,7 @@ class RespondModule:
     # Safe-action cooldowns, {action: {target: epoch seconds}}, persisted in
     # component_state. The registry is built lazily over this same dict.
     _cooldowns: dict[str, dict[str, float]] = field(default_factory=dict)
-    _registry: Any = None
+    _registry: SafeActionRegistry | None = None
 
     @property
     def name(self) -> str:
@@ -922,13 +934,9 @@ class RespondModule:
         409 means that child exists already (an earlier attempt whose answer
         was lost). Any other failure is tried again next cycle.
         """
-        execution = context.metadata.get(APPROVAL_EXECUTION)
-        if not (
-            isinstance(execution, dict)
-            and execution.get("state") == EXECUTION_SUCCEEDED
-            and execution.get("outcome") == OUTCOME_PENDING
-        ):
+        if not _outcome_write_pending(context):
             return
+        execution = context.metadata[APPROVAL_EXECUTION]
         remediation_id = execution["remediation_id"]
         current = await self.client.get_verdict(remediation_id)
         if current.status_code == 404:
@@ -986,7 +994,12 @@ class RespondModule:
         approved_by: str | None = None,
         detail: str | None = None,
     ) -> None:
-        """Leave AWAITING_APPROVAL for ESCALATED, recording why in a verdict."""
+        """Move the incident to ESCALATED, recording why in a verdict.
+
+        From AWAITING_APPROVAL, or from RESOLVED when a reject is found to
+        have landed while the action ran (``rejected_during_run``). The
+        verdict's summary says whether the action ran.
+        """
         context.metadata[APPROVAL_DECISION] = {
             "decision": "escalated", "reason": reason,
             "approval_id": approval_id, "detail": detail,
@@ -999,7 +1012,8 @@ class RespondModule:
         target = remediation.target if remediation else None
         await self._emit_approval_verdict(
             context, judgment_action="escalate", confidence=0.0,
-            summary=f"approved action not run ({reason}): {action} on {target}",
+            summary=f"{_ESCALATION_SUMMARY.get(reason, 'approved action not run')}"
+                    f" ({reason}): {action} on {target}",
             reasoning=f"{reason}: {detail}" if detail else reason,
             approval_id=approval_id, approved_by=approved_by,
         )
@@ -1061,7 +1075,7 @@ class RespondModule:
         context.state = state
         context.updated_at = datetime.now(UTC).isoformat()
 
-    def _ensure_registry(self) -> Any:
+    def _ensure_registry(self) -> SafeActionRegistry:
         """The worker's safe-action registry, its cooldowns in ``_cooldowns``."""
         if self._registry is None:
             from nthlayer_workers.respond.safe_actions.actions import register_builtin_actions

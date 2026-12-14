@@ -814,7 +814,8 @@ the incident, submits a remediation verdict under the approval (custom
 verdict's outcome via `POST /verdicts/{id}/outcome` (retried each cycle
 until written; 409 = already written). Failure escalates and leaves the
 outcome pending. A restored `started` marker escalates without rerunning.
-Cooldowns live in `_cooldowns`, persisted as `cooldowns` in the state. The last resolves, in core
+Cooldowns live in `_cooldowns`, persisted as `cooldowns` in the state.
+`_resolve_cases_of_resolved_incidents` resolves, in core
 (`PUT /cases/{id}/resolve`), the case of each incident that reached
 RESOLVED, with the incident's last verdict as the resolution
 (opensrm-j9io). ESCALATED, FAILED and AWAITING_APPROVAL leave the case
