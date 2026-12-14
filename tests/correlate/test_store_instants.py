@@ -107,14 +107,28 @@ def test_a_bound_that_does_not_parse_is_refused(sqlite_store, bound):
         sqlite_store.get_by_time_window("2026-04-24T12:00:00Z", bound)
 
 
+# A window from 11:25Z (written at +01:00) to 11:45Z. "early" (11:20Z) is
+# before it by instant but after its lower bound as text; "late" (11:50Z)
+# is after it by instant but before its upper bound as text; "in" (11:30Z)
+# is inside it by instant but after its upper bound as text. As written,
+# the lower bound sorts after every event, so raw text bounds find none.
+WINDOW = ("2026-04-24T12:25:00+01:00", "2026-04-24T11:45:00Z")
+WINDOW_EVENTS = [
+    ("early", "2026-04-24T12:20:00+01:00"),
+    ("in", "2026-04-24T12:30:00+01:00"),
+    ("late", "2026-04-24T11:50:00Z"),
+]
+
+
 def test_search_window_compares_instants(sqlite_store):
-    sqlite_store.insert_batch([
-        _event("in", "2026-04-24T12:30:00+01:00"),   # 11:30Z
-        _event("out", "2026-04-24T11:50:00Z"),
-    ])
-    got = sqlite_store.search(
-        "HighLatency", time_window=("2026-04-24T11:00:00Z", "2026-04-24T11:45:00Z"))
-    assert _ids(got) == ["in"]
+    sqlite_store.insert_batch([_event(i, ts) for i, ts in WINDOW_EVENTS])
+    assert _ids(sqlite_store.search("HighLatency", time_window=WINDOW)) == ["in"]
+
+
+@pytest.mark.parametrize("bound", ["", "not a time"])
+def test_search_refuses_a_bound_that_does_not_parse(sqlite_store, bound):
+    with pytest.raises(ValueError, match="time bound"):
+        sqlite_store.search("HighLatency", time_window=(bound, "2026-04-24T12:00:00Z"))
 
 
 def test_recent_changes_window_is_anchored_by_instant(sqlite_store):
@@ -153,12 +167,13 @@ def test_recent_changes_without_anchor_look_back_from_the_clock(sqlite_store):
 
 
 def test_state_hash_covers_the_window_by_instant(sqlite_store):
-    sqlite_store.insert_batch([
-        _event("in", "2026-04-24T12:30:00+01:00"),   # 11:30Z
-        _event("out", "2026-04-24T11:50:00Z"),
-    ])
-    got = sqlite_store.get_state_hash(("2026-04-24T11:00:00Z", "2026-04-24T11:45:00Z"))
-    assert got == hashlib.sha256(b"in").hexdigest()
+    sqlite_store.insert_batch([_event(i, ts) for i, ts in WINDOW_EVENTS])
+    assert sqlite_store.get_state_hash(WINDOW) == hashlib.sha256(b"in").hexdigest()
+
+
+def test_time_window_compares_both_bounds_by_instant(sqlite_store):
+    sqlite_store.insert_batch([_event(i, ts) for i, ts in WINDOW_EVENTS])
+    assert _ids(sqlite_store.get_by_time_window(*WINDOW)) == ["in"]
 
 
 def test_topology_events_order_latest_instant_first(sqlite_store):
