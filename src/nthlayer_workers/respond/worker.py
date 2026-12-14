@@ -126,6 +126,16 @@ _ESCALATION_SUMMARY = {
 }
 
 
+def _escalation_summary(reason: str, action: str | None, target: str | None) -> str:
+    """The escalation verdict's one-line summary."""
+    if reason.startswith("remediation_outcome_"):
+        what = "remediation settled outside the approval path"
+    else:
+        what = _ESCALATION_SUMMARY.get(reason, "approved action not run")
+    subject = f": {action} on {target}" if action and target else ""
+    return f"{what} ({reason}){subject}"
+
+
 def _env_flag(name: str) -> bool:
     """On only for an explicit 1/true/yes/on."""
     return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
@@ -1012,8 +1022,7 @@ class RespondModule:
         target = remediation.target if remediation else None
         await self._emit_approval_verdict(
             context, judgment_action="escalate", confidence=0.0,
-            summary=f"{_ESCALATION_SUMMARY.get(reason, 'approved action not run')}"
-                    f" ({reason}): {action} on {target}",
+            summary=_escalation_summary(reason, action, target),
             reasoning=f"{reason}: {detail}" if detail else reason,
             approval_id=approval_id, approved_by=approved_by,
         )
