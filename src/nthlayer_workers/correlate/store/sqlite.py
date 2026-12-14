@@ -60,14 +60,28 @@ def _utc_key(at: datetime) -> str:
 
 
 def _stored_key(ts: Any) -> str | None:
-    """The ts_utc stored for an event timestamp; None when it does not parse."""
+    """The ts_utc stored for an event timestamp; None when it cannot be placed.
+
+    That covers a timestamp that does not parse and one that parses but has
+    no UTC form (``0001-01-01T00:00:00+01:00``): either would otherwise fail
+    the insert, or the backfill and so every later open of the database.
+    """
     at = parse_aware(ts)
-    return None if at is None else _utc_key(at)
+    if at is None:
+        return None
+    try:
+        return _utc_key(at)
+    except OverflowError:
+        return None
 
 
 def _bound_key(ts: Any) -> str:
-    """The ts_utc form of a query bound, which must parse."""
-    return _utc_key(require_aware(ts, "time bound"))
+    """The ts_utc form of a query bound, which must parse and have a UTC form."""
+    at = require_aware(ts, "time bound")
+    try:
+        return _utc_key(at)
+    except OverflowError as exc:
+        raise ValueError(f"time bound out of range: {ts!r}") from exc
 
 _FTS_SCHEMA_SQL = """\
 CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
@@ -427,6 +441,10 @@ class SQLiteEventStore:
         # the raw text, and compared against ts_utc [opensrm-ffpk].
         if reference_time is not None:
             anchor = require_aware(reference_time, "reference time")
+            try:
+                since = anchor - timedelta(minutes=window_minutes)
+            except OverflowError:
+                since = datetime.min.replace(tzinfo=UTC)
             sql = """\
                 SELECT * FROM events
                 WHERE type = 'change'
@@ -439,8 +457,8 @@ class SQLiteEventStore:
                 sql,
                 (
                     service,
-                    _utc_key(anchor - timedelta(minutes=window_minutes)),
-                    _utc_key(anchor),
+                    _bound_key(since),
+                    _bound_key(anchor),
                 ),
             ).fetchall()
         else:

@@ -276,3 +276,35 @@ def test_the_column_is_rechecked_under_the_write_lock(tmp_path, monkeypatch):
     with SQLiteEventStore(path) as store:
         assert _ids(store.get_by_time_window(
             "2026-04-24T11:00:00Z", "2026-04-24T11:45:00Z")) == ["in"]
+
+
+# The edges of datetime's range: these parse, but their UTC form does not exist.
+OUT_OF_RANGE = ["0001-01-01T00:00:00+01:00", "9999-12-31T23:30:00-01:00"]
+
+
+@pytest.mark.parametrize("ts", OUT_OF_RANGE)
+def test_a_timestamp_with_no_utc_form_is_stored_unplaced(sqlite_store, ts):
+    sqlite_store.insert(_event("edge", ts))
+    sqlite_store.insert_batch([_event("edge2", ts), _event("ok", "2026-04-24T12:00:00Z")])
+    got = sqlite_store.get_by_time_window("0001-01-01T00:00:00Z", "9999-12-31T23:59:59Z")
+    assert _ids(got) == ["ok"]
+
+
+@pytest.mark.parametrize("ts", OUT_OF_RANGE)
+def test_an_old_database_with_no_utc_form_still_opens(tmp_path, ts):
+    path = str(tmp_path / "old.db")
+    _old_database(path, [("edge", ts), ("ok", "2026-04-24T12:00:00Z")])
+    SQLiteEventStore(path).close()
+    assert _columns_and_indexes(path)[2] == {"edge": None, "ok": "2026-04-24T12:00:00.000000Z"}
+
+
+@pytest.mark.parametrize("ts", OUT_OF_RANGE)
+def test_a_bound_with_no_utc_form_is_refused(sqlite_store, ts):
+    with pytest.raises(ValueError, match="time bound out of range"):
+        sqlite_store.get_by_time_window(ts, "2026-04-24T12:00:00Z")
+
+
+def test_recent_changes_lookback_stops_at_the_first_instant(sqlite_store):
+    sqlite_store.insert(_event("first", "0001-01-01T00:05:00Z", type_=EventType.CHANGE))
+    got = sqlite_store.get_recent_changes("svc", 30, reference_time="0001-01-01T00:10:00Z")
+    assert _ids(got) == ["first"]
