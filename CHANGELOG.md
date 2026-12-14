@@ -6,6 +6,13 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.3.10](https://github.com/rsionnach/nthlayer-workers/compare/v5.3.9...v5.3.10) (2026-12-14)
+
+
+### Bug Fixes
+
+* a failed state fetch defers the module (opensrm-zlkj) ([84e7a8a](https://github.com/rsionnach/nthlayer-workers/commit/84e7a8a8fc1e833d10599288187d6c1bb3b6957a))
+
 ## [5.3.9](https://github.com/rsionnach/nthlayer-workers/compare/v5.3.8...v5.3.9) (2026-12-14)
 
 
