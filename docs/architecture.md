@@ -528,8 +528,11 @@ offset is kept, naive reads as UTC; anything else `None` [opensrm-c6sf].
 `what`, for readers that cannot place a timestamp they cannot parse.
 Readers that order timestamps (temporal sort, dedup first/last, the CLI's
 window [opensrm-o7kk]; summary sampling, the engine's first/last seen
-[opensrm-ma17]) order by instant, not text; the SQLite event store still
-compares text (opensrm-ffpk).
+[opensrm-ma17]) order by instant, not text. So does the SQLite event store
+(`store/sqlite.py`): each row carries `ts_utc`, its timestamp as fixed-width
+UTC text (NULL when it does not parse), and every window, order and stat
+uses that column; a database written before it gains and backfills the
+column when opened [opensrm-ffpk].
 
 `session.py`:
 
@@ -1327,6 +1330,7 @@ tests/
     test_poll_cursor.py          # opensrm-4epo cursor advances by instant
     test_timestamp_sites.py      # opensrm-o7kk temporal, dedup, window restore
     test_text_order_sites.py     # opensrm-ma17 summary samples, first/last seen
+    test_store_instants.py       # opensrm-ffpk store ts_utc windows + migration
     test_change_lookup.py        # opensrm-l6qh.3 change lookup + status
     test_correlation_changes.py  # rank_change_candidates (signed, skew)
     test_topology_module.py
