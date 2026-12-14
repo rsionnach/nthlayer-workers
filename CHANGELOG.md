@@ -6,6 +6,13 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.3.7](https://github.com/rsionnach/nthlayer-workers/compare/v5.3.6...v5.3.7) (2026-12-14)
+
+
+### Bug Fixes
+
+* all correlate timestamp readers use one parser (opensrm-o7kk) ([e87a67c](https://github.com/rsionnach/nthlayer-workers/commit/e87a67c8b021e2b1f4788138936b74b7e38b7282))
+
 ## [5.3.6](https://github.com/rsionnach/nthlayer-workers/compare/v5.3.5...v5.3.6) (2026-12-14)
 
 
