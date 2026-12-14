@@ -224,7 +224,7 @@ def test_an_old_database_gains_and_backfills_ts_utc(tmp_path):
     columns, indexes, stored = _columns_and_indexes(path)
     assert columns.count("ts_utc") == 1
     assert stored == {"in": "2026-04-24T11:30:00.000000Z",
-                      "out": "2026-04-24T11:50:00.000000Z", "bad": None}
+                      "out": "2026-04-24T11:50:00.000000Z", "bad": ""}
     assert {"idx_events_ts_utc", "idx_events_service_ts_utc",
             "idx_events_changes_ts_utc"} <= indexes
     assert not indexes & {"idx_events_timestamp", "idx_events_service_time",
@@ -295,7 +295,7 @@ def test_an_old_database_with_no_utc_form_still_opens(tmp_path, ts):
     path = str(tmp_path / "old.db")
     _old_database(path, [("edge", ts), ("ok", "2026-04-24T12:00:00Z")])
     SQLiteEventStore(path).close()
-    assert _columns_and_indexes(path)[2] == {"edge": None, "ok": "2026-04-24T12:00:00.000000Z"}
+    assert _columns_and_indexes(path)[2] == {"edge": "", "ok": "2026-04-24T12:00:00.000000Z"}
 
 
 @pytest.mark.parametrize("ts", OUT_OF_RANGE)
@@ -339,3 +339,27 @@ def test_rows_an_old_writer_adds_after_migration_are_keyed_on_reopen(tmp_path):
     with SQLiteEventStore(path) as store:
         got = store.get_by_time_window("2026-04-24T11:00:00Z", "2026-04-24T11:45:00Z")
     assert _ids(got) == ["late"]
+
+
+def test_an_unplaced_row_does_not_make_opening_write(tmp_path):
+    """Opening a keyed database takes no write lock, unplaced rows or not."""
+    path = str(tmp_path / "events.db")
+    with SQLiteEventStore(path) as store:
+        store.insert_batch([_event("bad", "not a time"),
+                            _event("edge", "0001-01-01T00:00:00+01:00")])
+    writer = sqlite3.connect(path, timeout=0)
+    writer.execute("BEGIN IMMEDIATE")           # another process mid-write
+    try:
+        store = SQLiteEventStore(path)
+        store._conn.execute("PRAGMA busy_timeout=0")
+        assert store.get_stats()["event_count"] == 2
+        store.close()
+    finally:
+        writer.rollback()
+        writer.close()
+
+
+def test_a_negative_window_from_the_clock_finds_nothing(sqlite_store):
+    sqlite_store.insert(_event("c", datetime.now(UTC).isoformat(), type_=EventType.CHANGE))
+    assert sqlite_store.get_recent_changes("svc", -10) == []
+    assert sqlite_store.get_recent_changes("svc", -10**15) == []

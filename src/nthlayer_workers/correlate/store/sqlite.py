@@ -59,8 +59,15 @@ def _utc_key(at: datetime) -> str:
     return naive.isoformat(timespec="microseconds") + "Z"
 
 
-def _stored_key(ts: Any) -> str | None:
-    """The ts_utc stored for an event timestamp; None when it cannot be placed.
+# ts_utc of a row whose timestamp cannot be placed. It is not NULL, which
+# means "not keyed yet" and is re-keyed on open, and as the empty string it
+# sorts before every key, so it is below every window's lower bound and
+# last in a latest-first order.
+_UNPLACED = ""
+
+
+def _stored_key(ts: Any) -> str:
+    """The ts_utc stored for an event timestamp; _UNPLACED when it cannot be placed.
 
     That covers a timestamp that does not parse and one that parses but has
     no UTC form (``0001-01-01T00:00:00+01:00``): either would otherwise fail
@@ -68,19 +75,24 @@ def _stored_key(ts: Any) -> str | None:
     """
     at = parse_aware(ts)
     if at is None:
-        return None
+        return _UNPLACED
     try:
         return _utc_key(at)
     except OverflowError:
-        return None
+        return _UNPLACED
 
 
 def _lookback_key(anchor: datetime, minutes: int) -> str:
-    """The key ``minutes`` before ``anchor``, or the first instant if earlier."""
+    """The key ``minutes`` before ``anchor``, clamped to datetime's range.
+
+    A lookback past the first instant starts there; a negative window past
+    the last instant starts there, so it still finds nothing before it.
+    """
     try:
         return _utc_key(anchor - timedelta(minutes=minutes))
     except OverflowError:
-        return _utc_key(datetime.min.replace(tzinfo=UTC))
+        edge = datetime.min if minutes >= 0 else datetime.max
+        return _utc_key(edge.replace(tzinfo=UTC))
 
 
 def _bound_key(ts: Any) -> str:
@@ -129,7 +141,7 @@ class SQLiteEventStore:
 
         Stored timestamps are the producers' own text (``Z``, ``+00:00``,
         other offsets), which SQL cannot order. ts_utc is each one as a
-        fixed-width UTC key, NULL when it cannot be placed [opensrm-ffpk].
+        fixed-width UTC key, _UNPLACED when it cannot be placed [opensrm-ffpk].
         A table written before the column existed gains it here. Rows with
         no key are keyed on every open, not only at that migration: a writer
         still running the old code inserts rows without one. The checks are
@@ -544,10 +556,12 @@ class SQLiteEventStore:
         """
         count = self._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
         earliest = self._conn.execute(
-            "SELECT timestamp FROM events WHERE ts_utc IS NOT NULL ORDER BY ts_utc ASC LIMIT 1"
+            "SELECT timestamp FROM events WHERE ts_utc > ? ORDER BY ts_utc ASC LIMIT 1",
+            (_UNPLACED,),
         ).fetchone()
         latest = self._conn.execute(
-            "SELECT timestamp FROM events WHERE ts_utc IS NOT NULL ORDER BY ts_utc DESC LIMIT 1"
+            "SELECT timestamp FROM events WHERE ts_utc > ? ORDER BY ts_utc DESC LIMIT 1",
+            (_UNPLACED,),
         ).fetchone()
 
         return {

@@ -530,7 +530,7 @@ Readers that order timestamps (temporal sort, dedup first/last, the CLI's
 window [opensrm-o7kk]; summary sampling, the engine's first/last seen
 [opensrm-ma17]) order by instant, not text. So does the SQLite event store
 (`store/sqlite.py`): each row carries `ts_utc`, its timestamp as fixed-width
-UTC text (NULL when it does not parse), and every window, order and stat
+UTC text (empty when it cannot be placed), and every window, order and stat
 uses that column; a database written before it gains and backfills the
 column when opened [opensrm-ffpk].
 
