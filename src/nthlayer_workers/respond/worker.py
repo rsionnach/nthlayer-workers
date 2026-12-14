@@ -12,13 +12,22 @@ completes for each incident, and by `_ingest_triggers` before the drive phase.
 """
 from __future__ import annotations
 
+import math
+import os
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
 
 import structlog
 from nthlayer_common.api_client import CoreAPIClient
 
 from nthlayer_workers.respond import measure_verdict
+from nthlayer_workers.respond.approval import (
+    Decision,
+    DecisionRead,
+    is_remediation,
+    read_decision,
+)
 from nthlayer_workers.respond.config import RespondConfig
 from nthlayer_workers.respond.context_store import (
     incident_context_from_dict,
@@ -36,6 +45,9 @@ from nthlayer_workers.respond.worker_helpers import (
     open_from_breach,
     open_from_snapshot,
 )
+
+if TYPE_CHECKING:
+    from nthlayer_workers.respond.safe_actions.registry import SafeActionRegistry
 
 logger = structlog.get_logger(__name__)
 
@@ -74,6 +86,89 @@ _CASE_RESOLUTION_BY_STATUS = {
     409: CASE_ALREADY_RESOLVED,
     404: CASE_NO_CASE,
 }
+
+
+# IncidentContext.metadata keys for the approval path [opensrm-zcup].
+# APPROVAL_EXECUTION: the approved action's run, {"state", "approval_id",
+# "approved_by", "action", "target", "started_at", "detail", "outcome"}.
+# "started" is written to core BEFORE the handler is called; restored with no
+# result, it means the run may have happened, and it is never repeated.
+APPROVAL_EXECUTION = "approval_execution"
+EXECUTION_STARTED = "started"
+EXECUTION_SUCCEEDED = "succeeded"
+EXECUTION_FAILED = "failed"
+EXECUTION_INTERRUPTED = "interrupted"
+# APPROVAL_DECISION: how a waiting incident left AWAITING_APPROVAL without a
+# successful run, {"decision", "reason", ...}.
+APPROVAL_DECISION = "approval_decision"
+# The approval seen while RESPOND_APPROVED_ACTIONS was off, logged once.
+APPROVAL_SEEN_DISABLED = "approval_seen_while_disabled"
+# The remediation verdict's outcome after a successful run, written through
+# POST /verdicts/{id}/outcome: written, pending (try again next cycle), or
+# target_missing (core no longer holds the verdict).
+OUTCOME_WRITTEN = "written"
+OUTCOME_PENDING = "pending"
+OUTCOME_TARGET_MISSING = "target_missing"
+# Not written: the remediation verdict was overridden while the action ran.
+OUTCOME_REJECTED_DURING_RUN = "rejected_during_run"
+
+# Operator switch for running approved actions, read once at construction.
+# Default off: an approved proposal then waits, as it did before.
+APPROVED_ACTIONS_ENV = "RESPOND_APPROVED_ACTIONS"
+
+
+# What an escalation's verdict says happened to the action, by reason.
+# Any reason not listed escalated before the handler was called.
+_ESCALATION_SUMMARY = {
+    "execution_failed": "approved action failed",
+    "execution_interrupted": "approved action may have run",
+    "rejected_during_run": "approved action ran, then was rejected",
+}
+
+
+def _escalation_summary(reason: str, action: str | None, target: str | None) -> str:
+    """The escalation verdict's one-line summary."""
+    if reason.startswith("remediation_outcome_"):
+        what = "remediation settled outside the approval path"
+    else:
+        what = _ESCALATION_SUMMARY.get(reason, "approved action not run")
+    subject = f": {action} on {target}" if action and target else ""
+    return f"{what} ({reason}){subject}"
+
+
+def _env_flag(name: str) -> bool:
+    """On only for an explicit 1/true/yes/on."""
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _cooldowns_from_state(raw: Any) -> dict[str, dict[str, float]]:
+    """The persisted cooldown map, keeping only well-formed entries."""
+    cooldowns: dict[str, dict[str, float]] = {}
+    if not isinstance(raw, dict):
+        return cooldowns
+    for name, targets in raw.items():
+        if not isinstance(name, str) or not isinstance(targets, dict):
+            continue
+        for target, stamp in targets.items():
+            if (
+                isinstance(target, str)
+                and isinstance(stamp, (int, float))
+                and not isinstance(stamp, bool)
+                and math.isfinite(stamp)
+            ):
+                cooldowns.setdefault(name, {})[target] = float(stamp)
+    return cooldowns
+
+
+def _outcome_write_pending(context: IncidentContext) -> bool:
+    """A successful run whose outcome has not reached core yet. Kept past
+    terminal retention, or the retry would be pruned with it."""
+    execution = context.metadata.get(APPROVAL_EXECUTION)
+    return (
+        isinstance(execution, dict)
+        and execution.get("state") == EXECUTION_SUCCEEDED
+        and execution.get("outcome") == OUTCOME_PENDING
+    )
 
 
 def _case_id(context: IncidentContext) -> str:
@@ -178,6 +273,15 @@ class RespondModule:
     _agents: dict | None = None
     _coordinator: Coordinator | None = None
 
+    # Run approved actions (RESPOND_APPROVED_ACTIONS, default off).
+    execute_approved_actions: bool = field(
+        default_factory=lambda: _env_flag(APPROVED_ACTIONS_ENV)
+    )
+    # Safe-action cooldowns, {action: {target: epoch seconds}}, persisted in
+    # component_state. The registry is built lazily over this same dict.
+    _cooldowns: dict[str, dict[str, float]] = field(default_factory=dict)
+    _registry: SafeActionRegistry | None = None
+
     @property
     def name(self) -> str:
         # Single-module form for v1.5. If the spec's planned split into
@@ -192,6 +296,9 @@ class RespondModule:
         if state is None:
             return
         self._cursors = Cursors.from_dict(state.get("cursors") or {})
+        # In place: a registry built before restore holds this dict.
+        self._cooldowns.clear()
+        self._cooldowns.update(_cooldowns_from_state(state.get("cooldowns")))
         for incident_id, raw in (state.get("incidents") or {}).items():
             try:
                 self._incidents[incident_id] = incident_context_from_dict(raw)
@@ -209,6 +316,7 @@ class RespondModule:
         """
         await self._ingest_triggers()
         await self._drive_active_incidents()
+        await self._settle_approvals()
         await self._resolve_cases_of_resolved_incidents()
 
     # ------------------------------------------------------------------ #
@@ -268,7 +376,13 @@ class RespondModule:
             AgentRole.REMEDIATION: RemediationAgent(
                 self.config.model, self.config.max_tokens, None, agent_config,
                 timeout=self.config.remediation_timeout,
-                safe_action_registry=None,  # P3-E.3 wires the registry
+                # Deliberately None, even with RESPOND_APPROVED_ACTIONS on:
+                # with no registry the agent forces requires_human_approval
+                # and never runs an action itself, so in worker mode every
+                # proposal waits for a person, requires_approval: false ones
+                # included. Approved actions run in _settle_approvals, over
+                # the worker's own registry [opensrm-zcup].
+                safe_action_registry=None,
                 **kwargs,
             ),
         }
@@ -599,6 +713,388 @@ class RespondModule:
                 error=result.error,
             )
 
+    # ------------------------------------------------------------------ #
+    # Approval [opensrm-zcup]                                               #
+    # ------------------------------------------------------------------ #
+
+    async def _settle_approvals(self) -> None:
+        """Act on the human decision for each incident awaiting approval.
+
+        The decision is read from core each cycle (see ``approval.py``): an
+        override of the remediation verdict rejects, an ``approval`` child
+        approves, and reject wins. A failed read waits for the next cycle.
+
+        - Reject: the incident escalates. The Bench has already recorded the
+          override and resolved the case, so nothing is written here.
+        - Approve, with RESPOND_APPROVED_ACTIONS off: the incident keeps
+          waiting, as before this path existed.
+        - Approve, with it on: the action runs (``_run_approved``).
+        - The remediation verdict settled some other way (an outcome other
+          than pending): escalate, a person decides.
+
+        Also retries, for incidents already resolved by a run, the outcome
+        write that could not reach core.
+        """
+        for context in list(self._incidents.values()):
+            try:
+                if context.state == IncidentState.RESOLVED:
+                    await self._write_run_outcome(context)
+                elif context.state == IncidentState.AWAITING_APPROVAL:
+                    await self._settle_approval(context)
+            except Exception:  # noqa: BLE001
+                # Unexpected: the client does not raise and the handler call
+                # is guarded. Leave the incident as it is for the next cycle.
+                logger.exception("respond_approval_settle_failed", incident_id=context.id)
+
+    async def _settle_approval(self, context: IncidentContext) -> None:
+        execution = context.metadata.get(APPROVAL_EXECUTION)
+        if isinstance(execution, dict):
+            # A run was started for this incident: whatever its record says,
+            # the handler is never called again. Normally the incident left
+            # AWAITING_APPROVAL in the same step; it is still here only when
+            # something raised in between, or after a restart.
+            state = execution.get("state")
+            if state == EXECUTION_STARTED:
+                # Restored with a run started and no result: the handler may
+                # have run. A person decides.
+                execution["state"] = EXECUTION_INTERRUPTED
+                await self._escalate_approval(
+                    context, "execution_interrupted",
+                    approval_id=execution.get("approval_id"),
+                    approved_by=execution.get("approved_by"),
+                )
+            elif state == EXECUTION_SUCCEEDED:
+                self._leave_approval(context, IncidentState.RESOLVED)
+                await self._write_run_outcome(context)
+            else:
+                self._leave_approval(context, IncidentState.ESCALATED)
+            return
+        if not context.verdict_chain:
+            return
+        remediation_id = context.verdict_chain[-1]
+        read = await self._read_decision(context, remediation_id)
+        if read is not None:
+            await self._act_on_decision(context, remediation_id, read)
+
+    async def _read_decision(
+        self, context: IncidentContext, remediation_id: str
+    ) -> DecisionRead | None:
+        """The decision recorded in core, or None when it cannot be read."""
+        verdict = await self.client.get_verdict(remediation_id)
+        if not verdict.ok or not isinstance(verdict.data, dict):
+            logger.warning(
+                "respond_approval_read_failed", incident_id=context.id,
+                verdict_id=remediation_id, status_code=verdict.status_code,
+                error=verdict.error,
+            )
+            return None
+        if not is_remediation(verdict.data):
+            # The chain's newest verdict is not the proposal (its submission
+            # failed), so there is nothing a person could have decided on.
+            logger.debug(
+                "respond_approval_no_remediation_verdict", incident_id=context.id,
+                verdict_id=remediation_id,
+            )
+            return None
+        descendants = await self.client.get_descendants(remediation_id)
+        if not descendants.ok or not isinstance(descendants.data, list):
+            logger.warning(
+                "respond_approval_read_failed", incident_id=context.id,
+                verdict_id=remediation_id, status_code=descendants.status_code,
+                error=descendants.error,
+            )
+            return None
+        return read_decision(remediation_id, verdict.data, descendants.data)
+
+    async def _act_on_decision(
+        self, context: IncidentContext, remediation_id: str, read: DecisionRead
+    ) -> None:
+        if read.decision == Decision.WAIT:
+            return
+        if read.decision == Decision.REJECT:
+            context.metadata[APPROVAL_DECISION] = {
+                "decision": "rejected", "remediation_id": remediation_id,
+            }
+            self._leave_approval(context, IncidentState.ESCALATED)
+            logger.info(
+                "respond_approval_rejected", incident_id=context.id,
+                remediation_id=remediation_id,
+            )
+            return
+        if read.decision == Decision.SETTLED:
+            await self._escalate_approval(
+                context, f"remediation_outcome_{read.outcome_status or 'unreadable'}",
+            )
+            return
+        if not self.execute_approved_actions:
+            if context.metadata.get(APPROVAL_SEEN_DISABLED) != read.approval_id:
+                context.metadata[APPROVAL_SEEN_DISABLED] = read.approval_id
+                logger.info(
+                    "respond_approval_execution_disabled", incident_id=context.id,
+                    approval_id=read.approval_id, approved_by=read.approved_by,
+                    switch=APPROVED_ACTIONS_ENV,
+                )
+            return
+        await self._run_approved(context, remediation_id, read)
+
+    async def _run_approved(
+        self, context: IncidentContext, remediation_id: str, read: DecisionRead
+    ) -> None:
+        """Run the approved action, once.
+
+        Refused before anything runs, escalating: no action or target, an
+        action the registry does not hold, a stub binding (a stub's success
+        is not an execution), or a cooldown still running.
+
+        Otherwise, in order: write an execution-started marker to core, read
+        the decision again (an override since the first read wins), call the
+        handler. If the marker cannot be written nothing runs and the
+        incident waits. A run whose handler returns success true resolves
+        the incident and confirms the remediation verdict's outcome; any
+        other result escalates and leaves that outcome pending.
+        """
+        approval = {"approval_id": read.approval_id, "approved_by": read.approved_by}
+        remediation = context.remediation
+        action = remediation.proposed_action if remediation else None
+        target = remediation.target if remediation else None
+        if remediation is None or not action or not target:
+            await self._escalate_approval(context, "no_proposed_action", **approval)
+            return
+        registry = self._ensure_registry()
+        try:
+            safe_action = registry.get(action)
+        except KeyError:
+            await self._escalate_approval(context, "unknown_action", **approval)
+            return
+        if safe_action.stub:
+            await self._escalate_approval(context, "stub_binding", **approval)
+            return
+        if not registry.check_cooldown(action, target):
+            await self._escalate_approval(context, "cooldown", **approval)
+            return
+
+        execution = {
+            "state": EXECUTION_STARTED,
+            **approval,
+            "remediation_id": remediation_id,
+            "action": action,
+            "target": target,
+            "started_at": datetime.now(UTC).isoformat(),
+        }
+        context.metadata[APPROVAL_EXECUTION] = execution
+        saved = await self.client.put_component_state(self.name, await self.get_state())
+        if not saved.ok:
+            del context.metadata[APPROVAL_EXECUTION]
+            logger.warning(
+                "respond_approval_marker_write_failed", incident_id=context.id,
+                status_code=saved.status_code, error=saved.error,
+            )
+            return
+
+        again = await self._read_decision(context, remediation_id)
+        if again is None or again.decision != Decision.APPROVE:
+            # Nothing ran. Core still holds the marker until the next save; a
+            # restart before then escalates, which is the safe reading.
+            del context.metadata[APPROVAL_EXECUTION]
+            if again is not None:
+                await self._act_on_decision(context, remediation_id, again)
+            return
+
+        try:
+            result = await registry.execute(action, target, context)
+        except Exception as exc:  # noqa: BLE001
+            result = {"success": False, "detail": f"{type(exc).__name__}: {exc}"}
+        detail = str(result.get("detail", ""))
+        if result.get("success") is not True:
+            execution.update(state=EXECUTION_FAILED, detail=detail)
+            await self._escalate_approval(context, "execution_failed", detail=detail, **approval)
+            return
+
+        execution.update(state=EXECUTION_SUCCEEDED, detail=detail, outcome=OUTCOME_PENDING)
+        remediation.executed = True
+        remediation.execution_result = detail
+        # State first: if the verdict submission raises, the incident has
+        # already left AWAITING_APPROVAL and the action cannot run again.
+        self._leave_approval(context, IncidentState.RESOLVED)
+        who = read.approved_by or "unknown producer"
+        await self._emit_approval_verdict(
+            context, judgment_action="approve", confidence=1.0,
+            summary=f"executed: {action} on {target}",
+            reasoning=f"{who} approved {action} on {target} ({read.approval_id}): {detail}",
+            **approval,
+        )
+        logger.info(
+            "respond_approval_executed", incident_id=context.id, action=action,
+            target=target, approval_id=read.approval_id, approved_by=read.approved_by,
+        )
+        await self._write_run_outcome(context)
+
+    async def _write_run_outcome(self, context: IncidentContext) -> None:
+        """Confirm the remediation verdict's outcome after a successful run.
+
+        First reads the verdict again: a person may have rejected it while
+        the action ran (a webhook with retries and ``verify_after`` takes
+        minutes). Core accepts an outcome over an override, and the newer
+        one would be in effect, so a reject is never overwritten: the
+        incident escalates instead, with the outcome left as the override.
+        Core's outcome route has no "only if still pending" check, so an
+        override landing between this read and the write is not caught.
+
+        ``POST /verdicts/{id}/outcome`` writes core's ``out-<id>`` child; a
+        409 means that child exists already (an earlier attempt whose answer
+        was lost). Any other failure is tried again next cycle.
+        """
+        if not _outcome_write_pending(context):
+            return
+        execution = context.metadata[APPROVAL_EXECUTION]
+        remediation_id = execution["remediation_id"]
+        current = await self.client.get_verdict(remediation_id)
+        if current.status_code == 404:
+            execution["outcome"] = OUTCOME_TARGET_MISSING
+            logger.warning(
+                "respond_approval_outcome_target_missing", incident_id=context.id,
+                verdict_id=remediation_id,
+            )
+            return
+        if not current.ok or not isinstance(current.data, dict):
+            logger.warning(
+                "respond_approval_outcome_read_failed", incident_id=context.id,
+                verdict_id=remediation_id, status_code=current.status_code,
+                error=current.error,
+            )
+            return
+        derived = current.data.get("derived")
+        if isinstance(derived, dict) and derived.get("reversed") is True:
+            execution["outcome"] = OUTCOME_REJECTED_DURING_RUN
+            await self._escalate_approval(
+                context, "rejected_during_run", detail=execution.get("detail"),
+                approval_id=execution.get("approval_id"),
+                approved_by=execution.get("approved_by"),
+            )
+            return
+        result = await self.client.resolve_outcome(remediation_id, {
+            "outcome_status": "confirmed",
+            "resolution": f"executed {execution['action']} on {execution['target']}",
+            "reasoning": (
+                f"approved by {execution.get('approved_by') or 'unknown producer'}"
+                f" in {execution.get('approval_id')}: {execution.get('detail', '')}"
+            ),
+        })
+        if result.ok or result.status_code == 409:
+            execution["outcome"] = OUTCOME_WRITTEN
+        elif result.status_code == 404:
+            execution["outcome"] = OUTCOME_TARGET_MISSING
+            logger.warning(
+                "respond_approval_outcome_target_missing", incident_id=context.id,
+                verdict_id=remediation_id,
+            )
+        else:
+            logger.warning(
+                "respond_approval_outcome_write_failed", incident_id=context.id,
+                verdict_id=remediation_id, status_code=result.status_code,
+                error=result.error,
+            )
+
+    async def _escalate_approval(
+        self,
+        context: IncidentContext,
+        reason: str,
+        *,
+        approval_id: str | None = None,
+        approved_by: str | None = None,
+        detail: str | None = None,
+    ) -> None:
+        """Move the incident to ESCALATED, recording why in a verdict.
+
+        From AWAITING_APPROVAL, or from RESOLVED when a reject is found to
+        have landed while the action ran (``rejected_during_run``). The
+        verdict's summary says whether the action ran.
+        """
+        context.metadata[APPROVAL_DECISION] = {
+            "decision": "escalated", "reason": reason,
+            "approval_id": approval_id, "detail": detail,
+        }
+        # State first, as in _run_approved: a raise below leaves the
+        # incident escalated, not waiting to be acted on again.
+        self._leave_approval(context, IncidentState.ESCALATED)
+        remediation = context.remediation
+        action = remediation.proposed_action if remediation else None
+        target = remediation.target if remediation else None
+        await self._emit_approval_verdict(
+            context, judgment_action="escalate", confidence=0.0,
+            summary=_escalation_summary(reason, action, target),
+            reasoning=f"{reason}: {detail}" if detail else reason,
+            approval_id=approval_id, approved_by=approved_by,
+        )
+        logger.warning(
+            "respond_approval_escalated", incident_id=context.id, reason=reason,
+            approval_id=approval_id,
+        )
+
+    async def _emit_approval_verdict(
+        self,
+        context: IncidentContext,
+        *,
+        judgment_action: str,
+        confidence: float,
+        summary: str,
+        reasoning: str,
+        approval_id: str | None,
+        approved_by: str | None,
+    ) -> None:
+        """Submit a remediation verdict recording what the approval led to.
+
+        Child of the approval verdict when there is one, else of the chain's
+        newest verdict. Its metadata names the action as ``approved_action``,
+        not ``proposed_action``, so the Bench does not offer to reject it as
+        a fresh proposal.
+        """
+        from nthlayer_common.verdicts import create as verdict_create
+
+        from nthlayer_workers.respond.verdict_submission import submit_verdict_to_core
+
+        remediation = context.remediation
+        v = verdict_create(
+            subject={
+                "type": "remediation",
+                "ref": context.id,
+                "summary": summary,
+                "service": context.service,
+            },
+            judgment={"action": judgment_action, "confidence": confidence, "reasoning": reasoning},
+            producer={"system": "nthlayer-respond", "instance": "approval"},
+            metadata={"custom": {
+                "approved_action": remediation.proposed_action if remediation else None,
+                "target": remediation.target if remediation else None,
+                "approved_by": approved_by,
+                "approval_id": approval_id,
+            }},
+        )
+        v.verdict_type = "remediation"
+        v.service = context.service
+        parent = approval_id or (context.verdict_chain[-1] if context.verdict_chain else None)
+        v.lineage.context = list(context.trigger_verdict_ids)
+        v.lineage.parent = parent
+        v.parent_ids = [parent] if parent else list(context.trigger_verdict_ids)
+        if await submit_verdict_to_core(self.client, v, deployment_id=self.deployment_id):
+            context.verdict_chain.append(v.id)
+
+    @staticmethod
+    def _leave_approval(context: IncidentContext, state: IncidentState) -> None:
+        context.state = state
+        context.updated_at = datetime.now(UTC).isoformat()
+
+    def _ensure_registry(self) -> SafeActionRegistry:
+        """The worker's safe-action registry, its cooldowns in ``_cooldowns``."""
+        if self._registry is None:
+            from nthlayer_workers.respond.safe_actions.actions import register_builtin_actions
+            from nthlayer_workers.respond.safe_actions.registry import SafeActionRegistry
+
+            registry = SafeActionRegistry(cooldowns=self._cooldowns)
+            register_builtin_actions(registry)
+            self._registry = registry
+        return self._registry
+
     async def _resolve_cases_of_resolved_incidents(self) -> None:
         """Resolve, in core, the case of each incident that reached RESOLVED.
 
@@ -701,9 +1197,10 @@ class RespondModule:
         retention = self.config.terminal_retention_seconds
         return {
             "cursors": self._cursors.to_dict(),
+            "cooldowns": {name: dict(targets) for name, targets in self._cooldowns.items()},
             "incidents": {
                 inc_id: incident_context_to_dict(ctx)
                 for inc_id, ctx in self._incidents.items()
-                if not _is_terminal_and_aged(ctx, retention)
+                if not _is_terminal_and_aged(ctx, retention) or _outcome_write_pending(ctx)
             },
         }

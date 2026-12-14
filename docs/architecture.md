@@ -800,7 +800,22 @@ consistent with core lineage, avoids dangling `parent_ids`).
 
 `worker.py` — P3-E.1 implemented. `RespondModule(WorkerModule)`:
 `process_cycle()` = `_ingest_triggers` → `_drive_active_incidents` →
-`_resolve_cases_of_resolved_incidents`. The last resolves, in core
+`_settle_approvals` → `_resolve_cases_of_resolved_incidents`.
+`_settle_approvals` (opensrm-zcup) reads, for each AWAITING_APPROVAL
+incident, the decision under its remediation verdict (`approval.py`
+`read_decision`: `derived.reversed` → reject, an `approval` child with
+`judgment.action` `approve` → approve, reject wins, an outcome other than
+pending → escalate). Reject escalates and writes nothing. Approve runs the
+action only with `RESPOND_APPROVED_ACTIONS` on: refused (escalate) for no
+action, an unknown action, a `stub` binding or a running cooldown; else
+marker to core (`put_component_state`), re-read, handler. Success resolves
+the incident, submits a remediation verdict under the approval (custom
+`approved_action`, not `proposed_action`) and confirms the remediation
+verdict's outcome via `POST /verdicts/{id}/outcome` (retried each cycle
+until written; 409 = already written). Failure escalates and leaves the
+outcome pending. A restored `started` marker escalates without rerunning.
+Cooldowns live in `_cooldowns`, persisted as `cooldowns` in the state.
+`_resolve_cases_of_resolved_incidents` resolves, in core
 (`PUT /cases/{id}/resolve`), the case of each incident that reached
 RESOLVED, with the incident's last verdict as the resolution
 (opensrm-j9io). ESCALATED, FAILED and AWAITING_APPROVAL leave the case
@@ -976,8 +991,9 @@ Per-agent subclasses (`triage.py`, `investigation.py`,
   appends Phase 2 updates (`.extend`) rather than replacing Phase 1.
 - **RemediationAgent**: `role=REMEDIATION`, `default_timeout=30`,
   `response_model=RemediationResponse` (P3-E.2). Constructor accepts
-  `safe_action_registry: SafeActionRegistry | None` (None = worker
-  mode pending P3-E.3). **Approval ratchet** —
+  `safe_action_registry: SafeActionRegistry | None` (None in worker
+  mode, deliberately: every proposal then waits for a person; approved
+  actions run in the worker's `_settle_approvals`, opensrm-zcup). **Approval ratchet** —
   `registry.requires_approval=True` can never be downgraded by model.
   Rejects hallucinated actions (not in registry) →
   `proposed_action=None` + `requires_human_approval=True`.

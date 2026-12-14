@@ -1,0 +1,117 @@
+"""The human decision on a remediation proposal, read from core [opensrm-zcup].
+
+When respond's remediation step proposes an action, the incident waits in
+AWAITING_APPROVAL. A person decides in the Bench, which records the decision
+in core as a child of the remediation verdict:
+
+- **Reject** is an override (``POST /verdicts/{id}/override``, opensrm-5rjv).
+  Core writes ``override-<id>`` naming the remediation verdict by
+  ``reverses``, and reads of the remediation verdict carry
+  ``derived.reversed = true``.
+- **Approve** is a verdict of type ``approval`` whose ``parent_ids`` name the
+  remediation verdict and whose ``judgment.action`` is ``approve``. Not an
+  override: core counts every override as a reversal, so approvals would
+  inflate the reversal-rate SLO.
+
+``read_decision`` is the pure half: given the remediation verdict and its
+descendants as core returns them, what has been decided. Reject wins over
+approve: if both exist, the action does not run.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any
+
+REMEDIATION = "remediation"
+APPROVAL = "approval"
+APPROVE = "approve"
+PENDING = "pending"
+
+
+class Decision(StrEnum):
+    """What the remediation verdict's children say."""
+
+    WAIT = "wait"            # nothing decided yet
+    REJECT = "reject"        # overridden: do not run the action
+    APPROVE = "approve"      # an approval child and still pending
+    SETTLED = "settled"      # an outcome other than pending, and not a reject
+
+
+@dataclass(frozen=True)
+class DecisionRead:
+    decision: Decision
+    # The approval child, when the decision is APPROVE.
+    approval_id: str | None = None
+    # Who wrote the approval: its producer.system (any producer is accepted
+    # and recorded; core has no auth, so checking it would add no security).
+    approved_by: str | None = None
+    # The outcome status in effect, when the decision is SETTLED.
+    outcome_status: str | None = None
+
+
+def _str(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def is_remediation(verdict: dict) -> bool:
+    """A remediation verdict, by its wire ``type`` or its subject type."""
+    subject = verdict.get("subject")
+    subject_type = subject.get("type") if isinstance(subject, dict) else None
+    return REMEDIATION in (verdict.get("type"), subject_type)
+
+
+def _outcome_status(verdict: dict) -> Any:
+    """The status of the outcome in effect. No ``outcome`` (or no status in
+    it) is pending, as common's ``from_dict`` and core's override check read
+    it (nthlayer-core CLAUDE.md rule 3)."""
+    outcome = verdict.get("outcome")
+    if outcome is None:
+        return PENDING
+    if not isinstance(outcome, dict):
+        return None
+    return outcome.get("status", PENDING)
+
+
+def _is_approval_of(child: Any, remediation_id: str) -> bool:
+    if not isinstance(child, dict) or _str(child.get("id")) is None:
+        return False
+    if child.get("type") != APPROVAL:
+        return False
+    parents = child.get("parent_ids")
+    if not isinstance(parents, list) or remediation_id not in parents:
+        return False
+    judgment = child.get("judgment")
+    return isinstance(judgment, dict) and judgment.get("action") == APPROVE
+
+
+def _approval_order(child: dict) -> tuple[str, str]:
+    created = child.get("created_at")
+    return (created if isinstance(created, str) else "", child["id"])
+
+
+def read_decision(remediation_id: str, verdict: dict, descendants: list) -> DecisionRead:
+    """What has been decided about remediation verdict ``remediation_id``.
+
+    ``verdict`` is that verdict as core reads it (``GET /verdicts/{id}``,
+    with its derived outcome); ``descendants`` is ``GET
+    /verdicts/{id}/descendants``. The earliest approval child is the one
+    acted on.
+    """
+    derived = verdict.get("derived")
+    if isinstance(derived, dict) and derived.get("reversed") is True:
+        return DecisionRead(Decision.REJECT)
+    status = _outcome_status(verdict)
+    if status != PENDING:
+        return DecisionRead(
+            Decision.SETTLED, outcome_status=status if isinstance(status, str) else None,
+        )
+    approvals = [c for c in descendants if _is_approval_of(c, remediation_id)]
+    if not approvals:
+        return DecisionRead(Decision.WAIT)
+    approval = min(approvals, key=_approval_order)
+    producer = approval.get("producer")
+    approved_by = _str(producer.get("system")) if isinstance(producer, dict) else None
+    return DecisionRead(
+        Decision.APPROVE, approval_id=approval["id"], approved_by=approved_by,
+    )

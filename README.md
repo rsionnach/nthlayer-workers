@@ -59,7 +59,7 @@ Multi-agent incident-response coordinator. 30 s cycle. Trigger ingestion is **si
 - **Primary trigger:** `correlation_snapshot` assessments (with cursor `snapshot_after`).
 - **Fallback:** `quality_breach` verdicts older than `fallback_threshold_seconds` with no associated snapshot — used when correlate is degraded.
 
-Pipeline: `[TRIAGE] → [INVESTIGATION, COMMUNICATION] → [REMEDIATION] → [COMMUNICATION]`. Each step is an Instructor-backed agent producing a verdict; `AWAITING_APPROVAL` is the worker-mode pause point (resumption is P3-E.3 work). Per-step `asyncio.wait_for(step_timeout_seconds)`. The first incident verdict's `parent_ids` are the trigger verdict IDs — that's the cross-module lineage bridge.
+Pipeline: `[TRIAGE] → [INVESTIGATION, COMMUNICATION] → [REMEDIATION] → [COMMUNICATION]`. Each step is an Instructor-backed agent producing a verdict; `AWAITING_APPROVAL` is the worker-mode pause point; respond reads the Bench's approve or reject from core each cycle and runs an approved action only with `RESPOND_APPROVED_ACTIONS` on (default off; see `docs/upgrading-5.0.md`, "5.4"). Per-step `asyncio.wait_for(step_timeout_seconds)`. The first incident verdict's `parent_ids` are the trigger verdict IDs — that's the cross-module lineage bridge.
 
 State (`{cursors, incidents}`) persisted to `component_state`. Terminal incidents pruned after 24 h.
 

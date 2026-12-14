@@ -28,29 +28,51 @@ class SafeAction:
     cooldown_seconds: int
     handler: Callable             # async (target, context, **kwargs) -> dict
     blast_radius_check: Callable | None = None  # (target, topology_dict) -> bool
+    # True when the handler only logs what it would do (``binding: stub`` in
+    # the policy). A stub's success is not an execution: the worker never
+    # runs one for an approved action [opensrm-zcup].
+    stub: bool = False
 
 
 class SafeActionRegistry:
-    """Closed registry of safe actions with SQLite-backed cooldown tracking.
+    """Closed registry of safe actions with cooldown tracking.
 
     Actions are registered at startup.  Unknown names fail with KeyError at
     both get() and execute() time — no runtime eval of arbitrary names.
+
+    Cooldowns are kept in one of two places. With ``cooldown_store_path``
+    (the respond CLI) they are a local SQLite file. Without one (the worker)
+    they are the ``cooldowns`` mapping, ``{action name: {target: epoch
+    seconds}}``, which the registry updates in place and its owner persists:
+    the worker keeps it in respond's component_state in core, so a restart
+    does not forget a recent execution [opensrm-zcup].
     """
 
-    def __init__(self, cooldown_store_path: str) -> None:
+    def __init__(
+        self,
+        cooldown_store_path: str | None = None,
+        *,
+        cooldowns: dict[str, dict[str, float]] | None = None,
+    ) -> None:
+        if cooldown_store_path is not None and cooldowns is not None:
+            raise ValueError("pass cooldown_store_path or cooldowns, not both")
         self._actions: dict[str, SafeAction] = {}
         self._db_path = cooldown_store_path
         self._lock = threading.Lock()
-        self._conn = sqlite3.connect(cooldown_store_path, check_same_thread=False)
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA busy_timeout=5000")
-        self._init_db()
+        self._conn: sqlite3.Connection | None = None
+        self._cooldowns = cooldowns if cooldowns is not None else {}
+        if cooldown_store_path is not None:
+            self._conn = sqlite3.connect(cooldown_store_path, check_same_thread=False)
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA busy_timeout=5000")
+            self._init_db()
 
     # ------------------------------------------------------------------ #
     # DB                                                                   #
     # ------------------------------------------------------------------ #
 
     def _init_db(self) -> None:
+        assert self._conn is not None
         with self._lock:
             self._conn.execute(
                 """
@@ -65,6 +87,9 @@ class SafeActionRegistry:
             self._conn.commit()
 
     def _record_execution(self, name: str, target: str) -> None:
+        if self._conn is None:
+            self._cooldowns.setdefault(name, {})[target] = time.time()
+            return
         with self._lock:
             self._conn.execute(
                 """
@@ -77,6 +102,8 @@ class SafeActionRegistry:
             self._conn.commit()
 
     def _last_executed_at(self, name: str, target: str) -> float | None:
+        if self._conn is None:
+            return self._cooldowns.get(name, {}).get(target)
         with self._lock:
             row = self._conn.execute(
                 "SELECT executed_at FROM cooldown_log WHERE action_name=? AND target=?",
