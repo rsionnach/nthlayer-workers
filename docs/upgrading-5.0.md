@@ -65,6 +65,36 @@ If you query core for these verdicts yourself, read `metadata.custom.<key>`
 and `subject.summary`, and fall back to `data.<key>` (and `data.summary` /
 `data.reason`) for verdicts written before the upgrade.
 
+## 5.4: respond acts on the Bench's decision for a waiting proposal
+
+An incident in `AWAITING_APPROVAL` used to wait until it aged out. Respond
+now reads the decision recorded in core under the remediation verdict, each
+cycle (opensrm-zcup):
+
+- **Reject** (the Bench's override, `override-<remediation id>`): the
+  incident escalates. Nothing is written; the Bench resolved the case.
+- **Approve** (a child of type `approval` with `judgment.action` `approve`,
+  from any producer, recorded): with `RESPOND_APPROVED_ACTIONS` **off** (the
+  default) the incident keeps waiting, as before. With it on, the action
+  runs once and, on success, the incident resolves and the remediation
+  verdict's outcome is confirmed (`POST /verdicts/{id}/outcome`).
+  Reject wins over approve, and the override is read again just before the
+  handler is called.
+- An action with a `binding: stub` policy entry is never run for an approval
+  (a stub's success is not an execution): the incident escalates. So does an
+  action the registry does not know, one in cooldown, a handler that fails,
+  and a remediation verdict whose outcome was settled some other way.
+- Respond writes an execution-started marker to its component_state before
+  calling the handler. Restored with no result, the run is not repeated:
+  the incident escalates.
+- Safe-action cooldowns are kept in respond's component_state under
+  `cooldowns`, so a restart does not forget a recent run.
+- The remediation agent still gets no registry in worker mode, so every
+  proposal waits for a person, `requires_approval: false` ones included.
+
+A webhook binding also needs `NTHLAYER_WEBHOOK_ALLOWLIST` to name its host;
+without it the call fails closed and the incident escalates.
+
 ## 5.1: autonomy_change breaches are causes only, with nthlayer-core 4.2.0
 
 An `autonomy_change` names its breaches as `cause` relations only; its

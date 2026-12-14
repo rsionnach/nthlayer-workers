@@ -116,8 +116,10 @@ def register_builtin_actions(registry: SafeActionRegistry) -> None:
 
         if binding and binding != "stub":
             handler = _make_webhook_handler(binding)
+            stub = False
         elif name in _HANDLERS:
             handler = _HANDLERS[name]
+            stub = True
         else:
             logger.warning("Safe action %r has no binding or stub handler — skipping", name)
             continue
@@ -129,6 +131,7 @@ def register_builtin_actions(registry: SafeActionRegistry) -> None:
             requires_approval=spec.get("requires_approval", True),
             cooldown_seconds=spec.get("cooldown_seconds", 300),
             handler=handler,
+            stub=stub,
         ))
 
 

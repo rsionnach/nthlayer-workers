@@ -97,8 +97,13 @@ verdict chain, or make module composition impossible.
     `registry.requires_approval=True` can never be downgraded by the
     model. Hallucinated actions (not in registry) → `proposed_action=None`
     + `requires_human_approval=True` + warning logged. The
-    None-registry path (worker mode pending P3-E.3) preserves the
-    proposal but forces `requires_human_approval=True`.
+    None-registry path preserves the proposal but forces
+    `requires_human_approval=True`. Worker mode keeps the agent on that
+    path deliberately, so every proposal waits for a person: approved
+    actions run in `RespondModule._settle_approvals` over the worker's own
+    registry, only with `RESPOND_APPROVED_ACTIONS` on (default off), never
+    for a `binding: stub` action, and never twice (an execution-started
+    marker reaches core before the handler is called) [opensrm-zcup].
 
 11. **YAML prompt files are data contracts only — no logic.** Schema
     defined once, used in prompt loader and parser
