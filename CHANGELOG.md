@@ -6,6 +6,13 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.3.9](https://github.com/rsionnach/nthlayer-workers/compare/v5.3.8...v5.3.9) (2026-12-14)
+
+
+### Bug Fixes
+
+* correlate's event store compares instants (opensrm-ffpk) ([70a5bbd](https://github.com/rsionnach/nthlayer-workers/commit/70a5bbd70c090d71c386d1507341df174627fceb))
+
 ## [5.3.8](https://github.com/rsionnach/nthlayer-workers/compare/v5.3.7...v5.3.8) (2026-12-14)
 
 
