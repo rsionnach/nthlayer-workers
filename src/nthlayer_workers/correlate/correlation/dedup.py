@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import datetime
 
+from nthlayer_workers.correlate.timestamps import parse_aware
 from nthlayer_workers.correlate.types import SitRepEvent
 
 
@@ -24,34 +26,29 @@ def deduplicate(events: list[SitRepEvent]) -> list[SitRepEvent]:
     """
     seen: dict[str, SitRepEvent] = {}
     counts: dict[str, int] = {}
-    first_ts: dict[str, str] = {}
-    last_ts: dict[str, str] = {}
+    # Earliest and latest instant per key, compared parsed, not as text:
+    # Z, +00:00 and other offsets sort wrongly as strings [opensrm-o7kk].
+    # A timestamp that does not parse moves neither.
+    span: dict[str, tuple[datetime, datetime]] = {}
 
     for event in events:
         key = _dedup_key(event)
         if key not in seen:
             seen[key] = event
             counts[key] = 1
-            first_ts[key] = event.timestamp
-            last_ts[key] = event.timestamp
         else:
             counts[key] += 1
-            if event.timestamp < first_ts[key]:
-                first_ts[key] = event.timestamp
-            if event.timestamp > last_ts[key]:
-                last_ts[key] = event.timestamp
+        at = parse_aware(event.timestamp)
+        if at is not None:
+            first, last = span.get(key, (at, at))
+            span[key] = (min(first, at), max(last, at))
 
     result = []
     for key, event in seen.items():
         if counts[key] > 1:
             # Add dedup metadata to payload (don't mutate original)
-            from datetime import datetime
-            try:
-                start = datetime.fromisoformat(first_ts[key].replace("Z", "+00:00"))
-                end = datetime.fromisoformat(last_ts[key].replace("Z", "+00:00"))
-                duration = (end - start).total_seconds()
-            except (ValueError, TypeError):
-                duration = 0.0
+            first, last = span.get(key, (None, None))
+            duration = (last - first).total_seconds() if first is not None else 0.0
 
             new_payload = dict(event.payload)
             new_payload["_dedup_count"] = counts[key]

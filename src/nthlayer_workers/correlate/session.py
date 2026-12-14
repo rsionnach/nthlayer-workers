@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from nthlayer_workers.correlate.timestamps import parse_aware
+from nthlayer_workers.correlate.timestamps import require_aware
 from nthlayer_workers.correlate.types import SitRepEvent
 
 
@@ -161,8 +161,8 @@ class SessionWindowManager:
         self._windows[domain] = SessionWindow(
             domain=domain,
             events=[],
-            opened_at=datetime.fromisoformat(metadata["opened_at"]),
-            last_event_at=datetime.fromisoformat(metadata["last_event_at"]),
+            opened_at=require_aware(metadata["opened_at"], "window opened_at"),
+            last_event_at=require_aware(metadata["last_event_at"], "window last_event_at"),
             has_trigger=metadata.get("has_trigger", False),
         )
 
@@ -183,7 +183,4 @@ def _parse_event_ts(event: SitRepEvent) -> datetime:
     """The event's timestamp as an aware datetime (naive read as UTC).
 
     Raises ValueError if it does not parse: a window cannot place it."""
-    parsed = parse_aware(event.timestamp)
-    if parsed is None:
-        raise ValueError(f"unparseable event timestamp: {event.timestamp!r}")
-    return parsed
+    return require_aware(event.timestamp, "event timestamp")

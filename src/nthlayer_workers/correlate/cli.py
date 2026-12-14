@@ -28,6 +28,7 @@ from nthlayer_workers.correlate.snapshot.generator import SnapshotBudget, Snapsh
 from nthlayer_workers.correlate.snapshot.model import ModelInterface
 from nthlayer_workers.correlate.state import StateMachine
 from nthlayer_workers.correlate.store.sqlite import SQLiteEventStore
+from nthlayer_workers.correlate.timestamps import require_aware
 from nthlayer_workers.correlate.types import AgentState, EventType, SitRepEvent
 
 logger = structlog.get_logger()
@@ -147,11 +148,15 @@ def replay_command(
 
         # Compute the actual time window from events for correlation
         if events:
-            timestamps = [e.timestamp for e in events]
-            start_ts = min(timestamps)
-            end_ts = max(timestamps)
+            # Earliest and latest by instant, not text [opensrm-o7kk]. The
+            # start keeps the event's own string, since the store compares
+            # stored strings; the end is re-serialised below because a buffer
+            # is added to it.
+            dated = [(require_aware(e.timestamp, "event timestamp"), e.timestamp)
+                     for e in events]
+            start_dt, start_ts = min(dated, key=lambda pair: pair[0])
+            end_dt, _ = max(dated, key=lambda pair: pair[0])
             # Add a buffer to ensure the window captures all events
-            end_dt = datetime.fromisoformat(end_ts.replace("Z", "+00:00"))
             end_buffered = (end_dt + timedelta(minutes=1)).isoformat()
 
             # Run correlation sub-steps manually (since engine uses datetime.now())
@@ -170,7 +175,6 @@ def replay_command(
                     enriched.append(event)
 
                 # Compute window minutes from the event spread
-                start_dt = datetime.fromisoformat(start_ts.replace("Z", "+00:00"))
                 window_minutes = max(
                     int((end_dt - start_dt).total_seconds() / 60) + 1,
                     5,
