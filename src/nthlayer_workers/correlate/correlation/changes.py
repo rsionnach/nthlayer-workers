@@ -114,7 +114,7 @@ def find_change_candidates(
 
         # Use the group's first event as reference time for "recent" lookback.
         # This is essential for replay with historical timestamps — without it,
-        # get_recent_changes uses datetime('now') and finds nothing.
+        # get_recent_changes looks back from the clock and finds nothing.
         reference_time = group.time_window[0]
 
         changes = list(

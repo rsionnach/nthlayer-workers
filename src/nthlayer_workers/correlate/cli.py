@@ -187,8 +187,9 @@ def replay_command(
                 topology_correlations = group_topology(temporal_groups, topology)
 
                 # Change candidate indexing
-                # Since get_recent_changes uses datetime('now'), we query the store
-                # directly for change events in our scenario window
+                # find_change_candidates anchors each lookback at its group's
+                # first event, not the clock, so a historical replay finds
+                # its changes
                 change_candidates_map = find_change_candidates(
                     store, temporal_groups, topology=topology,
                     window_minutes=window_minutes + 30,

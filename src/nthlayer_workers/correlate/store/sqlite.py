@@ -4,14 +4,17 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from nthlayer_workers.correlate.timestamps import parse_aware, require_aware
 from nthlayer_workers.correlate.types import EventType, SitRepEvent
 
 _SCHEMA_SQL = """\
 CREATE TABLE IF NOT EXISTS events (
     id TEXT PRIMARY KEY,
     timestamp TEXT NOT NULL,
+    ts_utc TEXT,
     source TEXT NOT NULL,
     type TEXT NOT NULL,
     service TEXT NOT NULL,
@@ -24,17 +27,28 @@ CREATE TABLE IF NOT EXISTS events (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
-CREATE INDEX IF NOT EXISTS idx_events_timestamp
-    ON events(timestamp DESC);
-CREATE INDEX IF NOT EXISTS idx_events_service_time
-    ON events(service, timestamp DESC);
-CREATE INDEX IF NOT EXISTS idx_events_type_time
-    ON events(type, timestamp DESC);
-CREATE INDEX IF NOT EXISTS idx_events_changes
-    ON events(type, service, timestamp DESC) WHERE type = 'change';
 CREATE INDEX IF NOT EXISTS idx_events_expiry
     ON events(created_at, ttl);
 """
+
+# Created after _ensure_ts_utc, since an events table written before
+# opensrm-ffpk has no ts_utc column until then. Each index on the raw
+# timestamp text is replaced by the same index on ts_utc.
+_TS_UTC_INDEX_SQL = """\
+DROP INDEX IF EXISTS idx_events_timestamp;
+DROP INDEX IF EXISTS idx_events_service_time;
+DROP INDEX IF EXISTS idx_events_type_time;
+DROP INDEX IF EXISTS idx_events_changes;
+CREATE INDEX IF NOT EXISTS idx_events_ts_utc
+    ON events(ts_utc DESC);
+CREATE INDEX IF NOT EXISTS idx_events_service_ts_utc
+    ON events(service, ts_utc DESC);
+CREATE INDEX IF NOT EXISTS idx_events_type_ts_utc
+    ON events(type, ts_utc DESC);
+CREATE INDEX IF NOT EXISTS idx_events_changes_ts_utc
+    ON events(type, service, ts_utc DESC) WHERE type = 'change';
+"""
+
 
 _FTS_SCHEMA_SQL = """\
 CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
@@ -43,6 +57,63 @@ CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
     tokenize='porter'
 );
 """
+
+
+def _utc_key(at: datetime) -> str:
+    """Fixed-width UTC text for an aware instant, so text order is time order.
+
+    ``YYYY-MM-DDTHH:MM:SS.ffffffZ``: every key is the same length with the
+    same separators, which is what makes SQL's text comparison of two keys
+    agree with comparing the instants [opensrm-ffpk].
+    """
+    naive = at.astimezone(UTC).replace(tzinfo=None)
+    return naive.isoformat(timespec="microseconds") + "Z"
+
+
+# ts_utc of a row whose timestamp cannot be placed. NULL means something
+# else, "not keyed yet", and is re-keyed on every open. The empty string
+# sorts before every key, so such a row is below every window's lower
+# bound and last in a latest-first order.
+_UNPLACED = ""
+
+
+def _stored_key(ts: Any) -> str:
+    """The ts_utc stored for an event timestamp; _UNPLACED when it cannot be placed.
+
+    That covers a timestamp that does not parse and one that parses but has
+    no UTC form (``0001-01-01T00:00:00+01:00``): either would otherwise fail
+    the insert, or the backfill and so every later open of the database.
+    """
+    at = parse_aware(ts)
+    if at is None:
+        return _UNPLACED
+    try:
+        return _utc_key(at)
+    except OverflowError:
+        return _UNPLACED
+
+
+def _lookback_key(anchor: datetime, minutes: int) -> str:
+    """The key ``minutes`` before ``anchor``, clamped to datetime's range.
+
+    When the arithmetic overflows, a window of zero or more minutes clamps
+    to datetime.min (the lookback starts at the first instant) and a
+    negative one to datetime.max (so it matches nothing).
+    """
+    try:
+        return _utc_key(anchor - timedelta(minutes=minutes))
+    except OverflowError:
+        edge = datetime.min if minutes >= 0 else datetime.max
+        return _utc_key(edge.replace(tzinfo=UTC))
+
+
+def _bound_key(ts: Any) -> str:
+    """The ts_utc form of a query bound, which must parse and have a UTC form."""
+    at = require_aware(ts, "time bound")
+    try:
+        return _utc_key(at)
+    except OverflowError as exc:
+        raise ValueError(f"time bound out of range: {ts!r}") from exc
 
 
 class SQLiteEventStore:
@@ -57,6 +128,47 @@ class SQLiteEventStore:
         self._conn.executescript(_SCHEMA_SQL)
         self._conn.executescript(_FTS_SCHEMA_SQL)
         self._conn.commit()
+        self._ensure_ts_utc()
+        self._conn.executescript(_TS_UTC_INDEX_SQL)
+        self._conn.commit()
+
+    def _has_ts_utc(self) -> bool:
+        columns = self._conn.execute("PRAGMA table_info(events)").fetchall()
+        return any(col["name"] == "ts_utc" for col in columns)
+
+    def _has_unkeyed_rows(self) -> bool:
+        row = self._conn.execute("SELECT 1 FROM events WHERE ts_utc IS NULL LIMIT 1")
+        return row.fetchone() is not None
+
+    def _ensure_ts_utc(self) -> None:
+        """Add ts_utc if missing, and key every row that has none.
+
+        Stored timestamps are the producers' own text (``Z``, ``+00:00``,
+        other offsets), which SQL cannot order. ts_utc is each one as a
+        fixed-width UTC key, _UNPLACED when it cannot be placed [opensrm-ffpk].
+        A table written before the column existed gains it here. Rows with
+        no key are keyed on every open, not only at that migration: a writer
+        still running the old code inserts rows without one. The checks are
+        repeated under a write lock, so two processes opening the same
+        database do not both add the column.
+        """
+        if self._has_ts_utc() and not self._has_unkeyed_rows():
+            return
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            if not self._has_ts_utc():
+                self._conn.execute("ALTER TABLE events ADD COLUMN ts_utc TEXT")
+            rows = self._conn.execute(
+                "SELECT rowid, timestamp FROM events WHERE ts_utc IS NULL"
+            ).fetchall()
+            self._conn.executemany(
+                "UPDATE events SET ts_utc = ? WHERE rowid = ?",
+                [(_stored_key(row["timestamp"]), row["rowid"]) for row in rows],
+            )
+            self._conn.commit()
+        except BaseException:
+            self._conn.rollback()
+            raise
 
     # -- context manager ------------------------------------------------
 
@@ -128,12 +240,13 @@ class SQLiteEventStore:
 
         self._conn.execute(
             """INSERT INTO events
-               (id, timestamp, source, type, service, environment,
+               (id, timestamp, ts_utc, source, type, service, environment,
                 severity, payload, dependencies, dependents, ttl)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 event.id,
                 event.timestamp,
+                _stored_key(event.timestamp),
                 event.source,
                 event.type.value,
                 event.service,
@@ -173,12 +286,13 @@ class SQLiteEventStore:
 
                 self._conn.execute(
                     """INSERT INTO events
-                       (id, timestamp, source, type, service, environment,
+                       (id, timestamp, ts_utc, source, type, service, environment,
                         severity, payload, dependencies, dependents, ttl)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         event.id,
                         event.timestamp,
+                        _stored_key(event.timestamp),
                         event.source,
                         event.type.value,
                         event.service,
@@ -210,9 +324,16 @@ class SQLiteEventStore:
         event_type: EventType | None = None,
         min_severity: float | None = None,
     ) -> list[SitRepEvent]:
-        """Query events within a time window with optional filters."""
-        clauses = ["timestamp >= ?", "timestamp <= ?"]
-        params: list[Any] = [start, end]
+        """Query events within a time window with optional filters.
+
+        The window compares instants, not text; an event whose timestamp
+        does not parse is in no window [opensrm-ffpk].
+
+        Raises:
+            ValueError: a bound does not parse or has no UTC form.
+        """
+        clauses = ["ts_utc >= ?", "ts_utc <= ?"]
+        params: list[Any] = [_bound_key(start), _bound_key(end)]
 
         if service is not None:
             clauses.append("service = ?")
@@ -225,7 +346,7 @@ class SQLiteEventStore:
             params.append(min_severity)
 
         where = " AND ".join(clauses)
-        sql = f"SELECT * FROM events WHERE {where} ORDER BY timestamp DESC"
+        sql = f"SELECT * FROM events WHERE {where} ORDER BY ts_utc DESC"
         rows = self._conn.execute(sql, params).fetchall()
         return [self._row_to_event(row) for row in rows]
 
@@ -237,14 +358,18 @@ class SQLiteEventStore:
         time_window: tuple[str, str] | None = None,
         service: str | None = None,
     ) -> list[SitRepEvent]:
-        """Full-text search using FTS5 with BM25 ranking."""
+        """Full-text search using FTS5 with BM25 ranking.
+
+        Raises:
+            ValueError: a time_window bound does not parse or has no UTC form.
+        """
         clauses = ["events_fts MATCH ?"]
         params: list[Any] = [query]
 
         if time_window is not None:
-            clauses.append("e.timestamp >= ?")
-            clauses.append("e.timestamp <= ?")
-            params.extend(time_window)
+            clauses.append("e.ts_utc >= ?")
+            clauses.append("e.ts_utc <= ?")
+            params.extend(_bound_key(bound) for bound in time_window)
         if service is not None:
             clauses.append("e.service = ?")
             params.append(service)
@@ -314,7 +439,7 @@ class SQLiteEventStore:
             f"""\
             SELECT DISTINCT e.* FROM events e
             WHERE e.service IN ({placeholders})
-            ORDER BY e.timestamp DESC
+            ORDER BY e.ts_utc DESC
             """,
             list(visited),
         ).fetchall()
@@ -351,28 +476,40 @@ class SQLiteEventStore:
             reference_time: ISO 8601 timestamp to use as "now".
                             Defaults to actual current time if None.
                             Essential for replay with historical timestamps.
+
+        Raises:
+            ValueError: reference_time does not parse or has no UTC form.
         """
+        # Bounds are computed here as instants, not by SQLite's strftime on
+        # the raw text, and compared against ts_utc [opensrm-ffpk].
         if reference_time is not None:
+            anchor = require_aware(reference_time, "reference time")
             sql = """\
                 SELECT * FROM events
                 WHERE type = 'change'
                   AND service = ?
-                  AND timestamp >= strftime('%Y-%m-%dT%H:%M:%fZ', ?, ? || ' minutes')
-                  AND timestamp <= ?
-                ORDER BY timestamp DESC
+                  AND ts_utc >= ?
+                  AND ts_utc <= ?
+                ORDER BY ts_utc DESC
             """
             rows = self._conn.execute(
-                sql, (service, reference_time, f"-{window_minutes}", reference_time)
+                sql,
+                (
+                    service,
+                    _lookback_key(anchor, window_minutes),
+                    _bound_key(anchor),
+                ),
             ).fetchall()
         else:
             sql = """\
                 SELECT * FROM events
                 WHERE type = 'change'
                   AND service = ?
-                  AND timestamp >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ? || ' minutes')
-                ORDER BY timestamp DESC
+                  AND ts_utc >= ?
+                ORDER BY ts_utc DESC
             """
-            rows = self._conn.execute(sql, (service, f"-{window_minutes}")).fetchall()
+            since = _lookback_key(datetime.now(UTC), window_minutes)
+            rows = self._conn.execute(sql, (service, since)).fetchall()
         return [self._row_to_event(row) for row in rows]
 
     def expire_old(self) -> int:
@@ -415,29 +552,38 @@ class SQLiteEventStore:
         return len(ids)
 
     def get_state_hash(self, time_window: tuple[str, str]) -> str:
-        """SHA256 hash of sorted event IDs in the time window."""
+        """SHA256 hash of sorted event IDs in the time window.
+
+        Raises:
+            ValueError: a bound does not parse or has no UTC form.
+        """
         rows = self._conn.execute(
-            "SELECT id FROM events WHERE timestamp >= ? AND timestamp <= ? ORDER BY id",
-            (time_window[0], time_window[1]),
+            "SELECT id FROM events WHERE ts_utc >= ? AND ts_utc <= ? ORDER BY id",
+            (_bound_key(time_window[0]), _bound_key(time_window[1])),
         ).fetchall()
         ids = [row["id"] for row in rows]
         content = ",".join(ids)
         return hashlib.sha256(content.encode()).hexdigest()
 
     def get_stats(self) -> dict[str, Any]:
-        """Return basic store statistics."""
-        row = self._conn.execute(
-            """\
-            SELECT
-                COUNT(*) as event_count,
-                MIN(timestamp) as min_timestamp,
-                MAX(timestamp) as max_timestamp
-            FROM events
-            """
+        """Return basic store statistics.
+
+        min/max_timestamp are the stored strings of the earliest and latest
+        instants, not the text min/max [opensrm-ffpk]; None when no stored
+        timestamp parses.
+        """
+        count = self._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+        earliest = self._conn.execute(
+            "SELECT timestamp FROM events WHERE ts_utc > ? ORDER BY ts_utc ASC LIMIT 1",
+            (_UNPLACED,),
+        ).fetchone()
+        latest = self._conn.execute(
+            "SELECT timestamp FROM events WHERE ts_utc > ? ORDER BY ts_utc DESC LIMIT 1",
+            (_UNPLACED,),
         ).fetchone()
 
         return {
-            "event_count": row["event_count"],
-            "min_timestamp": row["min_timestamp"],
-            "max_timestamp": row["max_timestamp"],
+            "event_count": count,
+            "min_timestamp": earliest["timestamp"] if earliest else None,
+            "max_timestamp": latest["timestamp"] if latest else None,
         }
