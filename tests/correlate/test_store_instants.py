@@ -240,7 +240,7 @@ def test_an_old_database_gains_and_backfills_ts_utc(tmp_path):
     assert columns.count("ts_utc") == 1
     assert stored == {"in": "2026-04-24T11:30:00.000000Z",
                       "out": "2026-04-24T11:50:00.000000Z", "bad": ""}
-    assert {"idx_events_ts_utc", "idx_events_service_ts_utc",
+    assert {"idx_events_ts_utc", "idx_events_service_ts_utc", "idx_events_type_ts_utc",
             "idx_events_changes_ts_utc"} <= indexes
     assert not indexes & {"idx_events_timestamp", "idx_events_service_time",
                           "idx_events_type_time", "idx_events_changes"}

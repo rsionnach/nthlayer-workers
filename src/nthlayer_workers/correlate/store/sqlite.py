@@ -32,8 +32,8 @@ CREATE INDEX IF NOT EXISTS idx_events_expiry
 """
 
 # Created after _ensure_ts_utc, since an events table written before
-# opensrm-ffpk has no ts_utc column until then. The indexes on the raw
-# timestamp text served queries that now use ts_utc, so they go.
+# opensrm-ffpk has no ts_utc column until then. Each index on the raw
+# timestamp text is replaced by the same index on ts_utc.
 _TS_UTC_INDEX_SQL = """\
 DROP INDEX IF EXISTS idx_events_timestamp;
 DROP INDEX IF EXISTS idx_events_service_time;
@@ -43,8 +43,19 @@ CREATE INDEX IF NOT EXISTS idx_events_ts_utc
     ON events(ts_utc DESC);
 CREATE INDEX IF NOT EXISTS idx_events_service_ts_utc
     ON events(service, ts_utc DESC);
+CREATE INDEX IF NOT EXISTS idx_events_type_ts_utc
+    ON events(type, ts_utc DESC);
 CREATE INDEX IF NOT EXISTS idx_events_changes_ts_utc
     ON events(type, service, ts_utc DESC) WHERE type = 'change';
+"""
+
+
+_FTS_SCHEMA_SQL = """\
+CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
+    id, service, source, type, payload_text,
+    content=events, content_rowid=rowid,
+    tokenize='porter'
+);
 """
 
 
@@ -59,10 +70,10 @@ def _utc_key(at: datetime) -> str:
     return naive.isoformat(timespec="microseconds") + "Z"
 
 
-# ts_utc of a row whose timestamp cannot be placed. It is not NULL, which
-# means "not keyed yet" and is re-keyed on open, and as the empty string it
-# sorts before every key, so it is below every window's lower bound and
-# last in a latest-first order.
+# ts_utc of a row whose timestamp cannot be placed. NULL means something
+# else, "not keyed yet", and is re-keyed on every open. The empty string
+# sorts before every key, so such a row is below every window's lower
+# bound and last in a latest-first order.
 _UNPLACED = ""
 
 
@@ -85,8 +96,9 @@ def _stored_key(ts: Any) -> str:
 def _lookback_key(anchor: datetime, minutes: int) -> str:
     """The key ``minutes`` before ``anchor``, clamped to datetime's range.
 
-    A lookback past the first instant starts there; a negative window past
-    the last instant starts there, so it still finds nothing before it.
+    When the arithmetic overflows, a window of zero or more minutes clamps
+    to datetime.min (the lookback starts at the first instant) and a
+    negative one to datetime.max (so it matches nothing).
     """
     try:
         return _utc_key(anchor - timedelta(minutes=minutes))
@@ -102,14 +114,6 @@ def _bound_key(ts: Any) -> str:
         return _utc_key(at)
     except OverflowError as exc:
         raise ValueError(f"time bound out of range: {ts!r}") from exc
-
-_FTS_SCHEMA_SQL = """\
-CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
-    id, service, source, type, payload_text,
-    content=events, content_rowid=rowid,
-    tokenize='porter'
-);
-"""
 
 
 class SQLiteEventStore:
@@ -324,6 +328,9 @@ class SQLiteEventStore:
 
         The window compares instants, not text; an event whose timestamp
         does not parse is in no window [opensrm-ffpk].
+
+        Raises:
+            ValueError: a bound does not parse or has no UTC form.
         """
         clauses = ["ts_utc >= ?", "ts_utc <= ?"]
         params: list[Any] = [_bound_key(start), _bound_key(end)]
@@ -351,7 +358,11 @@ class SQLiteEventStore:
         time_window: tuple[str, str] | None = None,
         service: str | None = None,
     ) -> list[SitRepEvent]:
-        """Full-text search using FTS5 with BM25 ranking."""
+        """Full-text search using FTS5 with BM25 ranking.
+
+        Raises:
+            ValueError: a time_window bound does not parse or has no UTC form.
+        """
         clauses = ["events_fts MATCH ?"]
         params: list[Any] = [query]
 
@@ -465,6 +476,9 @@ class SQLiteEventStore:
             reference_time: ISO 8601 timestamp to use as "now".
                             Defaults to actual current time if None.
                             Essential for replay with historical timestamps.
+
+        Raises:
+            ValueError: reference_time does not parse or has no UTC form.
         """
         # Bounds are computed here as instants, not by SQLite's strftime on
         # the raw text, and compared against ts_utc [opensrm-ffpk].
@@ -538,7 +552,11 @@ class SQLiteEventStore:
         return len(ids)
 
     def get_state_hash(self, time_window: tuple[str, str]) -> str:
-        """SHA256 hash of sorted event IDs in the time window."""
+        """SHA256 hash of sorted event IDs in the time window.
+
+        Raises:
+            ValueError: a bound does not parse or has no UTC form.
+        """
         rows = self._conn.execute(
             "SELECT id FROM events WHERE ts_utc >= ? AND ts_utc <= ? ORDER BY id",
             (_bound_key(time_window[0]), _bound_key(time_window[1])),
