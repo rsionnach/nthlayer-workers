@@ -6,6 +6,13 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.3.6](https://github.com/rsionnach/nthlayer-workers/compare/v5.3.5...v5.3.6) (2026-12-14)
+
+
+### Bug Fixes
+
+* measure skips a judgment SLO with no target (opensrm-8wn9) ([4e5a57d](https://github.com/rsionnach/nthlayer-workers/commit/4e5a57d64677a293d94487395493b250d4dad8c1))
+
 ## [5.3.5](https://github.com/rsionnach/nthlayer-workers/compare/v5.3.4...v5.3.5) (2026-12-13)
 
 
