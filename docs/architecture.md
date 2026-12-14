@@ -35,7 +35,9 @@ does; a second call stops it at once, skipping the final save.
    that is not core's) leaves the module unrestored and logs
    `state_restore_deferred`: it is not run, and not saved per cycle or at
    shutdown, since a save would overwrite the state core still holds. The
-   loop retries its restore each time the module is due [opensrm-zlkj].
+   loop retries its restore every `restore_retry_seconds` (default 30, or
+   the module's interval if shorter) and runs the module as soon as it is
+   restored [opensrm-zlkj].
 2. Interval loop — drives each module on its registered cadence. Every
    module runs on the first tick, then each `interval_seconds`, whatever the
    host's uptime [opensrm-8in7].

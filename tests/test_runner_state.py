@@ -344,3 +344,55 @@ class TestRestoreNotFetched:
         assert client.get_component_state.await_count == 3
         assert module.restored == saved
         assert client.put_component_state.await_args_list[0].args == ("measure", {"cursor": "c-10"})
+
+
+class TestRestoreRetryCadence:
+    async def test_a_long_interval_module_runs_once_core_answers(self):
+        """Its retry does not wait out its day-long interval."""
+        saved = {"cursor": "c-9", "component": "topology"}
+        client = AsyncMock()
+        client.get_component_state.side_effect = [
+            _UNREACHABLE, _UNREACHABLE, APIResult(ok=True, status_code=200, data=saved)]
+        client.put_component_state.return_value = _STORED
+        module = _Counting("topology")
+        runner = ModuleRunner(core_url="http://core", client=client, tick_interval=0.01,
+                              restore_retry_seconds=0.05)
+        runner.register(module, interval_seconds=86400)
+
+        async def stop_after_a_cycle():
+            while module.cycles < 1:
+                await asyncio.sleep(0.01)
+            runner.request_shutdown()
+
+        await asyncio.wait_for(asyncio.gather(runner.run(), stop_after_a_cycle()), timeout=5)
+        assert (module.restored, module.cycles) == (saved, 1)
+
+    async def test_retries_wait_the_retry_interval(self):
+        client = AsyncMock()
+        client.get_component_state.return_value = _UNREACHABLE
+        module = _Counting()
+        runner = ModuleRunner(core_url="http://core", client=client, tick_interval=0.01,
+                              restore_retry_seconds=60)
+        runner.register(module, interval_seconds=86400)
+
+        async def stop_after_ticks():
+            await asyncio.sleep(0.2)                # ~20 ticks
+            runner.request_shutdown()
+
+        with structlog.testing.capture_logs() as logs:
+            await asyncio.wait_for(asyncio.gather(runner.run(), stop_after_ticks()), timeout=5)
+        # The startup restore and the first tick's retry, then nothing for 60s.
+        assert client.get_component_state.await_count == 1
+        assert [e["retry_seconds"] for e in _events(logs, "state_restore_deferred")] == [60]
+
+    async def test_a_short_interval_bounds_the_retry(self):
+        client = AsyncMock()
+        client.get_component_state.return_value = _UNREACHABLE
+        module = _Counting()
+        runner = ModuleRunner(core_url="http://core", client=client, tick_interval=0.01,
+                              restore_retry_seconds=60)
+        runner.register(module, interval_seconds=0.02)
+
+        with structlog.testing.capture_logs() as logs:
+            await runner._restore_all_state()
+        assert [e["retry_seconds"] for e in _events(logs, "state_restore_deferred")] == [0.02]

@@ -64,6 +64,8 @@ class RegisteredModule:
     # Whether restore_state has run. A module whose state core could not
     # send is not run, nor saved, until it has [opensrm-zlkj].
     restored: bool = False
+    # time.monotonic() before which a failed restore is not tried again.
+    restore_retry_at: float | None = None
 
 
 @dataclass
@@ -99,6 +101,10 @@ class ModuleRunner:
     core_url: str = "http://localhost:8000"
     instance_id: str = "workers-1"
     tick_interval: float = 1.0  # seconds between scheduler ticks
+    # How soon a module whose state core could not send is asked for it
+    # again (or its own interval, if shorter). Not the module's interval: a
+    # day-long one would keep it down a day after core came back.
+    restore_retry_seconds: float = 30.0
     # After SIGTERM: how long work in flight may run on, then how long the
     # final save may take. Together well inside Kubernetes' default 30s grace.
     drain_timeout: float = 10.0
@@ -190,10 +196,12 @@ class ModuleRunner:
                     break
 
                 now = time.monotonic()
-                if reg.last_run is None or now - reg.last_run >= reg.interval_seconds:
-                    if not reg.restored and not await self._restore_module(reg):
-                        reg.last_run = time.monotonic()   # retry when next due
+                if not reg.restored:
+                    if reg.restore_retry_at is not None and now < reg.restore_retry_at:
                         continue
+                    if not await self._restore_module(reg):
+                        continue
+                if reg.last_run is None or now - reg.last_run >= reg.interval_seconds:
                     await self._run_module(reg)
                     ran_any = True
 
@@ -224,9 +232,11 @@ class ModuleRunner:
         Core answers 200 with the saved state, or 404 ``not_found`` when
         nothing was ever saved: a fresh start, restored as None. Any other
         answer (core unreachable after retries, a 5xx, a 404 from something
-        that is not core's handler) says nothing about what core holds, so the module is left unrestored: it neither runs nor saves,
-        since its first save would overwrite the state core still has, and
-        the loop tries again when it is next due [opensrm-zlkj].
+        that is not core's handler) says nothing about what core holds, so
+        the module is left unrestored: it neither runs nor saves, since its
+        first save would overwrite the state core still has. The loop tries
+        again after ``restore_retry_seconds`` (or the module's interval, if
+        shorter) and runs it as soon as it is restored [opensrm-zlkj].
         """
         name = reg.module.name
         result = await self.client.get_component_state(name)
@@ -235,7 +245,9 @@ class ModuleRunner:
         elif result.status_code == 404 and result.error == "not_found":
             state = None
         else:
-            logger.warning("state_restore_deferred", module=name,
+            retry = min(self.restore_retry_seconds, reg.interval_seconds)
+            reg.restore_retry_at = time.monotonic() + retry
+            logger.warning("state_restore_deferred", module=name, retry_seconds=retry,
                            status_code=result.status_code, error=result.error)
             return False
         try:
