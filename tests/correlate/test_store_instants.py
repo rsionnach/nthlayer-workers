@@ -308,3 +308,34 @@ def test_recent_changes_lookback_stops_at_the_first_instant(sqlite_store):
     sqlite_store.insert(_event("first", "0001-01-01T00:05:00Z", type_=EventType.CHANGE))
     got = sqlite_store.get_recent_changes("svc", 30, reference_time="0001-01-01T00:10:00Z")
     assert _ids(got) == ["first"]
+
+
+def test_recent_changes_lookback_clamps_when_only_utc_underflows(sqlite_store):
+    # 06:00+05:00 is 01:00Z; 120 minutes back is before the first instant
+    # in UTC, though not in local time.
+    sqlite_store.insert(_event("first", "0001-01-01T00:30:00Z", type_=EventType.CHANGE))
+    got = sqlite_store.get_recent_changes(
+        "svc", 120, reference_time="0001-01-01T06:00:00+05:00")
+    assert _ids(got) == ["first"]
+
+
+def test_recent_changes_from_the_clock_with_an_unbounded_window(sqlite_store):
+    sqlite_store.insert(_event("old", "2001-01-01T00:00:00Z", type_=EventType.CHANGE))
+    assert _ids(sqlite_store.get_recent_changes("svc", 10**12)) == ["old"]
+
+
+def test_rows_an_old_writer_adds_after_migration_are_keyed_on_reopen(tmp_path):
+    """A process still on the pre-ffpk code inserts without ts_utc."""
+    path = str(tmp_path / "old.db")
+    _old_database(path, [])
+    SQLiteEventStore(path).close()              # migrated
+    conn = sqlite3.connect(path)                # the old writer's insert
+    conn.execute(
+        "INSERT INTO events (id, timestamp, source, type, service, environment, payload)"
+        " VALUES ('late', '2026-04-24T12:30:00+01:00', 'alertmanager', 'alert', 'svc',"
+        " 'production', '{}')")
+    conn.commit()
+    conn.close()
+    with SQLiteEventStore(path) as store:
+        got = store.get_by_time_window("2026-04-24T11:00:00Z", "2026-04-24T11:45:00Z")
+    assert _ids(got) == ["late"]

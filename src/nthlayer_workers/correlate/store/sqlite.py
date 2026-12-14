@@ -75,6 +75,14 @@ def _stored_key(ts: Any) -> str | None:
         return None
 
 
+def _lookback_key(anchor: datetime, minutes: int) -> str:
+    """The key ``minutes`` before ``anchor``, or the first instant if earlier."""
+    try:
+        return _utc_key(anchor - timedelta(minutes=minutes))
+    except OverflowError:
+        return _utc_key(datetime.min.replace(tzinfo=UTC))
+
+
 def _bound_key(ts: Any) -> str:
     """The ts_utc form of a query bound, which must parse and have a UTC form."""
     at = require_aware(ts, "time bound")
@@ -112,26 +120,35 @@ class SQLiteEventStore:
         columns = self._conn.execute("PRAGMA table_info(events)").fetchall()
         return any(col["name"] == "ts_utc" for col in columns)
 
+    def _has_unkeyed_rows(self) -> bool:
+        row = self._conn.execute("SELECT 1 FROM events WHERE ts_utc IS NULL LIMIT 1")
+        return row.fetchone() is not None
+
     def _ensure_ts_utc(self) -> None:
-        """Add and backfill ts_utc on an events table written before it existed.
+        """Add ts_utc if missing, and key every row that has none.
 
         Stored timestamps are the producers' own text (``Z``, ``+00:00``,
         other offsets), which SQL cannot order. ts_utc is each one as a
-        fixed-width UTC key, NULL when it does not parse [opensrm-ffpk].
-        The check is repeated under a write lock, so two processes opening
-        the same database do not both add the column.
+        fixed-width UTC key, NULL when it cannot be placed [opensrm-ffpk].
+        A table written before the column existed gains it here. Rows with
+        no key are keyed on every open, not only at that migration: a writer
+        still running the old code inserts rows without one. The checks are
+        repeated under a write lock, so two processes opening the same
+        database do not both add the column.
         """
-        if self._has_ts_utc():
+        if self._has_ts_utc() and not self._has_unkeyed_rows():
             return
         self._conn.execute("BEGIN IMMEDIATE")
         try:
             if not self._has_ts_utc():
                 self._conn.execute("ALTER TABLE events ADD COLUMN ts_utc TEXT")
-                rows = self._conn.execute("SELECT rowid, timestamp FROM events").fetchall()
-                self._conn.executemany(
-                    "UPDATE events SET ts_utc = ? WHERE rowid = ?",
-                    [(_stored_key(row["timestamp"]), row["rowid"]) for row in rows],
-                )
+            rows = self._conn.execute(
+                "SELECT rowid, timestamp FROM events WHERE ts_utc IS NULL"
+            ).fetchall()
+            self._conn.executemany(
+                "UPDATE events SET ts_utc = ? WHERE rowid = ?",
+                [(_stored_key(row["timestamp"]), row["rowid"]) for row in rows],
+            )
             self._conn.commit()
         except BaseException:
             self._conn.rollback()
@@ -441,10 +458,6 @@ class SQLiteEventStore:
         # the raw text, and compared against ts_utc [opensrm-ffpk].
         if reference_time is not None:
             anchor = require_aware(reference_time, "reference time")
-            try:
-                since = anchor - timedelta(minutes=window_minutes)
-            except OverflowError:
-                since = datetime.min.replace(tzinfo=UTC)
             sql = """\
                 SELECT * FROM events
                 WHERE type = 'change'
@@ -457,7 +470,7 @@ class SQLiteEventStore:
                 sql,
                 (
                     service,
-                    _bound_key(since),
+                    _lookback_key(anchor, window_minutes),
                     _bound_key(anchor),
                 ),
             ).fetchall()
@@ -469,8 +482,8 @@ class SQLiteEventStore:
                   AND ts_utc >= ?
                 ORDER BY ts_utc DESC
             """
-            since = datetime.now(UTC) - timedelta(minutes=window_minutes)
-            rows = self._conn.execute(sql, (service, _utc_key(since))).fetchall()
+            since = _lookback_key(datetime.now(UTC), window_minutes)
+            rows = self._conn.execute(sql, (service, since)).fetchall()
         return [self._row_to_event(row) for row in rows]
 
     def expire_old(self) -> int:
