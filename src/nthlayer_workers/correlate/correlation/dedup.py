@@ -29,8 +29,7 @@ def deduplicate(events: list[SitRepEvent]) -> list[SitRepEvent]:
     # Earliest and latest instant per key, compared parsed, not as text:
     # Z, +00:00 and other offsets sort wrongly as strings [opensrm-o7kk].
     # A timestamp that does not parse moves neither.
-    first_at: dict[str, datetime] = {}
-    last_at: dict[str, datetime] = {}
+    span: dict[str, tuple[datetime, datetime]] = {}
 
     for event in events:
         key = _dedup_key(event)
@@ -41,18 +40,15 @@ def deduplicate(events: list[SitRepEvent]) -> list[SitRepEvent]:
             counts[key] += 1
         at = parse_aware(event.timestamp)
         if at is not None:
-            if key not in first_at or at < first_at[key]:
-                first_at[key] = at
-            if key not in last_at or at > last_at[key]:
-                last_at[key] = at
+            first, last = span.get(key, (at, at))
+            span[key] = (min(first, at), max(last, at))
 
     result = []
     for key, event in seen.items():
         if counts[key] > 1:
             # Add dedup metadata to payload (don't mutate original)
-            duration = (
-                (last_at[key] - first_at[key]).total_seconds() if key in first_at else 0.0
-            )
+            first, last = span.get(key, (None, None))
+            duration = (last - first).total_seconds() if first is not None else 0.0
 
             new_payload = dict(event.payload)
             new_payload["_dedup_count"] = counts[key]

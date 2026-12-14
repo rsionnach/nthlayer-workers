@@ -519,14 +519,16 @@ dependencies, dependents, ttl=86400)`. `TemporalGroup`,
 `AgentState`.
 
 `timestamps.py`: `parse_aware(ts)`, correlate's shared timestamp parser,
-used by every correlate reader of a timestamp (session windows and their
-restore, the poll cursor, snapshot breach order, temporal grouping, dedup,
-change ranking, the replay CLI). A `datetime` or ISO 8601 string; an
+used by every correlate site that parses a timestamp (session windows and
+their restore, the poll cursor, snapshot breach order, temporal grouping,
+dedup, change ranking, the replay CLI). A `datetime` or ISO 8601 string; an
 offset is kept, naive reads as UTC; anything else `None` [opensrm-c6sf].
 `require_aware(ts, what)` is the same but raises `ValueError` naming
 `what`, for readers that cannot place a timestamp they cannot parse.
 Readers that order timestamps (temporal sort, dedup first/last, the CLI's
-window) order by instant, not text [opensrm-o7kk].
+window) order by instant, not text [opensrm-o7kk]; summary sampling, the
+engine's first/last seen and the SQLite store still order text
+(opensrm-ma17).
 
 `session.py`:
 

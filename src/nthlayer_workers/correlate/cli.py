@@ -148,8 +148,10 @@ def replay_command(
 
         # Compute the actual time window from events for correlation
         if events:
-            # Earliest and latest by instant, not text [opensrm-o7kk]; the
-            # store query keeps each event's own string.
+            # Earliest and latest by instant, not text [opensrm-o7kk]. The
+            # start keeps the event's own string, since the store compares
+            # stored strings; the end is re-serialised below because a buffer
+            # is added to it.
             dated = [(require_aware(e.timestamp, "event timestamp"), e.timestamp)
                      for e in events]
             start_dt, start_ts = min(dated, key=lambda pair: pair[0])

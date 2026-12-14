@@ -4,9 +4,10 @@ Event and assessment timestamps arrive as ISO 8601 strings from several
 producers, with ``Z`` or ``+00:00`` or no offset at all, and sometimes as
 ``datetime`` objects already. Comparing an aware time with a naive one
 raises, so every reader normalises the same way: naive reads as UTC.
-Every correlate reader of a timestamp uses it: session windows and their
-restore, the poll cursor, snapshot breach order, temporal grouping, dedup,
-change ranking and the replay CLI [opensrm-o7kk].
+Every correlate site that parses a timestamp uses it: session windows and
+their restore, the poll cursor, snapshot breach order, temporal grouping,
+dedup, change ranking and the replay CLI [opensrm-o7kk]. Some sites still
+ORDER raw strings without parsing (opensrm-ma17).
 """
 from __future__ import annotations
 

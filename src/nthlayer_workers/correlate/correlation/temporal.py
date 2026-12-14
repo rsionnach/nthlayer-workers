@@ -17,8 +17,9 @@ def group_temporal(
         return []
 
     # Sort by instant, not text: Z, +00:00 and other offsets sort wrongly as
-    # strings [opensrm-o7kk]. An unparseable timestamp raises, as it did.
-    sorted_events = sorted(events, key=lambda e: require_aware(e.timestamp))
+    # strings [opensrm-o7kk]. An unparseable timestamp raises here, at the
+    # sort; it used to raise later, at the window split.
+    sorted_events = sorted(events, key=lambda e: require_aware(e.timestamp, "event timestamp"))
 
     # Group by service
     by_service: dict[str, list[SitRepEvent]] = {}
@@ -31,10 +32,10 @@ def group_temporal(
     for service, svc_events in by_service.items():
         # Split into windows
         current_window: list[SitRepEvent] = [svc_events[0]]
-        window_start = require_aware(svc_events[0].timestamp)
+        window_start = require_aware(svc_events[0].timestamp, "event timestamp")
 
         for event in svc_events[1:]:
-            event_ts = require_aware(event.timestamp)
+            event_ts = require_aware(event.timestamp, "event timestamp")
             if (event_ts - window_start).total_seconds() <= window_seconds:
                 current_window.append(event)
             else:
@@ -55,8 +56,8 @@ def _make_group(service: str, events: list[SitRepEvent]) -> TemporalGroup:
     first_ts = events[0].timestamp
     last_ts = events[-1].timestamp
     try:
-        start = require_aware(first_ts)
-        end = require_aware(last_ts)
+        start = require_aware(first_ts, "event timestamp")
+        end = require_aware(last_ts, "event timestamp")
         duration = (end - start).total_seconds()
     except (ValueError, TypeError):
         duration = 0.0
