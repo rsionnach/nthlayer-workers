@@ -1,17 +1,8 @@
 """Temporal grouping — windowed aggregation by service. Deterministic transport."""
 from __future__ import annotations
 
-from datetime import UTC, datetime
-
+from nthlayer_workers.correlate.timestamps import require_aware
 from nthlayer_workers.correlate.types import SitRepEvent, TemporalGroup
-
-
-def _parse_ts(ts: str) -> datetime:
-    """Parse ISO 8601 timestamp. Always returns timezone-aware (UTC default)."""
-    dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=UTC)
-    return dt
 
 
 def group_temporal(
@@ -25,8 +16,9 @@ def group_temporal(
     if not events:
         return []
 
-    # Sort by timestamp
-    sorted_events = sorted(events, key=lambda e: e.timestamp)
+    # Sort by instant, not text: Z, +00:00 and other offsets sort wrongly as
+    # strings [opensrm-o7kk]. An unparseable timestamp raises, as it did.
+    sorted_events = sorted(events, key=lambda e: require_aware(e.timestamp))
 
     # Group by service
     by_service: dict[str, list[SitRepEvent]] = {}
@@ -39,10 +31,10 @@ def group_temporal(
     for service, svc_events in by_service.items():
         # Split into windows
         current_window: list[SitRepEvent] = [svc_events[0]]
-        window_start = _parse_ts(svc_events[0].timestamp)
+        window_start = require_aware(svc_events[0].timestamp)
 
         for event in svc_events[1:]:
-            event_ts = _parse_ts(event.timestamp)
+            event_ts = require_aware(event.timestamp)
             if (event_ts - window_start).total_seconds() <= window_seconds:
                 current_window.append(event)
             else:
@@ -63,8 +55,8 @@ def _make_group(service: str, events: list[SitRepEvent]) -> TemporalGroup:
     first_ts = events[0].timestamp
     last_ts = events[-1].timestamp
     try:
-        start = _parse_ts(first_ts)
-        end = _parse_ts(last_ts)
+        start = require_aware(first_ts)
+        end = require_aware(last_ts)
         duration = (end - start).total_seconds()
     except (ValueError, TypeError):
         duration = 0.0

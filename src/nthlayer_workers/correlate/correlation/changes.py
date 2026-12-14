@@ -8,17 +8,10 @@ import structlog
 from nthlayer_common.changes import normalize_service_ref
 
 from nthlayer_workers.correlate.store.protocol import EventStore
+from nthlayer_workers.correlate.timestamps import require_aware
 from nthlayer_workers.correlate.types import ChangeCandidate, SitRepEvent, TemporalGroup
 
 logger = structlog.get_logger()
-
-
-def _parse_ts(ts: str) -> datetime:
-    """Parse ISO 8601 timestamp. Always returns timezone-aware (UTC default)."""
-    dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=UTC)
-    return dt
 
 
 def rank_change_candidates(
@@ -46,7 +39,7 @@ def rank_change_candidates(
 
     Comparisons are between aware datetimes, so a change posted with a
     non-UTC offset ranks by its UTC instant. A naive ``anchor`` or change
-    timestamp is read as UTC, as ``_parse_ts`` does; a change whose timestamp
+    timestamp is read as UTC, as ``require_aware`` does; a change whose timestamp
     does not parse is skipped with a warning.
     """
     if anchor.tzinfo is None:
@@ -59,8 +52,8 @@ def rank_change_candidates(
     by_id: dict[str, ChangeCandidate] = {}
     for change in changes:
         try:
-            occurred = _parse_ts(change.timestamp)
-        except (TypeError, ValueError):
+            occurred = require_aware(change.timestamp, "change timestamp")
+        except ValueError:
             logger.warning(
                 "correlate_change_timestamp_unparseable",
                 change_id=change.id,
@@ -141,7 +134,7 @@ def find_change_candidates(
             changes,
             affected_service=service,
             dependency_of=dependency_of,
-            anchor=_parse_ts(reference_time),
+            anchor=require_aware(reference_time, "reference time"),
             lookback_seconds=window_minutes * 60,
             skew_seconds=0,
         )
