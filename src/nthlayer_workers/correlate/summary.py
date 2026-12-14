@@ -16,6 +16,7 @@ import structlog
 from nthlayer_common.llm_structured import structured_call
 from pydantic import BaseModel, Field
 
+from nthlayer_workers.correlate.timestamps import parse_aware
 from nthlayer_workers.correlate.types import SitRepEvent
 
 logger = structlog.get_logger()
@@ -120,9 +121,16 @@ def _select_sample_events(events: list[SitRepEvent], max_samples: int = 10) -> l
 
     samples: dict[str, SitRepEvent] = {}
 
+    # Chronological picks go by instant, not text: Z, +00:00 and other
+    # offsets sort wrongly as strings [opensrm-ma17]. An event whose
+    # timestamp does not parse cannot be placed, so it is never "first" or
+    # "most recent"; it can still be the most severe.
+    dated = [(at, e) for e in events if (at := parse_aware(e.timestamp)) is not None]
+    sorted_events = [e for _, e in sorted(dated, key=lambda pair: pair[0])]
+
     # First event (chronologically)
-    sorted_events = sorted(events, key=lambda e: e.timestamp)
-    samples[sorted_events[0].id] = sorted_events[0]
+    if sorted_events:
+        samples[sorted_events[0].id] = sorted_events[0]
 
     # Most severe event
     most_severe = max(events, key=lambda e: e.severity)

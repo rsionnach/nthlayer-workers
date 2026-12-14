@@ -521,14 +521,15 @@ dependencies, dependents, ttl=86400)`. `TemporalGroup`,
 `timestamps.py`: `parse_aware(ts)`, correlate's shared timestamp parser,
 used by every correlate site that parses a timestamp (session windows and
 their restore, the poll cursor, snapshot breach order, temporal grouping,
-dedup, change ranking, the replay CLI). A `datetime` or ISO 8601 string; an
+dedup, change ranking, the replay CLI, summary sampling, the engine's
+first/last seen). A `datetime` or ISO 8601 string; an
 offset is kept, naive reads as UTC; anything else `None` [opensrm-c6sf].
 `require_aware(ts, what)` is the same but raises `ValueError` naming
 `what`, for readers that cannot place a timestamp they cannot parse.
 Readers that order timestamps (temporal sort, dedup first/last, the CLI's
-window) order by instant, not text [opensrm-o7kk]; summary sampling, the
-engine's first/last seen and the SQLite store still order text
-(opensrm-ma17).
+window [opensrm-o7kk]; summary sampling, the engine's first/last seen
+[opensrm-ma17]) order by instant, not text; the SQLite event store still
+compares text (opensrm-ffpk).
 
 `session.py`:
 
@@ -1325,6 +1326,7 @@ tests/
     test_timestamps.py           # opensrm-c6sf parse_aware + mixed-form cursor
     test_poll_cursor.py          # opensrm-4epo cursor advances by instant
     test_timestamp_sites.py      # opensrm-o7kk temporal, dedup, window restore
+    test_text_order_sites.py     # opensrm-ma17 summary samples, first/last seen
     test_change_lookup.py        # opensrm-l6qh.3 change lookup + status
     test_correlation_changes.py  # rank_change_candidates (signed, skew)
     test_topology_module.py
