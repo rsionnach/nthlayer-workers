@@ -6,6 +6,13 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.4.0](https://github.com/rsionnach/nthlayer-workers/compare/v5.3.10...v5.4.0) (2026-12-14)
+
+
+### Features
+
+* **respond:** act on the Bench's approve or reject · opensrm-zcup ([3de378a](https://github.com/rsionnach/nthlayer-workers/commit/3de378ad666c2cd734ff16cf34734cd0b5007a1a))
+
 ## [5.3.10](https://github.com/rsionnach/nthlayer-workers/compare/v5.3.9...v5.3.10) (2026-12-14)
 
 
