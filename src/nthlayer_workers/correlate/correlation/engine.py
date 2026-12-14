@@ -127,11 +127,12 @@ class CorrelationEngine:
                 all_timestamps.append(s.time_window[1])
             # By instant, not text [opensrm-ma17]; each keeps its own
             # string. group_temporal has already refused an unparseable one.
-            def _instant(ts: str) -> datetime:
-                return require_aware(ts, "signal timestamp")
-
-            first_seen = min(all_timestamps, key=_instant)
-            last_updated = max(all_timestamps, key=_instant)
+            first_seen = min(
+                all_timestamps, key=lambda ts: require_aware(ts, "signal timestamp")
+            )
+            last_updated = max(
+                all_timestamps, key=lambda ts: require_aware(ts, "signal timestamp")
+            )
 
             group_id = f"cg-{uuid.uuid4().hex[:8]}"
             correlation_groups.append(

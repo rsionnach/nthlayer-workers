@@ -114,7 +114,8 @@ def _select_sample_events(events: list[SitRepEvent], max_samples: int = 10) -> l
     """Select representative events for the LLM prompt.
 
     Includes: first event, most severe event, most recent per service.
-    Deduplicates by ID. Caps at max_samples.
+    Deduplicates by ID. Caps at max_samples. An event whose timestamp does
+    not parse is eligible only as the most severe.
     """
     if not events:
         return []

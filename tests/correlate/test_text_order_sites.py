@@ -1,8 +1,10 @@
 """Summary sampling and the engine's first/last seen order by instant [opensrm-ma17].
 
 Fixture provenance: the timestamp forms are the ones correlate's producers
-write (see test_timestamps.py): ``Z`` from core, ``+00:00`` from
-``isoformat()``, and other offsets from adapters. Each fixture pairs an
+write: ``Z`` from core and ``+00:00`` (with microseconds) from
+``isoformat()`` (see test_timestamps.py), and any other offset from a
+webhook caller, whose timestamp ingestion/webhook.py keeps verbatim. Each
+fixture pairs an
 offset form with a ``Z`` form whose text order is the reverse of its
 instant order, so ordering by text picks a different event.
 """
@@ -38,6 +40,17 @@ def test_samples_pick_first_and_most_recent_by_instant():
     # first, most severe, most recent for the service
     assert picked == ["2026-04-24T12:30:00+01:00", "2026-04-24T11:45:00Z",
                       "2026-04-24T12:00:00Z"]
+
+
+def test_samples_order_isoformat_microseconds_against_core_z():
+    # As text ".5+00:00" sorts before "Z", so the later event would be first.
+    events = [
+        _event("iso", "2026-04-24T12:00:00.500000+00:00", 0.1),
+        _event("core", "2026-04-24T12:00:00Z", 0.9),
+    ]
+    picked = [s["timestamp"] for s in _select_sample_events(events)]
+    # first (core), most severe (core), most recent (iso)
+    assert picked == ["2026-04-24T12:00:00Z", "2026-04-24T12:00:00.500000+00:00"]
 
 
 def test_samples_most_recent_is_per_service_by_instant():
