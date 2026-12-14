@@ -34,12 +34,21 @@ class MockModule:
         return {"last_cursor": f"cycle-{self.cycle_count}", **self._state}
 
 
-def _mock_api_result(ok=True, data=None):
+def _mock_api_result(ok=True, data=None, status_code=None):
     """Create a mock APIResult."""
     result = MagicMock()
     result.ok = ok
     result.data = data
+    result.status_code = status_code if status_code is not None else (200 if ok else 500)
     result.error = None if ok else "test_error"
+    return result
+
+
+def _nothing_saved():
+    """Core's answer when a component never saved: 404 not_found
+    (nthlayer-core server.get_component_state)."""
+    result = _mock_api_result(ok=False, status_code=404)
+    result.error = "not_found"
     return result
 
 
@@ -71,7 +80,7 @@ class TestRunnerCycle:
     @pytest.fixture
     def mock_client(self):
         client = AsyncMock()
-        client.get_component_state.return_value = _mock_api_result(ok=False)
+        client.get_component_state.return_value = _nothing_saved()
         client.put_component_state.return_value = _mock_api_result()
         client.heartbeat.return_value = _mock_api_result()
         return client
@@ -153,7 +162,7 @@ class TestRunnerCycle:
         assert module.restored_state == saved_state
 
     async def test_state_restored_as_none_when_no_prior_state(self, runner, mock_client):
-        mock_client.get_component_state.return_value = _mock_api_result(ok=False)
+        mock_client.get_component_state.return_value = _nothing_saved()
 
         module = MockModule()
         runner.register(module, interval_seconds=0.01)
@@ -261,7 +270,7 @@ class TestFirstRun:
     @staticmethod
     def _client():
         client = AsyncMock()
-        client.get_component_state.return_value = _mock_api_result(ok=False)
+        client.get_component_state.return_value = _nothing_saved()
         client.put_component_state.return_value = _mock_api_result()
         client.heartbeat.return_value = _mock_api_result()
         return client
