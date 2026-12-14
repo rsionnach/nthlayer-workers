@@ -713,15 +713,26 @@ class RespondModule:
 
     async def _settle_approval(self, context: IncidentContext) -> None:
         execution = context.metadata.get(APPROVAL_EXECUTION)
-        if isinstance(execution, dict) and execution.get("state") == EXECUTION_STARTED:
-            # Restored with a run started and no result: the handler may
-            # have run. Never run it again; a person decides.
-            execution["state"] = EXECUTION_INTERRUPTED
-            await self._escalate_approval(
-                context, "execution_interrupted",
-                approval_id=execution.get("approval_id"),
-                approved_by=execution.get("approved_by"),
-            )
+        if isinstance(execution, dict):
+            # A run was started for this incident: whatever its record says,
+            # the handler is never called again. Normally the incident left
+            # AWAITING_APPROVAL in the same step; it is still here only when
+            # something raised in between, or after a restart.
+            state = execution.get("state")
+            if state == EXECUTION_STARTED:
+                # Restored with a run started and no result: the handler may
+                # have run. A person decides.
+                execution["state"] = EXECUTION_INTERRUPTED
+                await self._escalate_approval(
+                    context, "execution_interrupted",
+                    approval_id=execution.get("approval_id"),
+                    approved_by=execution.get("approved_by"),
+                )
+            elif state == EXECUTION_SUCCEEDED:
+                self._leave_approval(context, IncidentState.RESOLVED)
+                await self._write_run_outcome(context)
+            else:
+                self._leave_approval(context, IncidentState.ESCALATED)
             return
         if not context.verdict_chain:
             return
@@ -867,6 +878,9 @@ class RespondModule:
         execution.update(state=EXECUTION_SUCCEEDED, detail=detail, outcome=OUTCOME_PENDING)
         remediation.executed = True
         remediation.execution_result = detail
+        # State first: if the verdict submission raises, the incident has
+        # already left AWAITING_APPROVAL and the action cannot run again.
+        self._leave_approval(context, IncidentState.RESOLVED)
         who = read.approved_by or "unknown producer"
         await self._emit_approval_verdict(
             context, judgment_action="approve", confidence=1.0,
@@ -874,7 +888,6 @@ class RespondModule:
             reasoning=f"{who} approved {action} on {target} ({read.approval_id}): {detail}",
             **approval,
         )
-        self._leave_approval(context, IncidentState.RESOLVED)
         logger.info(
             "respond_approval_executed", incident_id=context.id, action=action,
             target=target, approval_id=read.approval_id, approved_by=read.approved_by,
@@ -933,6 +946,9 @@ class RespondModule:
             "decision": "escalated", "reason": reason,
             "approval_id": approval_id, "detail": detail,
         }
+        # State first, as in _run_approved: a raise below leaves the
+        # incident escalated, not waiting to be acted on again.
+        self._leave_approval(context, IncidentState.ESCALATED)
         remediation = context.remediation
         action = remediation.proposed_action if remediation else None
         target = remediation.target if remediation else None
@@ -942,7 +958,6 @@ class RespondModule:
             reasoning=f"{reason}: {detail}" if detail else reason,
             approval_id=approval_id, approved_by=approved_by,
         )
-        self._leave_approval(context, IncidentState.ESCALATED)
         logger.warning(
             "respond_approval_escalated", incident_id=context.id, reason=reason,
             approval_id=approval_id,

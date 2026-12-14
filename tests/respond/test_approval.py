@@ -430,6 +430,68 @@ async def test_approved_action_runs_once_and_confirms_the_outcome():
     assert TARGET in (await module.get_state())["cooldowns"][ACTION]
 
 
+def _raise_on_first_submit(core: _Core) -> None:
+    """The first verdict submission raises, as an httpx.ReadError escapes
+    CoreAPIClient._request (it catches connect errors and timeouts only)."""
+    import httpx
+
+    original = core.submit_verdict
+    raised = []
+
+    async def submit(envelope):
+        if not raised:
+            raised.append(True)
+            raise httpx.ReadError("connection reset")
+        return await original(envelope)
+
+    core.submit_verdict = submit  # type: ignore[method-assign]
+
+
+@pytest.mark.parametrize("cooldown_seconds", [0, 300])
+async def test_a_raise_after_a_successful_run_never_reruns_it(cooldown_seconds):
+    core = _Core()
+    module, handler = _module(core, cooldown_seconds=cooldown_seconds)
+    context = _waiting(core, module)
+    core.approve(REM)
+    _raise_on_first_submit(core)
+    await module.process_cycle()
+    await module.process_cycle()
+    assert handler.calls == [TARGET]
+    assert context.state == IncidentState.RESOLVED
+    assert [c["outcome"]["status"] for c in _outcome_children(core)] == ["confirmed"]
+
+
+async def test_a_raise_after_a_failed_run_never_reruns_it():
+    core = _Core()
+    module, handler = _module(core, handler_result={"success": False}, cooldown_seconds=0)
+    context = _waiting(core, module)
+    core.approve(REM)
+    _raise_on_first_submit(core)
+    await module.process_cycle()
+    await module.process_cycle()
+    assert handler.calls == [TARGET]
+    assert context.state == IncidentState.ESCALATED
+    assert _outcome_children(core) == []
+
+
+@pytest.mark.parametrize("state", ["succeeded", "failed", "interrupted"])
+async def test_a_restored_run_record_is_never_rerun(state):
+    """Whatever a run's record says, restored with the incident still
+    waiting, the handler is not called again."""
+    core = _Core()
+    module, handler = _module(core, cooldown_seconds=0)
+    context = _waiting(core, module)
+    core.approve(REM)
+    context.metadata[APPROVAL_EXECUTION] = {
+        "state": state, "approval_id": "vrd-approval-1", "approved_by": "nthlayer-bench",
+        "remediation_id": REM, "action": ACTION, "target": TARGET,
+        "started_at": "2026-12-14T10:00:00+00:00", "detail": "d", "outcome": "pending",
+    }
+    await module.process_cycle()
+    assert handler.calls == []
+    assert context.state != IncidentState.AWAITING_APPROVAL
+
+
 async def test_override_landing_before_the_run_wins():
     """Re-checked immediately before executing: an override written between
     the first read and the handler call stops the run."""
