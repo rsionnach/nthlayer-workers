@@ -6,8 +6,9 @@ producers, with ``Z`` or ``+00:00`` or no offset at all, and sometimes as
 raises, so every reader normalises the same way: naive reads as UTC.
 Every correlate site that parses a timestamp uses it: session windows and
 their restore, the poll cursor, snapshot breach order, temporal grouping,
-dedup, change ranking and the replay CLI [opensrm-o7kk]. Some sites still
-ORDER raw strings without parsing (opensrm-ma17).
+dedup, change ranking and the replay CLI [opensrm-o7kk], summary sampling
+and the engine's first/last seen [opensrm-ma17]. The SQLite event store
+still compares raw strings in SQL (opensrm-ffpk).
 """
 from __future__ import annotations
 

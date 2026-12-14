@@ -11,6 +11,7 @@ from nthlayer_workers.correlate.correlation.temporal import group_temporal
 from nthlayer_workers.correlate.correlation.topology import group_topology
 from nthlayer_workers.correlate.ingestion.severity import pre_score
 from nthlayer_workers.correlate.store.protocol import EventStore
+from nthlayer_workers.correlate.timestamps import require_aware
 from nthlayer_workers.correlate.types import ChangeCandidate, CorrelationGroup, TemporalGroup
 
 
@@ -124,8 +125,14 @@ class CorrelationEngine:
             for s in signals:
                 all_timestamps.append(s.time_window[0])
                 all_timestamps.append(s.time_window[1])
-            first_seen = min(all_timestamps)
-            last_updated = max(all_timestamps)
+            # By instant, not text [opensrm-ma17]; each keeps its own
+            # string. group_temporal has already refused an unparseable one.
+            first_seen = min(
+                all_timestamps, key=lambda ts: require_aware(ts, "signal timestamp")
+            )
+            last_updated = max(
+                all_timestamps, key=lambda ts: require_aware(ts, "signal timestamp")
+            )
 
             group_id = f"cg-{uuid.uuid4().hex[:8]}"
             correlation_groups.append(
