@@ -61,6 +61,13 @@ class RegisteredModule:
     # once. (A 0.0 start made the first run wait until the host's uptime
     # passed the interval: a day for topology on a fresh node [opensrm-8in7].)
     last_run: float | None = None
+    # Whether restore_state has run. A module whose state core could not
+    # send is not run (so not saved per cycle) until it has [opensrm-zlkj].
+    # The final save reads ModuleRunner._unsaveable instead, which
+    # _restore_module clears in the same step it sets this.
+    restored: bool = False
+    # time.monotonic() before which a failed restore is not tried again.
+    restore_retry_at: float | None = None
 
 
 @dataclass
@@ -96,6 +103,10 @@ class ModuleRunner:
     core_url: str = "http://localhost:8000"
     instance_id: str = "workers-1"
     tick_interval: float = 1.0  # seconds between scheduler ticks
+    # How soon a module whose state core could not send is asked for it
+    # again (or its own interval, if shorter). Not the module's interval: a
+    # day-long one would keep it down a day after core came back.
+    restore_retry_seconds: float = 30.0
     # After SIGTERM: how long work in flight may run on, then how long the
     # final save may take. Together well inside Kubernetes' default 30s grace.
     drain_timeout: float = 10.0
@@ -187,6 +198,11 @@ class ModuleRunner:
                     break
 
                 now = time.monotonic()
+                if not reg.restored:
+                    if reg.restore_retry_at is not None and now < reg.restore_retry_at:
+                        continue
+                    if not await self._restore_module(reg):
+                        continue
                 if reg.last_run is None or now - reg.last_run >= reg.interval_seconds:
                     await self._run_module(reg)
                     ran_any = True
@@ -210,19 +226,57 @@ class ModuleRunner:
         for reg in self._modules:
             if self._shutdown:
                 break
-            name = reg.module.name
+            await self._restore_module(reg)
+
+    async def _restore_module(self, reg: RegisteredModule) -> bool:
+        """Restore one module's state; False when core could not send it.
+
+        Core answers 200 with the saved state, or 404 ``not_found`` when
+        nothing was ever saved: a fresh start, restored as None. Any other
+        answer (core unreachable after retries, a 5xx, a 404 from something
+        that is not core's handler) says nothing about what core holds, so
+        the module is left unrestored: it neither runs nor saves, since its
+        first save would overwrite the state core still has. The loop tries
+        again after ``restore_retry_seconds`` (or the module's interval, if
+        shorter) and runs it as soon as it is restored [opensrm-zlkj].
+        """
+        name = reg.module.name
+        try:
             result = await self.client.get_component_state(name)
-            state = result.data if result.ok else None
-            try:
-                await reg.module.restore_state(state)
-                keys = _saved_keys(state)
-                logger.info("state_restored", module=name, had_state=bool(keys), keys=keys)
-            except Exception:
-                logger.exception("state_restore_failed", module=name)
-            # Restored, even if restore_state raised (such a module still runs
-            # and is saved, as before). A cancellation above leaves it
-            # marked not_restored.
-            self._unsaveable.pop(name, None)
+        except Exception as exc:
+            # The client returns most failures, but some transport errors
+            # (a connection reset mid-response, as a core restart causes)
+            # escape it. They say no more about core's state than a failed
+            # result, and must not stop the runner and every module with it.
+            return self._defer_restore(reg, status_code=None, error=repr(exc))
+        if result.ok:
+            state = result.data
+        elif result.status_code == 404 and result.error == "not_found":
+            state = None
+        else:
+            return self._defer_restore(reg, status_code=result.status_code, error=result.error)
+        try:
+            await reg.module.restore_state(state)
+            keys = _saved_keys(state)
+            logger.info("state_restored", module=name, had_state=bool(keys), keys=keys)
+        except Exception:
+            logger.exception("state_restore_failed", module=name)
+        # Restored, even if restore_state raised (such a module still runs
+        # and is saved, as before). A cancellation above leaves it
+        # marked not_restored.
+        reg.restored = True
+        self._unsaveable.pop(name, None)
+        return True
+
+    def _defer_restore(self, reg: RegisteredModule, *, status_code: int | None,
+                       error: str | None) -> bool:
+        """Log the failed restore and schedule its retry; always False
+        (not restored), for _restore_module to return."""
+        retry = min(self.restore_retry_seconds, reg.interval_seconds)
+        reg.restore_retry_at = time.monotonic() + retry
+        logger.warning("state_restore_deferred", module=reg.module.name, retry_seconds=retry,
+                       status_code=status_code, error=error)
+        return False
 
     async def _run_module(self, reg: RegisteredModule) -> None:
         """Run a single module's processing cycle."""
