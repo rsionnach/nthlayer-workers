@@ -6,6 +6,13 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.3.8](https://github.com/rsionnach/nthlayer-workers/compare/v5.3.7...v5.3.8) (2026-12-14)
+
+
+### Bug Fixes
+
+* summary samples and first/last seen order by instant (opensrm-ma17) ([2a28736](https://github.com/rsionnach/nthlayer-workers/commit/2a287365d29558c389451dc10e371160a038646f))
+
 ## [5.3.7](https://github.com/rsionnach/nthlayer-workers/compare/v5.3.6...v5.3.7) (2026-12-14)
 
 
