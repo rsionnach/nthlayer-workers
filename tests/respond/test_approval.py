@@ -30,8 +30,10 @@ import copy
 from datetime import UTC, datetime
 
 import pytest
+import structlog
 from nthlayer_common.api_client import APIResult
-from nthlayer_common.verdicts import VALID_VERDICT_TYPES
+from nthlayer_common.verdicts import VALID_VERDICT_TYPES, to_dict
+from nthlayer_common.verdicts import create as verdict_create
 
 from nthlayer_workers.respond.approval import Decision, read_decision
 from nthlayer_workers.respond.config import RespondConfig
@@ -49,6 +51,7 @@ from nthlayer_workers.respond.types import (
 from nthlayer_workers.respond.worker import (
     APPROVAL_DECISION,
     APPROVAL_EXECUTION,
+    APPROVAL_SEEN_DISABLED,
     APPROVED_ACTIONS_ENV,
     EXECUTION_STARTED,
     RespondModule,
@@ -79,6 +82,8 @@ class _Core:
         self.refuse_state_put = False
         self.refuse_reads = False
         self.refuse_outcome_with: int | None = None
+        # Write the outcome but answer 500, once: an answer lost in transit.
+        self.lose_outcome_answer_once = False
 
     # -- writes the Bench makes ------------------------------------------
     def add(self, verdict: dict) -> None:
@@ -101,14 +106,18 @@ class _Core:
 
     def approve(self, verdict_id: str, *, approval_id: str = "vrd-approval-1",
                 producer: str = "nthlayer-bench", created_at: str | None = None) -> None:
-        self.add({
-            "id": approval_id, "type": "approval",
-            "created_at": created_at or datetime.now(UTC).isoformat(),
-            "parent_ids": [verdict_id],
-            "producer": {"system": producer},
-            "judgment": {"action": "approve", "confidence": 1.0},
-            "outcome": {"status": "pending"},
-        })
+        """The approval child (design.md option A), built as any writer
+        builds a verdict: common's create + to_dict."""
+        verdict = _wire(
+            approval_id, "approval",
+            subject={"type": "custom", "ref": verdict_id, "summary": "approved"},
+            judgment={"action": "approve", "confidence": 1.0, "reasoning": "operator approved"},
+            producer={"system": producer},
+            parent_ids=[verdict_id],
+        )
+        if created_at is not None:
+            verdict["created_at"] = created_at
+        self.add(verdict)
 
     # -- reads ---------------------------------------------------------------
     def _derived(self, verdict_id: str) -> dict:
@@ -166,6 +175,8 @@ class _Core:
         child_id = body.get("id", f"out-{verdict_id}")
         if child_id in self.verdicts:
             return _refused(409, "duplicate")
+        lose = self.lose_outcome_answer_once
+        self.lose_outcome_answer_once = False
         self.add({
             "id": child_id, "type": "outcome_resolution",
             "created_at": datetime.now(UTC).isoformat(),
@@ -176,6 +187,8 @@ class _Core:
             "outcome": {"status": body.get("outcome_status", "confirmed"),
                         "resolution": body.get("resolution")},
         })
+        if lose:
+            return _refused(500, "internal_error")
         return _ok({"id": child_id}, status_code=201)
 
     async def put_component_state(self, component: str, state: dict) -> APIResult:
@@ -196,18 +209,33 @@ class _Core:
         return _refused(404, "not_found")
 
 
+def _wire(verdict_id: str, verdict_type: str, *, parent_ids: list[str], **fields) -> dict:
+    """A verdict as a writer sends it and core stores it: common's create,
+    then to_dict (wire key ``type``, ``outcome`` {status: pending, ...})."""
+    v = verdict_create(**fields)
+    v.id = verdict_id
+    v.verdict_type = verdict_type
+    v.parent_ids = list(parent_ids)
+    return to_dict(v)
+
+
+def _respond_verdict(verdict_id: str, role: str, **metadata) -> dict:
+    """A respond agent's verdict as agents/base.py ``_emit_verdict`` builds
+    it: type = role, producer nthlayer-respond."""
+    return _wire(
+        verdict_id, role,
+        subject={"type": role, "ref": "INC-1", "summary": f"{role} result", "service": TARGET},
+        judgment={"action": "flag", "confidence": 0.8, "reasoning": "r"},
+        producer={"system": "nthlayer-respond", "model": "m"},
+        metadata=metadata or None,
+        parent_ids=["vrd-investigation"],
+    )
+
+
 def _remediation_verdict() -> dict:
-    """The remediation agent's verdict as core stores it (agents/base.py
-    ``_emit_verdict``: type = role, producer nthlayer-respond)."""
-    return {
-        "id": REM, "type": "remediation",
-        "created_at": datetime.now(UTC).isoformat(),
-        "parent_ids": ["vrd-investigation"],
-        "producer": {"system": "nthlayer-respond"},
-        "subject": {"type": "remediation", "ref": "INC-1"},
-        "judgment": {"action": "flag", "confidence": 0.8},
-        "metadata": {"custom": {"proposed_action": ACTION, "target": TARGET}},
-    }
+    """The remediation agent's verdict (agents/remediation.py puts the
+    proposal in metadata.custom)."""
+    return _respond_verdict(REM, "remediation", custom={"proposed_action": ACTION, "target": TARGET})
 
 
 class _Handler:
@@ -340,6 +368,17 @@ async def test_read_ignores_what_is_not_an_approval_of_this_verdict(change):
     assert read_decision(REM, verdict, (await core.get_descendants(REM)).data).decision == Decision.WAIT
 
 
+async def test_read_the_stored_pending_outcome_waits():
+    """The remediation verdict as stored carries outcome {status: pending}
+    (common's to_dict), and an outcome with no status reads pending too."""
+    core = _Core()
+    core.add(_remediation_verdict())
+    verdict = (await core.get_verdict(REM)).data
+    assert verdict["outcome"]["status"] == "pending"
+    assert read_decision(REM, verdict, []).decision == Decision.WAIT
+    assert read_decision(REM, {**verdict, "outcome": {}}, []).decision == Decision.WAIT
+
+
 async def test_read_an_outcome_already_in_effect_is_settled():
     core = _Core()
     core.add(_remediation_verdict())
@@ -392,9 +431,13 @@ async def test_switch_off_an_approval_waits_and_runs_nothing():
     core = _Core()
     module, handler = _module(core, execute=False)
     context = _waiting(core, module)
-    core.approve(REM)
-    await module.process_cycle()
-    await module.process_cycle()
+    core.approve(REM, approval_id="vrd-approval-1")
+    with structlog.testing.capture_logs() as logs:
+        await module.process_cycle()
+        await module.process_cycle()
+    events = [e for e in logs if e["event"] == "respond_approval_execution_disabled"]
+    assert [e["approval_id"] for e in events] == ["vrd-approval-1"]
+    assert context.metadata[APPROVAL_SEEN_DISABLED] == "vrd-approval-1"
     assert context.state == IncidentState.AWAITING_APPROVAL
     assert handler.calls == []
     assert _outcome_children(core) == []
@@ -474,8 +517,12 @@ async def test_a_raise_after_a_failed_run_never_reruns_it():
     assert _outcome_children(core) == []
 
 
-@pytest.mark.parametrize("state", ["succeeded", "failed", "interrupted"])
-async def test_a_restored_run_record_is_never_rerun(state):
+@pytest.mark.parametrize(("state", "expected"), [
+    ("succeeded", IncidentState.RESOLVED),
+    ("failed", IncidentState.ESCALATED),
+    ("interrupted", IncidentState.ESCALATED),
+])
+async def test_a_restored_run_record_is_never_rerun(state, expected):
     """Whatever a run's record says, restored with the incident still
     waiting, the handler is not called again."""
     core = _Core()
@@ -489,7 +536,7 @@ async def test_a_restored_run_record_is_never_rerun(state):
     }
     await module.process_cycle()
     assert handler.calls == []
-    assert context.state != IncidentState.AWAITING_APPROVAL
+    assert context.state == expected
 
 
 async def test_override_landing_before_the_run_wins():
@@ -624,6 +671,7 @@ async def test_stub_binding_is_not_an_execution():
 
 @pytest.mark.parametrize("result", [
     {"success": False, "detail": "argocd said no"},
+    {"success": "yes", "detail": "truthy is not success"},
     {"detail": "no success key"},
     RuntimeError("webhook host not allowlisted"),
 ])
@@ -675,6 +723,78 @@ async def test_outcome_write_failure_is_retried_next_cycle():
     await module.process_cycle()
     assert [c["outcome"]["status"] for c in _outcome_children(core)] == ["confirmed"]
     assert handler.calls == [TARGET]
+
+
+async def test_a_lost_outcome_answer_reads_409_as_written():
+    core = _Core()
+    module, handler = _module(core)
+    module.config.terminal_retention_seconds = 0.0
+    context = _waiting(core, module)
+    core.approve(REM)
+    core.lose_outcome_answer_once = True
+    await module.process_cycle()
+    assert context.metadata[APPROVAL_EXECUTION]["outcome"] == "pending"
+    await module.process_cycle()  # core answers 409 duplicate: written
+    assert context.metadata[APPROVAL_EXECUTION]["outcome"] == "written"
+    assert [c["outcome"]["status"] for c in _outcome_children(core)] == ["confirmed"]
+    assert "INC-1" not in (await module.get_state())["incidents"]
+
+
+@pytest.mark.parametrize("where", ["read", "write"])
+async def test_a_verdict_core_no_longer_holds_ends_the_retry(where):
+    core = _Core()
+    module, handler = _module(core)
+    module.config.terminal_retention_seconds = 0.0
+    context = _waiting(core, module)
+    core.approve(REM)
+    core.refuse_outcome_with = 500
+    await module.process_cycle()
+    if where == "read":
+        core.refuse_outcome_with = None
+        del core.verdicts[REM]  # pruned: GET answers 404
+    else:
+        core.refuse_outcome_with = 404
+    await module.process_cycle()
+    assert context.metadata[APPROVAL_EXECUTION]["outcome"] == "target_missing"
+    assert "INC-1" not in (await module.get_state())["incidents"]
+
+
+async def test_the_newest_chain_verdict_not_a_remediation_keeps_waiting():
+    """The remediation verdict's submission failed, so the chain ends at the
+    investigation: an approval under it is not a decision on a proposal."""
+    core = _Core()
+    module, handler = _module(core)
+    context = _waiting(core, module)
+    core.add(_respond_verdict("vrd-investigation-1", "investigation"))
+    context.verdict_chain.append("vrd-investigation-1")
+    core.approve("vrd-investigation-1")
+    await module.process_cycle()
+    assert context.state == IncidentState.AWAITING_APPROVAL
+    assert handler.calls == []
+
+
+async def test_the_worker_registry_keeps_cooldowns_in_component_state():
+    """Built by _ensure_registry (not injected): its cooldowns are the dict
+    get_state persists."""
+    core = _Core()
+    module = RespondModule(
+        client=core,  # type: ignore[arg-type]
+        config=RespondConfig(cycle_interval_seconds=1.0),
+        execute_approved_actions=True,
+    )
+    module._agents = {}
+    registry = module._ensure_registry()
+    assert registry.get("rollback").stub is False  # the shipped policy loaded
+    handler = _Handler({"success": True, "detail": "ok"}, core)
+    registry.register(SafeAction(
+        name=ACTION, description="d", target_type="service", requires_approval=True,
+        cooldown_seconds=300, handler=handler.run,
+    ))
+    _waiting(core, module)
+    core.approve(REM)
+    await module.process_cycle()
+    assert handler.calls == [TARGET]
+    assert TARGET in (await module.get_state())["cooldowns"][ACTION]
 
 
 async def test_unreadable_decision_keeps_waiting():
