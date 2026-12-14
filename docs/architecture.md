@@ -37,7 +37,9 @@ does; a second call stops it at once, skipping the final save.
    shutdown, since a save would overwrite the state core still holds. The
    loop retries its restore every `restore_retry_seconds` (default 30, or
    the module's interval if shorter) and runs the module as soon as it is
-   restored [opensrm-zlkj].
+   restored [opensrm-zlkj]. A retry runs inline in the loop, so while core
+   is down each one holds the other modules for the client's own retries
+   and backoff.
 2. Interval loop — drives each module on its registered cadence. Every
    module runs on the first tick, then each `interval_seconds`, whatever the
    host's uptime [opensrm-8in7].

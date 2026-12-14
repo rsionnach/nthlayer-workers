@@ -258,11 +258,13 @@ class TestRestore:
 # ---------------------------------------------------------------------------
 
 # Core's answers that say nothing about what it holds. A 5xx is what
-# CoreAPIClient returns once its retries on 502/503/504 run out; a bare 404
+# CoreAPIClient returns once its retries on 502/503/504 run out, or an
+# exception in core's handler (Starlette's plain "Internal Server Error":
+# get_component_state does not route store errors to a JSON body); a bare 404
 # is what a path no core route matches gets (Starlette's plain "Not Found"),
 # which _request turns into error=<the text>.
 _UNAVAILABLE = APIResult(ok=False, status_code=503, error="http_503")
-_SERVER_ERROR = APIResult(ok=False, status_code=500, error="internal_error")
+_SERVER_ERROR = APIResult(ok=False, status_code=500, error="Internal Server Error")
 _NO_ROUTE = APIResult(ok=False, status_code=404, error="Not Found")
 _NOT_FETCHED = [_UNREACHABLE, _UNAVAILABLE, _SERVER_ERROR, _NO_ROUTE]
 _NOT_FETCHED_IDS = ["unreachable", "503", "500", "404-not-core"]

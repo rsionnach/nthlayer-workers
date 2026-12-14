@@ -62,7 +62,9 @@ class RegisteredModule:
     # passed the interval: a day for topology on a fresh node [opensrm-8in7].)
     last_run: float | None = None
     # Whether restore_state has run. A module whose state core could not
-    # send is not run, nor saved, until it has [opensrm-zlkj].
+    # send is not run (so not saved per cycle) until it has [opensrm-zlkj].
+    # The final save reads ModuleRunner._unsaveable instead, which
+    # _restore_module clears in the same step it sets this.
     restored: bool = False
     # time.monotonic() before which a failed restore is not tried again.
     restore_retry_at: float | None = None
@@ -268,6 +270,8 @@ class ModuleRunner:
 
     def _defer_restore(self, reg: RegisteredModule, *, status_code: int | None,
                        error: str | None) -> bool:
+        """Log the failed restore and schedule its retry; always False
+        (not restored), for _restore_module to return."""
         retry = min(self.restore_retry_seconds, reg.interval_seconds)
         reg.restore_retry_at = time.monotonic() + retry
         logger.warning("state_restore_deferred", module=reg.module.name, retry_seconds=retry,
