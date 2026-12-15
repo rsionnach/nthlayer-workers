@@ -6,8 +6,8 @@ structured values in ``metadata.custom``, its human-readable line in
 4.x shape (values in a top-level ``data``) reads as carrying no values and no
 line; respond's fallback to ``data`` was removed under opensrm-dcyy.
 
-The shape decides where to read, never key by key: a stray ``data`` key is
-never read, whatever else the verdict carries.
+A verdict not in the ``to_dict`` shape reads as empty, so a stray ``data`` key
+is never read, whatever else the verdict carries.
 """
 from __future__ import annotations
 

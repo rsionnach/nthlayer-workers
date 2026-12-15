@@ -909,6 +909,10 @@ async def test_snapshot_path_creates_case(fake_client, config):
     assert case["briefing"]
 
 
+# --- measure verdicts in the to_dict shape (opensrm-bdpr) ---------------------
+# Built by measure's own builders, so the shape is what measure sends since
+# workers 5.0.0, the only shape respond reads (opensrm-dcyy).
+
 async def test_breach_path_creates_case(fake_client, config):
     """Fallback path: incident opened from a quality_breach verdict creates
     a case anchored directly on the breach (no snapshot to anchor on)."""
@@ -944,13 +948,6 @@ def _threshold_breach_data():
             "breaching_bounds": breaching_bounds, "summary": summary}
 
 
-async def test_threshold_breach_briefing_is_its_summary(fake_client, config):
-    case, _ = await _incident_for(fake_client, config, _to_dict_threshold_breach())
-    assert case["briefing"] == (
-        "calibration threshold breach on fraud-detect: maximum_expected_calibration_error 0.12 > 0.05")
-    assert case["underlying_verdict"] == "vrd-breach-only"
-
-
 @pytest.mark.parametrize("summary", ["absent", None, "", 7])
 async def test_threshold_breach_without_a_summary_names_type_and_service(fake_client, config, summary):
     breach = _to_dict_threshold_breach()
@@ -961,10 +958,6 @@ async def test_threshold_breach_without_a_summary_names_type_and_service(fake_cl
     case, _ = await _incident_for(fake_client, config, breach)
     assert case["briefing"] == "calibration threshold breach on fraud-detect"
 
-
-# --- measure verdicts in the to_dict shape (opensrm-bdpr) ---------------------
-# Built by measure's own builders, so the shape is what measure sends since
-# workers 5.0.0, the only shape respond reads (opensrm-dcyy).
 
 def _to_dict_slo_breach(**overrides):
     kwargs = dict(verdict_id="vrd-breach-only", service="fraud-detect",
@@ -1015,6 +1008,7 @@ async def test_to_dict_threshold_breach_briefing_is_its_subject_summary(fake_cli
     case, incident = await _incident_for(fake_client, config, _to_dict_threshold_breach())
     assert case["briefing"] == (
         "calibration threshold breach on fraud-detect: maximum_expected_calibration_error 0.12 > 0.05")
+    assert case["underlying_verdict"] == "vrd-breach-only"
     assert incident.metadata["severity"] == "high"
 
 
