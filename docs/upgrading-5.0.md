@@ -45,9 +45,8 @@ Every verdict also gains the canonical fields: `version`, `producer`
 
 ## What changes for readers in the ecosystem
 
-- **respond** reads a breach's severity and briefing from the new places
-  and, for verdicts core still holds from 4.x, from `data`. The fallback is
-  removed under opensrm-dcyy.
+- **respond** reads a breach's severity and briefing from the new places.
+  Until 5.5 it also read a 4.x verdict's `data`; see "5.5" below.
 - **learn**'s calibration signal for a resolved measure verdict now carries
   a `calibration_delta` (the verdict expresses confidence 1.0); for a 4.x
   verdict it stays `null`. A 5.0 verdict's `outcome` is `pending` rather
@@ -64,6 +63,17 @@ Every verdict also gains the canonical fields: `version`, `producer`
 If you query core for these verdicts yourself, read `metadata.custom.<key>`
 and `subject.summary`, and fall back to `data.<key>` (and `data.summary` /
 `data.reason`) for verdicts written before the upgrade.
+
+## 5.5: respond reads measure verdicts only in the 5.0 shape
+
+respond no longer reads a measure verdict's top-level `data` (opensrm-dcyy).
+A `quality_breach` stored by workers 4.x opens its case with no severity and
+the briefing `unknown breach on <service>: ? vs target ?`, and respond logs
+`respond_breach_not_to_dict_shape` with the breach id. respond reaches such a
+breach only on its orphan-breach path, and only when its breach cursor starts
+before the breach: after a respond state reset, while core still holds 4.x
+verdicts (the default verdict TTL is 90 days). To avoid it, upgrade to 5.5
+once 4.x measure verdicts have expired, or keep respond's component state.
 
 ## 5.4: respond acts on the Bench's decision for a waiting proposal
 

@@ -643,6 +643,15 @@ class RespondModule:
         # Fallback path: anchor directly on the breach verdict (no snapshot
         # exists when correlate is degraded).
         # See docs/superpowers/decisions/eager-case-creation.md
+        if not measure_verdict.is_to_dict_shape(breach):
+            # A 4.x breach (values in a top-level ``data``) is no longer read
+            # (opensrm-dcyy): its case opens with no severity and the generic
+            # briefing below. Logged so the missing values are visible.
+            logger.warning(
+                "respond_breach_not_to_dict_shape",
+                incident_id=ctx.id,
+                breach_id=breach.get("id"),
+            )
         breach_data = measure_verdict.payload(breach)
         # The briefing is the breach's own one-line summary, composed from its
         # values when it has none; richer content lands once the triage
