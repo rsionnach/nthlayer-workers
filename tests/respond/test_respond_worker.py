@@ -1039,10 +1039,27 @@ def _stored_4x_slo_breach():
     }
 
 
-async def test_a_stored_4x_breach_is_not_read_from_data(fake_client, config):
+def _stored_4x_threshold_breach():
+    """A judgment-threshold breach as measure 4.x sent it: the dict built at
+    ``95e84d7^:src/nthlayer_workers/measure/thresholds/phase.py:303-311``,
+    values (its ``summary`` line included) only in a top-level ``data``."""
+    return {
+        "id": "vrd-breach-only",
+        "created_at": "2026-04-25T11:00:00+00:00",
+        "type": "quality_breach",
+        "service": "fraud-detect",
+        "parent_ids": ["jte-fraud-detect-calibration-1"],
+        "data": _threshold_breach_data(),
+    }
+
+
+@pytest.mark.parametrize("stored", [_stored_4x_slo_breach, _stored_4x_threshold_breach],
+                         ids=["slo", "threshold"])
+async def test_a_stored_4x_breach_is_not_read_from_data(fake_client, config, stored):
     """opensrm-dcyy: respond no longer reads ``data``. A stored 4.x breach
-    opens its case with no severity and the generic briefing, and says so."""
-    breach = _stored_4x_slo_breach()
+    opens its case with no severity and the generic briefing (not the 4.x
+    ``data.summary`` line), and says so."""
+    breach = stored()
     with structlog.testing.capture_logs() as logs:
         case, incident = await _incident_for(fake_client, config, breach)
     assert case["briefing"] == "unknown breach on fraud-detect: ? vs target ?"
