@@ -6,6 +6,18 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.5.0](https://github.com/rsionnach/nthlayer-workers/compare/v5.4.0...v5.5.0) (2026-12-15)
+
+
+### Features
+
+* respond reads measure verdicts only in the 5.0 shape (opensrm-dcyy) ([03b634b](https://github.com/rsionnach/nthlayer-workers/commit/03b634b632dabaecdea05215d9b339e49a9a1665))
+
+
+### Documentation
+
+* advisory clarity fixes from the opensrm-dcyy gate ([873dec3](https://github.com/rsionnach/nthlayer-workers/commit/873dec3f8459678ba9b193b1a60d24fa67468219))
+
 ## [5.4.0](https://github.com/rsionnach/nthlayer-workers/compare/v5.3.10...v5.4.0) (2026-12-14)
 
 
