@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
+import structlog
 from nthlayer_common.manifest import Samples, evaluate_threshold, threshold_from_v2_entry
 
 from nthlayer_workers.measure.thresholds.phase import breach_readout
@@ -908,13 +909,16 @@ async def test_snapshot_path_creates_case(fake_client, config):
     assert case["briefing"]
 
 
+# --- measure verdicts in the to_dict shape (opensrm-bdpr) ---------------------
+# Built by measure's own builders, so the shape is what measure sends since
+# workers 5.0.0, the only shape respond reads (opensrm-dcyy).
+
 async def test_breach_path_creates_case(fake_client, config):
     """Fallback path: incident opened from a quality_breach verdict creates
     a case anchored directly on the breach (no snapshot to anchor on)."""
-    breach = _breach(breach_id="vrd-breach-only")
-    breach["data"] = {"slo_name": "reversal_rate", "current_value": 0.08, "target": 0.015}
-    # Force fallback by aging the breach past the threshold; threshold=1s in
-    # the test config and breach is from 2026-04-25.
+    # Aged past the fallback threshold (1s in the test config): the breach
+    # is from 2026-04-25.
+    breach = _to_dict_slo_breach()
     fake_client.get_assessments = AsyncMock(return_value=_ok_result([]))
     fake_client.get_verdicts = AsyncMock(return_value=_ok_result([breach]))
     fake_client.get_manifest = AsyncMock(
@@ -944,50 +948,16 @@ def _threshold_breach_data():
             "breaching_bounds": breaching_bounds, "summary": summary}
 
 
-async def _case_for_breach(fake_client, config, data):
-    breach = _breach(breach_id="vrd-breach-only")
-    breach["data"] = data
-    fake_client.get_assessments = AsyncMock(return_value=_ok_result([]))
-    fake_client.get_verdicts = AsyncMock(return_value=_ok_result([breach]))
-    fake_client.get_manifest = AsyncMock(
-        return_value=_ok_result({"name": "fraud-detect", "tier": "critical"})
-    )
-    fake_client.create_case = AsyncMock(return_value=_ok_result({"id": "case-y", "priority": "P1"}))
-    module = RespondModule(client=fake_client, config=config)
-    await module._ingest_triggers()
-    fake_client.create_case.assert_awaited_once()
-    return fake_client.create_case.await_args.args[0]
-
-
-async def test_slo_breach_briefing_is_unchanged(fake_client, config):
-    case = await _case_for_breach(fake_client, config,
-                                  {"slo_name": "reversal_rate", "current_value": 0.08, "target": 0.015})
-    assert case["briefing"] == "reversal_rate breach on fraud-detect: 0.08 vs target 0.015"
-
-
-async def test_threshold_breach_briefing_is_its_summary(fake_client, config):
-    case = await _case_for_breach(fake_client, config, _threshold_breach_data())
-    assert case["briefing"] == (
-        "calibration threshold breach on fraud-detect: maximum_expected_calibration_error 0.12 > 0.05")
-    assert case["underlying_verdict"] == "vrd-breach-only"
-
-
 @pytest.mark.parametrize("summary", ["absent", None, "", 7])
 async def test_threshold_breach_without_a_summary_names_type_and_service(fake_client, config, summary):
-    data = _threshold_breach_data()
+    breach = _to_dict_threshold_breach()
     if summary == "absent":
-        del data["summary"]
+        del breach["subject"]["summary"]
     else:
-        data["summary"] = summary
-    case = await _case_for_breach(fake_client, config, data)
+        breach["subject"]["summary"] = summary
+    case, _ = await _incident_for(fake_client, config, breach)
     assert case["briefing"] == "calibration threshold breach on fraud-detect"
 
-
-
-# --- measure verdicts in the to_dict shape (opensrm-bdpr) ---------------------
-# Built by measure's own builders, so the shape is what measure sends since
-# workers 5.0.0; the legacy cases above are the shape core still holds from
-# 4.x. Respond reads each from its own place.
 
 def _to_dict_slo_breach(**overrides):
     kwargs = dict(verdict_id="vrd-breach-only", service="fraud-detect",
@@ -1038,16 +1008,65 @@ async def test_to_dict_threshold_breach_briefing_is_its_subject_summary(fake_cli
     case, incident = await _incident_for(fake_client, config, _to_dict_threshold_breach())
     assert case["briefing"] == (
         "calibration threshold breach on fraud-detect: maximum_expected_calibration_error 0.12 > 0.05")
+    assert case["underlying_verdict"] == "vrd-breach-only"
     assert incident.metadata["severity"] == "high"
 
 
-async def test_legacy_breach_severity_is_read_from_data(fake_client, config):
-    breach = _breach(breach_id="vrd-breach-only")
-    del breach["severity"]  # as measure 4.x sent it: severity only in data
-    breach["data"] = {"slo_name": "reversal_rate", "current_value": 0.08, "target": 0.015,
-                      "severity": "low"}
-    _, incident = await _incident_for(fake_client, config, breach)
-    assert incident.metadata["severity"] == "low"
+def _stored_4x_slo_breach():
+    """A breach as measure 4.x sent it and core still holds it: the dict
+    built at ``95e84d7^:src/nthlayer_workers/measure/worker.py:301-315``
+    (before opensrm-bdpr), values only in a top-level ``data``."""
+    return {
+        "id": "vrd-breach-only",
+        "created_at": "2026-04-25T11:00:00+00:00",  # past the fallback threshold
+        "type": "quality_breach",
+        "service": "fraud-detect",
+        "parent_ids": ["asm-eval-1"],
+        "data": {
+            "slo_name": "reversal_rate",
+            "slo_key": "fraud-detect:reversal_rate",
+            "severity": "critical",
+            "judgment_type": "reversal_rate",
+            "target": 0.015,
+            "current_value": 0.08,
+        },
+    }
+
+
+def _stored_4x_threshold_breach():
+    """A judgment-threshold breach as measure 4.x sent it: the dict built at
+    ``95e84d7^:src/nthlayer_workers/measure/thresholds/phase.py:303-311``,
+    values (its ``summary`` line included) only in a top-level ``data``."""
+    return {
+        "id": "vrd-breach-only",
+        "created_at": "2026-04-25T11:00:00+00:00",
+        "type": "quality_breach",
+        "service": "fraud-detect",
+        "parent_ids": ["jte-fraud-detect-calibration-1"],
+        "data": _threshold_breach_data(),
+    }
+
+
+@pytest.mark.parametrize("stored", [_stored_4x_slo_breach, _stored_4x_threshold_breach],
+                         ids=["slo", "threshold"])
+async def test_a_stored_4x_breach_is_not_read_from_data(fake_client, config, stored):
+    """opensrm-dcyy: respond no longer reads ``data``. A stored 4.x breach
+    opens its case with no severity and the generic briefing (not the 4.x
+    ``data.summary`` line), and says so."""
+    breach = stored()
+    with structlog.testing.capture_logs() as logs:
+        case, incident = await _incident_for(fake_client, config, breach)
+    assert case["briefing"] == "unknown breach on fraud-detect: ? vs target ?"
+    assert incident.metadata["severity"] is None
+    warned = [e for e in logs if e["event"] == "respond_breach_not_to_dict_shape"]
+    assert [(e["breach_id"], e["incident_id"]) for e in warned] == [
+        ("vrd-breach-only", incident.id)]
+
+
+async def test_a_to_dict_breach_logs_no_shape_warning(fake_client, config):
+    with structlog.testing.capture_logs() as logs:
+        await _incident_for(fake_client, config, _to_dict_slo_breach())
+    assert [e for e in logs if e["event"] == "respond_breach_not_to_dict_shape"] == []
 
 
 async def test_a_to_dict_breach_never_reads_a_stray_data_key(fake_client, config):

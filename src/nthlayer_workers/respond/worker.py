@@ -640,6 +640,17 @@ class RespondModule:
         ctx = open_from_breach(breach, self.config, tiers=tiers)
         self._incidents[ctx.id] = ctx
 
+        if not measure_verdict.is_to_dict_shape(breach):
+            # A stored 4.x breach keeps its values in a top-level ``data``,
+            # which respond no longer reads (the 4.x ``data`` read went under
+            # opensrm-dcyy): its case opens with no severity and the generic
+            # briefing below. Logged so the missing values are visible.
+            logger.warning(
+                "respond_breach_not_to_dict_shape",
+                incident_id=ctx.id,
+                breach_id=breach.get("id"),
+            )
+
         # Fallback path: anchor directly on the breach verdict (no snapshot
         # exists when correlate is degraded).
         # See docs/superpowers/decisions/eager-case-creation.md

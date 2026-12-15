@@ -1,14 +1,13 @@
-"""Reading a measure verdict in either wire shape (opensrm-bdpr).
+"""Reading a measure verdict (opensrm-bdpr, opensrm-dcyy).
 
 Since workers 5.0.0 measure sends ``verdicts.Verdict.to_dict``: its
 structured values in ``metadata.custom``, its human-readable line in
-``subject.summary``. Core keeps the verdicts older workers sent, in the flat
-shape with a top-level ``data`` (and ``data.summary`` on a threshold breach),
-so respond reads both until opensrm-dcyy removes the fallback.
+``subject.summary``. That is the only shape read here. A verdict in the flat
+4.x shape (values in a top-level ``data``) reads as carrying no values and no
+line; respond's fallback to ``data`` was removed under opensrm-dcyy.
 
-The shape decides where to read, never key by key: a verdict whose
-``metadata.custom`` is a dict is in the ``to_dict`` shape and is read only
-from there, so a half-migrated verdict cannot pass by mixing the two places.
+A verdict not in the ``to_dict`` shape reads as empty, so a stray ``data`` key
+is never read, whatever else the verdict carries.
 """
 from __future__ import annotations
 
@@ -24,15 +23,13 @@ def payload(verdict: Any) -> dict:
     """The verdict's structured values; empty when it carries none."""
     if is_to_dict_shape(verdict):
         return verdict["metadata"]["custom"]
-    data = verdict.get("data") if isinstance(verdict, dict) else None
-    return data if isinstance(data, dict) else {}
+    return {}
 
 
 def summary(verdict: Any) -> str | None:
     """The verdict's human-readable line, or None when it has none."""
-    if is_to_dict_shape(verdict):
-        subject = verdict.get("subject")
-        line = subject.get("summary") if isinstance(subject, dict) else None
-    else:
-        line = payload(verdict).get("summary")
+    if not is_to_dict_shape(verdict):
+        return None
+    subject = verdict.get("subject")
+    line = subject.get("summary") if isinstance(subject, dict) else None
     return line if isinstance(line, str) and line else None

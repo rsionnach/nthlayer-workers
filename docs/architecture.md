@@ -882,9 +882,10 @@ per core (no lease; multi-instance HA is v2). Pre-designed split:
   (`trigger_source="nthlayer-measure-fallback"`,
   `metadata.fallback_reason="no_correlation_snapshot"`). The breach's
   severity and the case briefing are read through `respond/measure_verdict.py`,
-  which reads a 5.0 verdict from `metadata.custom` / `subject.summary` and a
-  stored 4.x verdict from `data`, deciding by shape, never key by key
-  (opensrm-bdpr; the fallback goes under opensrm-dcyy).
+  which reads a verdict from `metadata.custom` / `subject.summary` only; a
+  stored 4.x verdict (values in `data`) reads as carrying none, and the
+  orphan-breach path logs `respond_breach_not_to_dict_shape` (opensrm-bdpr,
+  opensrm-dcyy).
   Both set `IncidentContext.service` (the snapshot's
   `data.domain.service`, else its first affected service; the breach's
   `service`; `"unknown"` when none is named; the worker opens the case
