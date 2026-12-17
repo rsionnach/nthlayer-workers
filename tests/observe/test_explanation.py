@@ -331,10 +331,19 @@ class TestNoBudgetReading:
     def test_the_reason_is_shown(self, status: str, error: str) -> None:
         assert _no_reading(status, error).body.endswith(f" Reason: {error}.")
 
+    def test_an_empty_error_adds_no_reason_line(self) -> None:
+        # A producer shape: _collect_single_slo writes str(e) for a failed
+        # query, and an exception with no message (asyncio.TimeoutError())
+        # gives "". That must not print "Reason: .".
+        explanation = _no_reading("ERROR", str(TimeoutError()))
+        assert "Reason:" not in explanation.body
+        assert explanation.causes == []
+
     def test_no_reason_line_without_an_error(self) -> None:
-        # Defensive, not a producer shape: the collector sets an error on
-        # every path that reads no budget. A record without one (the
-        # SLOResult default, UNKNOWN) must still not print "Reason: None".
+        # Defensive, not a producer shape: the collector sets an error,
+        # possibly empty, on every path that reads no budget. A record
+        # without one (the SLOResult default, UNKNOWN) must still not print
+        # "Reason: None".
         explanation = _no_reading("UNKNOWN", None)
         assert "Reason:" not in explanation.body
         assert explanation.headline == "availability: no error budget reading (UNKNOWN)"
