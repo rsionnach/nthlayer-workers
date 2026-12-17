@@ -393,7 +393,7 @@ _NO_REQUESTS = (
 )
 _PROMETHEUS = (
     "Check Prometheus: the error budget query failed, or returned a series "
-    "observe cannot read (see the reason)"
+    "observe cannot read"
 )
 
 _NEXT_STEPS = [

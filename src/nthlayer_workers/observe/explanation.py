@@ -66,7 +66,7 @@ _NO_DATA_ACTIONS = {
 }
 _ERROR_ACTION = (
     "Check Prometheus: the error budget query failed, or returned a series "
-    "observe cannot read (see the reason)"
+    "observe cannot read"
 )
 
 
