@@ -6,6 +6,18 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.5.1](https://github.com/rsionnach/nthlayer-workers/compare/v5.5.0...v5.5.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* no budget reading is not an SLI of 0% · opensrm-e8sd ([ba18e1a](https://github.com/rsionnach/nthlayer-workers/commit/ba18e1aeec0139b67a5d1635b84b5aae76c083d1))
+
+
+### Documentation
+
+* fold advisory clarity notes · opensrm-e8sd ([253a190](https://github.com/rsionnach/nthlayer-workers/commit/253a1900e20670c620f31cd14f14fbff62e74a15))
+
 ## [5.5.0](https://github.com/rsionnach/nthlayer-workers/compare/v5.4.0...v5.5.0) (2026-12-15)
 
 
