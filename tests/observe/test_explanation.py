@@ -1,10 +1,18 @@
 """Tests for ExplanationEngine."""
 from __future__ import annotations
 
+import pytest
 from nthlayer_common.explanation import BudgetExplanation
 
 from nthlayer_workers.observe.assessment import create as create_assessment
 from nthlayer_workers.observe.explanation import ExplanationEngine
+from nthlayer_workers.observe.slo.collector import (
+    NO_BUDGET_SERIES,
+    NOT_EVALUABLE_PREFIX,
+    BudgetReading,
+    SLOResult,
+    results_to_assessments,
+)
 from nthlayer_workers.observe.store import MemoryAssessmentStore
 
 
@@ -271,3 +279,95 @@ class TestExplanationDriftCauses:
         # Newer (step_change_down) wins; gradual_decline cause should not appear.
         assert any("step-change" in c.lower() for c in results[0].causes)
         assert not any("gradually declining" in c.lower() for c in results[0].causes)
+
+
+# --- opensrm-e8sd: no budget reading must not read as SLI 0.00% ------------
+#
+# Built through the producer, not by hand: SLOResult as
+# slo/collector._collect_single_slo leaves it when it reads no budget
+# (objective, window, total_budget_minutes, status and error set; current_sli,
+# burned_minutes and percent_consumed left None), then
+# results_to_assessments, which omits a None field from the data.
+
+
+def _no_reading(status: str, error: str | None) -> BudgetExplanation:
+    result = SLOResult(
+        name="availability",
+        objective=99.9,
+        window="30d",
+        total_budget_minutes=43.2,
+        status=status,
+        error=error,
+    )
+    (assessment,) = results_to_assessments([result], service="svc")
+    assert {"current_sli", "burned_minutes", "percent_consumed"}.isdisjoint(assessment.data)
+    store = MemoryAssessmentStore()
+    store.put(assessment)
+    (explanation,) = ExplanationEngine().explain_service("svc", store)
+    return explanation
+
+
+_NO_READINGS = [
+    ("NO_DATA", NO_BUDGET_SERIES),
+    ("NO_DATA", NOT_EVALUABLE_PREFIX + "no slo_type"),
+    ("ERROR", "connection refused"),
+]
+
+
+class TestNoBudgetReading:
+    def test_all_three_no_reading_cases_are_listed(self) -> None:
+        assert len(_NO_READINGS) == 3
+
+    @pytest.mark.parametrize(("status", "error"), _NO_READINGS)
+    def test_no_sli_value_and_no_breach_cause(self, status: str, error: str | None) -> None:
+        explanation = _no_reading(status, error)
+        assert explanation.causes == []
+        assert "0.00%" not in explanation.body
+        assert "Current SLI: no reading (target: 99.90%)" in explanation.body
+        assert "consumption unknown" in explanation.body
+        assert explanation.headline == f"availability: no error budget reading ({status})"
+
+    @pytest.mark.parametrize(("status", "error"), _NO_READINGS)
+    def test_the_reason_is_shown(self, status: str, error: str) -> None:
+        assert _no_reading(status, error).body.endswith(f" Reason: {error}.")
+
+    def test_an_empty_error_adds_no_reason_line(self) -> None:
+        # A producer shape: _collect_single_slo writes str(e) for a failed
+        # query, and an exception with no message (asyncio.TimeoutError())
+        # gives "". That must not print "Reason: .".
+        explanation = _no_reading("ERROR", str(TimeoutError()))
+        assert "Reason:" not in explanation.body
+        assert explanation.causes == []
+
+    def test_no_reason_line_without_an_error(self) -> None:
+        # Defensive, not a producer shape: the collector sets an error,
+        # possibly empty, on every path that reads no budget. A record
+        # without one (the SLOResult default, UNKNOWN) must still not print
+        # "Reason: None".
+        explanation = _no_reading("UNKNOWN", None)
+        assert "Reason:" not in explanation.body
+        assert explanation.headline == "availability: no error budget reading (UNKNOWN)"
+
+    def test_severity_is_unchanged(self) -> None:
+        assert _no_reading("NO_DATA", NO_BUDGET_SERIES).severity == "info"
+        assert _no_reading("ERROR", "connection refused").severity == "warning"
+
+    def test_a_reading_of_zero_still_renders(self) -> None:
+        # A full budget reads as 0% consumed and 0 minutes burned: real
+        # zeros, which must keep their values, unlike a missing reading.
+        # Filled in as _collect_single_slo fills a result from a reading.
+        reading = BudgetReading(remaining=1.0, objective=99.9)
+        result = SLOResult(name="availability", objective=99.9, window="30d",
+                           total_budget_minutes=43.2)
+        result.current_sli = reading.sli_percent
+        result.burned_minutes = result.total_budget_minutes * reading.consumed
+        result.percent_consumed = reading.consumed * 100
+        result.status = "HEALTHY"
+        (assessment,) = results_to_assessments([result], service="svc")
+        assert (assessment.data["percent_consumed"], assessment.data["burned_minutes"]) == (0.0, 0.0)
+        store = MemoryAssessmentStore()
+        store.put(assessment)
+        (explanation,) = ExplanationEngine().explain_service("svc", store)
+        assert explanation.headline == "availability: 0% consumed — within budget (HEALTHY)"
+        assert "0 min consumed, 43 min remaining" in explanation.body
+        assert "Current SLI: 100.00% (target: 99.90%)" in explanation.body

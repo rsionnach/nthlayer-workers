@@ -47,6 +47,13 @@ _DRIFT_PATTERN_CAUSE = {
 }
 
 
+def _optional_float(value: object) -> float | None:
+    """``value`` as a float, or None when the assessment holds no reading."""
+    if value is None:
+        return None
+    return float(value)
+
+
 class ExplanationEngine:
     """Build budget explanations from the assessment store."""
 
@@ -113,41 +120,58 @@ class ExplanationEngine:
         data = assessment.data
         slo_name = data.get("slo_name", "unknown")
         status = data.get("status", "UNKNOWN")
-        pct = data.get("percent_consumed", 0.0) or 0.0
-        burned = data.get("burned_minutes", 0.0) or 0.0
+        # The collector leaves these three out of the assessment when it read
+        # no budget (NO_DATA, ERROR; see slo/collector.results_to_assessments).
+        # A missing value stays None: read as 0.0 it told an operator the SLI
+        # was 0.00%, a total outage, when there was simply no data
+        # (opensrm-e8sd). A real reading of 0.0 is kept.
+        pct = _optional_float(data.get("percent_consumed"))
+        burned = _optional_float(data.get("burned_minutes"))
+        sli = _optional_float(data.get("current_sli"))
         total = data.get("total_budget_minutes", 0.0) or 0.0
-        sli = data.get("current_sli", 0.0) or 0.0
         obj = data.get("objective", 0.0) or 0.0
         window = data.get("window", "30d")
-        remaining = max(0, total - burned)
         severity = _STATUS_SEVERITY.get(status, "info")
+        # The collector writes the three together, so the consumed share
+        # stands for all of them: without it there was no budget reading.
+        has_reading = pct is not None
 
         # Headline
-        status_desc = {
-            "EXHAUSTED": "budget exhausted",
-            "CRITICAL": "near exhaustion",
-            "WARNING": "approaching threshold",
-        }
-        desc = status_desc.get(status, "within budget")
-        headline = f"{slo_name}: {pct:.0f}% consumed — {desc} ({status})"
+        if not has_reading:
+            headline = f"{slo_name}: no error budget reading ({status})"
+        else:
+            status_desc = {
+                "EXHAUSTED": "budget exhausted",
+                "CRITICAL": "near exhaustion",
+                "WARNING": "approaching threshold",
+            }
+            desc = status_desc.get(status, "within budget")
+            headline = f"{slo_name}: {pct:.0f}% consumed — {desc} ({status})"
 
         # Body. SLI and objective are in collector.py's 0-100 percentage range
         # (slo/collector.py multiplies SLI by 100; YAML target uses the same
         # convention, e.g. availability target=99.9, reversal_rate target=98.5).
-        body = (
-            f"Window: {window}. "
-            f"Budget: {total:.0f} min total, {burned:.0f} min consumed, "
-            f"{remaining:.0f} min remaining. "
-            f"Current SLI: {sli:.2f}% (target: {obj:.2f}%)."
-        )
+        if burned is None:
+            budget = f"Budget: {total:.0f} min total, consumption unknown. "
+        else:
+            remaining = max(0, total - burned)
+            budget = (
+                f"Budget: {total:.0f} min total, {burned:.0f} min consumed, "
+                f"{remaining:.0f} min remaining. "
+            )
+        sli_text = "no reading" if sli is None else f"{sli:.2f}%"
+        body = f"Window: {window}. {budget}Current SLI: {sli_text} (target: {obj:.2f}%)."
+        reason = data.get("error")
+        if not has_reading and reason:
+            body += f" Reason: {reason}."
 
-        # Causes
+        # Causes. Neither applies without a reading: no data is not a breach.
         causes: list[str] = []
-        if pct > 80:
+        if pct is not None and pct > 80:
             causes.append(
                 "Budget consumption exceeds 80% — sustained error rate above target"
             )
-        if sli < obj and obj > 0:
+        if sli is not None and sli < obj and obj > 0:
             gap = obj - sli  # both in 0-100 range, so subtraction yields percentage points
             causes.append(
                 f"Current SLI ({sli:.2f}%) is {gap:.2f}pp below target ({obj:.2f}%)"
