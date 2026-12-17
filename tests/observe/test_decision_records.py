@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 
+import pytest
 from nthlayer_common.records.hashing import verify_hash
 from nthlayer_common.records.models import (
     ZERO_HASH,
@@ -19,6 +20,13 @@ from nthlayer_workers.observe.decision_records import (
     build_stream,
     generate_summaries,
     map_severity,
+)
+from nthlayer_workers.observe.slo.collector import (
+    NO_BUDGET_SERIES,
+    NOT_EVALUABLE_PREFIX,
+    BudgetReading,
+    SLOResult,
+    results_to_assessments,
 )
 
 NOW = datetime(2026, 4, 11, 12, 0, 0, tzinfo=UTC)
@@ -324,3 +332,72 @@ class TestBuildDecisionRecord:
         r1 = build_decision_record(a1, previous_hash=ZERO_HASH)
         r2 = build_decision_record(a2, previous_hash=ZERO_HASH)
         assert r1.hash != r2.hash
+
+
+
+# --- opensrm-le9v: no budget reading is not "None% consumed" or "within" ---
+#
+# Built through the producer, as opensrm-e8sd's explanation tests are: an
+# SLOResult as slo/collector._collect_single_slo leaves it when it reads no
+# budget (current_sli, burned_minutes and percent_consumed left None), then
+# results_to_assessments, which omits a None field from the data.
+
+
+def _summaries(status: str, error: str | None) -> Summaries:
+    result = SLOResult(
+        name="availability",
+        objective=99.9,
+        window="30d",
+        total_budget_minutes=43.2,
+        status=status,
+        error=error,
+    )
+    (assessment,) = results_to_assessments([result], service="svc")
+    assert {"current_sli", "burned_minutes", "percent_consumed"}.isdisjoint(assessment.data)
+    return generate_summaries(assessment)
+
+
+_NO_READINGS = [
+    ("NO_DATA", NO_BUDGET_SERIES),
+    ("NO_DATA", NOT_EVALUABLE_PREFIX + "no slo_type"),
+    ("ERROR", "connection refused"),
+]
+
+
+class TestNoBudgetReadingSummaries:
+    def test_all_three_no_reading_cases_are_listed(self):
+        assert len(_NO_READINGS) == 3
+
+    @pytest.mark.parametrize(("status", "error"), _NO_READINGS)
+    def test_says_there_is_no_reading_with_the_reason(self, status, error):
+        assert _summaries(status, error) == Summaries(
+            technical=f"svc availability: {status}, no error budget reading (target=99.9). "
+                      f"Reason: {error}.",
+            plain="svc availability has no error budget reading, so its budget is unknown.",
+            executive=f"svc SLO {status.lower()} — no budget reading.",
+        )
+
+    @pytest.mark.parametrize("error", ["", None])
+    def test_no_reason_line_without_a_reason(self, error):
+        # "": _collect_single_slo writes str(e), and an exception with no
+        # message gives "". None: the SLOResult default (UNKNOWN), defensive.
+        status = "ERROR" if error == "" else "UNKNOWN"
+        s = _summaries(status, error)
+        assert s.technical == f"svc availability: {status}, no error budget reading (target=99.9)."
+
+    def test_a_reading_of_zero_keeps_its_value(self):
+        # A full budget: real zeros, which keep their values (filled in as
+        # _collect_single_slo fills a result from a reading).
+        reading = BudgetReading(remaining=1.0, objective=99.9)
+        result = SLOResult(name="availability", objective=99.9, window="30d",
+                           total_budget_minutes=43.2)
+        result.current_sli = reading.sli_percent
+        result.burned_minutes = result.total_budget_minutes * reading.consumed
+        result.percent_consumed = reading.consumed * 100
+        result.status = "HEALTHY"
+        (assessment,) = results_to_assessments([result], service="svc")
+        assert generate_summaries(assessment) == Summaries(
+            technical="svc availability: HEALTHY, 0.0% budget consumed. SLI=100.0, target=99.9.",
+            plain="svc availability is within its error budget (0.0% used).",
+            executive="svc SLO healthy — 0.0% budget consumed.",
+        )

@@ -7,10 +7,12 @@ from nthlayer_common.explanation import BudgetExplanation
 from nthlayer_workers.observe.assessment import create as create_assessment
 from nthlayer_workers.observe.explanation import ExplanationEngine
 from nthlayer_workers.observe.slo.collector import (
+    BUDGET_NOT_FINITE,
     NO_BUDGET_SERIES,
     NOT_EVALUABLE_PREFIX,
     BudgetReading,
     SLOResult,
+    read_budget_series,
     results_to_assessments,
 )
 from nthlayer_workers.observe.store import MemoryAssessmentStore
@@ -371,3 +373,56 @@ class TestNoBudgetReading:
         assert explanation.headline == "availability: 0% consumed — within budget (HEALTHY)"
         assert "0 min consumed, 43 min remaining" in explanation.body
         assert "Current SLI: 100.00% (target: 99.90%)" in explanation.body
+
+
+
+# --- opensrm-iwax: a no-reading SLO gets the next step its reason calls for --
+#
+# The reasons are slo/collector.py's: NO_DATA carries NO_BUDGET_SERIES,
+# BUDGET_NOT_FINITE or a NOT_EVALUABLE_PREFIX reason; ERROR carries str(e)
+# of a failed query or read_budget_series' reason for a series it cannot read.
+
+_GENERATE_RULES = (
+    "Check that nthlayer-generate's recording rules for this SLO are loaded in "
+    "Prometheus (generate writes no budget for an objective or latency bound it "
+    "cannot use)"
+)
+_NO_REQUESTS = (
+    "Check that the service is receiving requests: its error budget has no "
+    "requests in the window to divide by"
+)
+_PROMETHEUS = (
+    "Check Prometheus: the error budget query failed, or returned a series "
+    "observe cannot read"
+)
+
+_NEXT_STEPS = [
+    ("NO_DATA", NO_BUDGET_SERIES, [_GENERATE_RULES]),
+    ("NO_DATA", BUDGET_NOT_FINITE, [_NO_REQUESTS]),
+    ("NO_DATA", NOT_EVALUABLE_PREFIX + "no slo_type", []),
+    ("NO_DATA", NOT_EVALUABLE_PREFIX + "judgment SLOs are evaluated by measure", []),
+    ("ERROR", "connection refused", [_PROMETHEUS]),
+    ("ERROR", read_budget_series([{}, {}]), [_PROMETHEUS]),
+    ("ERROR", read_budget_series([{"metric": {}}]), [_PROMETHEUS]),
+    ("ERROR", "", [_PROMETHEUS]),
+    ("UNKNOWN", None, []),
+]
+
+
+class TestNoReadingNextStep:
+    def test_every_reason_is_listed(self) -> None:
+        assert len(_NEXT_STEPS) == 9
+        # The series faults are read_budget_series' own reasons, not readings.
+        assert all(isinstance(e, str) or e is None for _, e, _ in _NEXT_STEPS)
+
+    @pytest.mark.parametrize(("status", "error", "actions"), _NEXT_STEPS)
+    def test_the_action_fits_the_reason(self, status: str, error: str | None,
+                                        actions: list[str]) -> None:
+        assert _no_reading(status, error).recommended_actions == actions
+
+    def test_a_reading_gets_no_no_reading_action(self) -> None:
+        # A HEALTHY reading keeps today's actions: none.
+        store = MemoryAssessmentStore()
+        store.put(_make_slo_assessment(status="HEALTHY", percent_consumed=10.0))
+        (explanation,) = ExplanationEngine().explain_service("svc", store)
+        assert explanation.recommended_actions == []

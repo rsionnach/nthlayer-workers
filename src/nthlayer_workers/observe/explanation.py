@@ -11,6 +11,7 @@ from __future__ import annotations
 from nthlayer_common.explanation import BudgetExplanation
 
 from nthlayer_workers.observe.assessment import Assessment
+from nthlayer_workers.observe.slo.collector import BUDGET_NOT_FINITE, NO_BUDGET_SERIES
 from nthlayer_workers.observe.store import AssessmentFilter, AssessmentStore
 
 # Maps SLO assessment status to explanation severity.
@@ -45,6 +46,37 @@ _DRIFT_PATTERN_CAUSE = {
     "volatile":
         "High budget variance detected — unstable trend",
 }
+
+
+# The next step for an SLO with no budget reading, by the collector's reason
+# (slo/collector.py) [opensrm-iwax]. NO_DATA's not_evaluable reasons get
+# none: generate writes no budget for that SLO by design. ERROR's reason is
+# free text, str(e) of a failed query or read_budget_series' account of a
+# series it cannot read, so one action covers both.
+_NO_DATA_ACTIONS = {
+    NO_BUDGET_SERIES: (
+        "Check that nthlayer-generate's recording rules for this SLO are loaded in "
+        "Prometheus (generate writes no budget for an objective or latency bound it "
+        "cannot use)"
+    ),
+    BUDGET_NOT_FINITE: (
+        "Check that the service is receiving requests: its error budget has no "
+        "requests in the window to divide by"
+    ),
+}
+_ERROR_ACTION = (
+    "Check Prometheus: the error budget query failed, or returned a series "
+    "observe cannot read"
+)
+
+
+def _no_reading_action(status: str, reason: object) -> str | None:
+    """The one next step for an SLO the collector read no budget for, or None."""
+    if status == "ERROR":
+        return _ERROR_ACTION
+    if status == "NO_DATA" and isinstance(reason, str):
+        return _NO_DATA_ACTIONS.get(reason)
+    return None
 
 
 def _optional_float(value: object) -> float | None:
@@ -204,6 +236,10 @@ class ExplanationEngine:
             actions.append(
                 "Monitor trend — investigate if consumption continues to rise"
             )
+        if not has_reading:
+            action = _no_reading_action(status, reason)
+            if action is not None:
+                actions.append(action)
 
         return BudgetExplanation(
             service=service,
