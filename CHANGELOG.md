@@ -6,6 +6,18 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.6.0](https://github.com/rsionnach/nthlayer-workers/compare/v5.5.1...v5.6.0) (2026-12-17)
+
+
+### Features
+
+* a no-reading SLO explanation names a next step · opensrm-iwax ([85effca](https://github.com/rsionnach/nthlayer-workers/commit/85effcab54a5b65d9104fff275a51c35bb936aa3))
+
+
+### Bug Fixes
+
+* decision record says when no budget was read · opensrm-le9v ([cf5c6e2](https://github.com/rsionnach/nthlayer-workers/commit/cf5c6e268555114500f78c336c7ab59ea6d0fb4c))
+
 ## [5.5.1](https://github.com/rsionnach/nthlayer-workers/compare/v5.5.0...v5.5.1) (2026-12-17)
 
 
