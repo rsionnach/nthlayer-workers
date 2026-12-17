@@ -107,11 +107,12 @@ def generate_summaries(legacy: LegacyAssessment) -> Summaries:
         sli = d.get("current_sli")
         obj = d.get("objective")
         if pct is None:
-            # The collector leaves the reading out when it read no budget
-            # (NO_DATA, ERROR; slo/collector.results_to_assessments). Say so,
-            # with its reason: "None% used" read as a number, and "within its
-            # error budget" claimed what nothing had read (opensrm-le9v). A
-            # real 0 has a reading and keeps its value below.
+            # No reading: say so, with the collector's reason, and never
+            # render a percentage or claim the SLO is within budget. The
+            # collector leaves the reading out when it read no budget
+            # (NO_DATA, ERROR; slo/collector.results_to_assessments). A real
+            # 0 is a reading and keeps its value in the branch below.
+            # [opensrm-le9v]
             reason = d.get("error")
             technical = f"{svc} {slo}: {status}, no error budget reading (target={obj})."
             if reason:
