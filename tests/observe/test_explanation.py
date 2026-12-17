@@ -311,13 +311,12 @@ _NO_READINGS = [
     ("NO_DATA", NO_BUDGET_SERIES),
     ("NO_DATA", NOT_EVALUABLE_PREFIX + "no slo_type"),
     ("ERROR", "connection refused"),
-    ("UNKNOWN", None),
 ]
 
 
 class TestNoBudgetReading:
     def test_the_cases_are_not_empty(self) -> None:
-        assert len(_NO_READINGS) == 4
+        assert len(_NO_READINGS) == 3
 
     @pytest.mark.parametrize(("status", "error"), _NO_READINGS)
     def test_no_sli_value_and_no_breach_cause(self, status: str, error: str | None) -> None:
@@ -329,14 +328,16 @@ class TestNoBudgetReading:
         assert explanation.headline == f"availability: no error budget reading ({status})"
 
     @pytest.mark.parametrize(("status", "error"), _NO_READINGS)
-    def test_the_reason_is_shown_when_there_is_one(
-        self, status: str, error: str | None
-    ) -> None:
-        body = _no_reading(status, error).body
-        if error is None:
-            assert "Reason:" not in body
-        else:
-            assert body.endswith(f" Reason: {error}.")
+    def test_the_reason_is_shown(self, status: str, error: str) -> None:
+        assert _no_reading(status, error).body.endswith(f" Reason: {error}.")
+
+    def test_no_reason_line_without_an_error(self) -> None:
+        # Defensive, not a producer shape: the collector sets an error on
+        # every path that reads no budget. A record without one (the
+        # SLOResult default, UNKNOWN) must still not print "Reason: None".
+        explanation = _no_reading("UNKNOWN", None)
+        assert "Reason:" not in explanation.body
+        assert explanation.headline == "availability: no error budget reading (UNKNOWN)"
 
     def test_severity_is_unchanged(self) -> None:
         assert _no_reading("NO_DATA", NO_BUDGET_SERIES).severity == "info"
