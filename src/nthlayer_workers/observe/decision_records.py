@@ -106,9 +106,22 @@ def generate_summaries(legacy: LegacyAssessment) -> Summaries:
         pct = d.get("percent_consumed")
         sli = d.get("current_sli")
         obj = d.get("objective")
-        technical = f"{svc} {slo}: {status}, {pct}% budget consumed. SLI={sli}, target={obj}."
-        plain = f"{svc} {slo} is {'breaching' if status in ('CRITICAL', 'EXHAUSTED') else 'within'} its error budget ({pct}% used)."
-        executive = f"{svc} SLO {status.lower()} — {pct}% budget consumed."
+        if pct is None:
+            # The collector leaves the reading out when it read no budget
+            # (NO_DATA, ERROR; slo/collector.results_to_assessments). Say so,
+            # with its reason: "None% used" read as a number, and "within its
+            # error budget" claimed what nothing had read (opensrm-le9v). A
+            # real 0 has a reading and keeps its value below.
+            reason = d.get("error")
+            technical = f"{svc} {slo}: {status}, no error budget reading (target={obj})."
+            if reason:
+                technical += f" Reason: {reason}."
+            plain = f"{svc} {slo} has no error budget reading, so its budget is unknown."
+            executive = f"{svc} SLO {status.lower()} — no budget reading."
+        else:
+            technical = f"{svc} {slo}: {status}, {pct}% budget consumed. SLI={sli}, target={obj}."
+            plain = f"{svc} {slo} is {'breaching' if status in ('CRITICAL', 'EXHAUSTED') else 'within'} its error budget ({pct}% used)."
+            executive = f"{svc} SLO {status.lower()} — {pct}% budget consumed."
 
     elif legacy.kind == "drift_signal":
         slo = d.get("slo_name", "unknown")
