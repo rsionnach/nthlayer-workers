@@ -315,7 +315,7 @@ _NO_READINGS = [
 
 
 class TestNoBudgetReading:
-    def test_the_cases_are_not_empty(self) -> None:
+    def test_all_three_no_reading_cases_are_listed(self) -> None:
         assert len(_NO_READINGS) == 3
 
     @pytest.mark.parametrize(("status", "error"), _NO_READINGS)

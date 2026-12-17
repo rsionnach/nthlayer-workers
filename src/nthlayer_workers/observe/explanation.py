@@ -47,7 +47,7 @@ _DRIFT_PATTERN_CAUSE = {
 }
 
 
-def _number(value: object) -> float | None:
+def _optional_float(value: object) -> float | None:
     """``value`` as a float, or None when the assessment holds no reading."""
     if value is None:
         return None
@@ -125,16 +125,19 @@ class ExplanationEngine:
         # A missing value stays None: read as 0.0 it told an operator the SLI
         # was 0.00%, a total outage, when there was simply no data
         # (opensrm-e8sd). A real reading of 0.0 is kept.
-        pct = _number(data.get("percent_consumed"))
-        burned = _number(data.get("burned_minutes"))
-        sli = _number(data.get("current_sli"))
+        pct = _optional_float(data.get("percent_consumed"))
+        burned = _optional_float(data.get("burned_minutes"))
+        sli = _optional_float(data.get("current_sli"))
         total = data.get("total_budget_minutes", 0.0) or 0.0
         obj = data.get("objective", 0.0) or 0.0
         window = data.get("window", "30d")
         severity = _STATUS_SEVERITY.get(status, "info")
+        # The collector writes the three together, so the consumed share
+        # stands for all of them: without it there was no budget reading.
+        has_reading = pct is not None
 
         # Headline
-        if pct is None:
+        if not has_reading:
             headline = f"{slo_name}: no error budget reading ({status})"
         else:
             status_desc = {
@@ -159,7 +162,7 @@ class ExplanationEngine:
         sli_text = "no reading" if sli is None else f"{sli:.2f}%"
         body = f"Window: {window}. {budget}Current SLI: {sli_text} (target: {obj:.2f}%)."
         reason = data.get("error")
-        if pct is None and reason:
+        if not has_reading and reason:
             body += f" Reason: {reason}."
 
         # Causes. Neither applies without a reading: no data is not a breach.

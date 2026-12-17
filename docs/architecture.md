@@ -213,6 +213,12 @@ SLO assessment, drift, discovery, gate, portfolio, verification.
   {desc} ({status})"`. Body: window + budget totals. SLI and
   objective in 0–100 range (collector.py multiplies by 100). Causes:
   >80% consumption or SLI < objective (gap in pp) + drift causes.
+  With no budget reading (NO_DATA / ERROR: the collector omits
+  `current_sli`, `percent_consumed` and `burned_minutes`) the headline is
+  `"{slo_name}: no error budget reading ({status})"`, the body says
+  "consumption unknown" and "Current SLI: no reading" with the
+  collector's error as "Reason: …", and neither breach cause is raised;
+  a real reading of 0 keeps its value (opensrm-e8sd).
   Actions: EXHAUSTED → gate block warning, CRITICAL / EXHAUSTED →
   investigate + freeze, WARNING → monitor. Deterministic, no LLM.
   Imports `BudgetExplanation` from `nthlayer_common.explanation`.
