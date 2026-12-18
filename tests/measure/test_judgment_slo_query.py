@@ -127,6 +127,38 @@ async def test_a_reversal_rate_slo_with_no_query_is_evaluated_from_its_rate(
     assert reversal["data"]["target"] == 95.0
 
 
+_HCF_QUERY_MARK = "gen_ai_overrides_hcf_total"  # the CLI's hcf builder (adapters/prometheus.py)
+
+
+def _hcf_query(queried: list[str]) -> str:
+    (query,) = [q for q in queried if _HCF_QUERY_MARK in q]
+    return query
+
+
+async def test_a_high_confidence_failure_slo_with_no_query_is_evaluated(tmp_path):
+    manifest = _manifest(tmp_path)
+    _, queried, _ = await _cycle(manifest, {})
+    hcf = _hcf_query(queried)
+    assert '[30d]' in hcf and 'service="payment-service"' in hcf
+    evaluations, _, _ = await _cycle(manifest, {hcf: 0.01})
+    (entry,) = [e for e in evaluations if e["data"]["slo_name"] == "payment-service-hcf"]
+    assert entry["data"]["current_value"] == pytest.approx(99.0)  # target 98.0
+    assert entry["data"]["status"] == "healthy"
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")],
+                         ids=["nan", "inf", "-inf"])
+async def test_a_non_finite_reading_is_no_data_not_a_breach(tmp_path, value):
+    """Prometheus answers 0/0 with NaN, which get_sli_value returns as a
+    float: an unguarded ratio such as the hcf builder over a quiet window."""
+    manifest = _manifest(tmp_path)
+    _, queried, _ = await _cycle(manifest, {})
+    evaluations, _, _ = await _cycle(manifest, {_hcf_query(queried): value,
+                                                _REVERSAL_QUERY: value})
+    judged = {e["data"]["slo_name"] for e in evaluations}
+    assert not judged & {"payment-service-hcf", "payment-service-reversal_rate"}
+
+
 async def test_a_declared_query_is_used_as_an_sli_without_inverting(tmp_path):
     manifest = _manifest(tmp_path)
     declared = "sum(my_good) / sum(my_total)"

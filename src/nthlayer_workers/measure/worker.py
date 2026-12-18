@@ -557,7 +557,10 @@ class MeasureModule:
             logger.debug("measure_prometheus_failed", service=service, slo=slo_name)
             return
 
-        if current_value is None:
+        # NaN (Prometheus's 0/0, as an unguarded ratio such as the
+        # high_confidence_failure builder gives over a quiet window) or an
+        # infinity is no reading: NaN would compare as a breach.
+        if current_value is None or not math.isfinite(current_value):
             logger.debug("measure_no_data", service=service, slo=slo_name)
             return
         if inverts:
