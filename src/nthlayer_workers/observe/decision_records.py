@@ -17,6 +17,7 @@ from nthlayer_common.records.models import (
 )
 
 from nthlayer_workers.observe.assessment import Assessment as LegacyAssessment
+from nthlayer_workers.observe.slo.collector import NOT_EVALUABLE_PREFIX
 
 __all__ = [
     "build_decision_record",
@@ -117,8 +118,16 @@ def generate_summaries(legacy: LegacyAssessment) -> Summaries:
             technical = f"{svc} {slo}: {status}, no error budget reading (target={obj})."
             if reason:
                 technical += f" Reason: {reason}."
-            plain = f"{svc} {slo} has no error budget reading, so its budget is unknown."
-            executive = f"{svc} SLO {status.lower()} — no budget reading."
+            if isinstance(reason, str) and reason.startswith(NOT_EVALUABLE_PREFIX):
+                # Expected, not alarming: observe never evaluates this SLO
+                # (a judgment SLO is measure's) [opensrm-to10].
+                why = reason[len(NOT_EVALUABLE_PREFIX):]
+                plain = (f"{svc} {slo} is not evaluated by observe ({why}), "
+                         f"so it has no error budget reading here, as expected.")
+                executive = f"{svc} SLO not evaluated here — {why}."
+            else:
+                plain = f"{svc} {slo} has no error budget reading, so its budget is unknown."
+                executive = f"{svc} SLO {status.lower()} — no budget reading."
         else:
             technical = f"{svc} {slo}: {status}, {pct}% budget consumed. SLI={sli}, target={obj}."
             plain = f"{svc} {slo} is {'breaching' if status in ('CRITICAL', 'EXHAUSTED') else 'within'} its error budget ({pct}% used)."

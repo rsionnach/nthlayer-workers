@@ -77,6 +77,17 @@ NO_BUDGET_SERIES = "no error budget series"
 # SLOResult.error when the budget rule has nothing to divide by: no requests
 # in the window.
 BUDGET_NOT_FINITE = "error budget is not a finite number"
+# SLOResult.error, after the series count, when Prometheus holds more than one
+# budget series for the SLO: two rule sets write it (opensrm-to10).
+DUPLICATE_BUDGET_SERIES = "error budget series for one SLO"
+# SLOResult.error when the result is not an instant vector (a scalar's
+# [ts, value], a string): a response fault, so it takes the general ERROR
+# action (opensrm-to10).
+NOT_A_SERIES_LIST = "error budget result is not a list of series"
+# SLOResult.error prefix when reading the budget raised something other than
+# a PrometheusProviderError: a response observe could not parse (the provider
+# wraps only transport errors) or a fault in observe (opensrm-to10).
+UNEXPECTED_ERROR_PREFIX = "unexpected error: "
 # The two reasons that are an absence of data, not a fault.
 _NO_DATA_REASONS = frozenset({NO_BUDGET_SERIES, BUDGET_NOT_FINITE})
 
@@ -133,7 +144,12 @@ class BudgetReading:
         return (1.0 - self.consumed * (1.0 - self.objective / 100.0)) * 100.0
 
 
-def read_budget_series(series: list[dict]) -> BudgetReading | str:
+def is_duplicate_series(reason: object) -> bool:
+    """Whether ``reason`` is read_budget_series' more-than-one-series reason."""
+    return isinstance(reason, str) and reason.endswith(" " + DUPLICATE_BUDGET_SERIES)
+
+
+def read_budget_series(series: object) -> BudgetReading | str:
     """The reading in an instant-query result for one SLO's budget, or the
     reason there is none.
 
@@ -141,13 +157,17 @@ def read_budget_series(series: list[dict]) -> BudgetReading | str:
     value that is not a finite number is ``BUDGET_NOT_FINITE`` (the rule
     divides by a request count of zero): both are an absence of data.
     Anything else is a reason naming a fault: more than one series (two
-    rule sets writing the same SLO), a malformed sample, or an
-    ``objective`` label that is missing or leaves no budget.
+    rule sets writing the same SLO), a result that is not a list of series
+    (``NOT_A_SERIES_LIST``), a malformed sample, or an ``objective`` label
+    that is missing or leaves no budget.
     """
+    if not isinstance(series, list) or not all(isinstance(s, dict) for s in series):
+        # Counting it by length would read as duplicate rule sets.
+        return NOT_A_SERIES_LIST
     if not series:
         return NO_BUDGET_SERIES
     if len(series) > 1:
-        return f"{len(series)} error budget series for one SLO"
+        return f"{len(series)} {DUPLICATE_BUDGET_SERIES}"
     sample = series[0]
     try:
         remaining = float(sample["value"][1])
@@ -277,7 +297,7 @@ class SLOMetricCollector:
             result.status = "ERROR"
         except Exception as e:
             logger.warning("unexpected_query_error", slo=slo.name, error=str(e), exc_info=True)
-            result.error = str(e)
+            result.error = UNEXPECTED_ERROR_PREFIX + str(e)
             result.status = "ERROR"
 
         return result

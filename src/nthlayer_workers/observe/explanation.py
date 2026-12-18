@@ -11,7 +11,12 @@ from __future__ import annotations
 from nthlayer_common.explanation import BudgetExplanation
 
 from nthlayer_workers.observe.assessment import Assessment
-from nthlayer_workers.observe.slo.collector import BUDGET_NOT_FINITE, NO_BUDGET_SERIES
+from nthlayer_workers.observe.slo.collector import (
+    BUDGET_NOT_FINITE,
+    NO_BUDGET_SERIES,
+    UNEXPECTED_ERROR_PREFIX,
+    is_duplicate_series,
+)
 from nthlayer_workers.observe.store import AssessmentFilter, AssessmentStore
 
 # Maps SLO assessment status to explanation severity.
@@ -52,7 +57,11 @@ _DRIFT_PATTERN_CAUSE = {
 # (slo/collector.py) [opensrm-iwax]. NO_DATA's not_evaluable reasons get
 # none: generate writes no budget for that SLO by design. ERROR's reason is
 # free text, str(e) of a failed query or read_budget_series' account of a
-# series it cannot read, so one action covers both.
+# series it cannot read, so one action covers those; two ERROR reasons are
+# not plain query failures and get their own (opensrm-to10): more than one
+# budget series (two rule sets write the SLO), and an unexpected error while
+# reading it, which may be a response observe could not parse (an HTML page
+# from a proxy, a body that is not a JSON object) or a fault in observe.
 _NO_DATA_ACTIONS = {
     NO_BUDGET_SERIES: (
         "Check that nthlayer-generate's recording rules for this SLO are loaded in "
@@ -68,11 +77,25 @@ _ERROR_ACTION = (
     "Check Prometheus: the error budget query failed, or returned a series "
     "observe cannot read"
 )
+_DUPLICATE_SERIES_ACTION = (
+    "Remove the duplicate rule set: more than one rule set writes this SLO's "
+    "error budget (nthlayer-generate's rules loaded twice, for example)"
+)
+_UNEXPECTED_ERROR_ACTION = (
+    "Check observe's log for unexpected_query_error: reading this SLO's error "
+    "budget failed unexpectedly (a Prometheus or proxy response observe could "
+    "not parse, or a fault in observe)"
+)
 
 
 def _no_reading_action(status: str, reason: object) -> str | None:
     """The one next step for an SLO the collector read no budget for, or None."""
     if status == "ERROR":
+        if is_duplicate_series(reason):
+            return _DUPLICATE_SERIES_ACTION
+        if isinstance(reason, str) and reason.startswith(UNEXPECTED_ERROR_PREFIX):
+            return _UNEXPECTED_ERROR_ACTION
+        # NOT_A_SERIES_LIST and Prometheus errors: a response fault.
         return _ERROR_ACTION
     if status == "NO_DATA" and isinstance(reason, str):
         return _NO_DATA_ACTIONS.get(reason)

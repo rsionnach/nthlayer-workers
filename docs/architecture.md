@@ -183,7 +183,10 @@ SLO assessment, drift, discovery, gate, portfolio, verification.
   `map_severity(type, data) -> records.Severity` via lookup dicts
   (`_SLO_STATUS_SEVERITY`, `_DRIFT_SEVERITY`, `_GATE_SEVERITY`).
   `generate_summaries(legacy) -> Summaries` (technical / plain /
-  executive, truncated 280 / 280 / 140 chars) for 6 kinds. `_TYPE_MAP`:
+  executive, truncated 280 / 280 / 140 chars) for 6 kinds; an SLO with
+  no reading says its budget is unknown, except a `not_evaluable: <reason>`
+  one (a judgment SLO is measure's), which reads as expected, not unknown
+  (opensrm-to10). `_TYPE_MAP`:
   slo_status → THRESHOLD_BREACH, drift_signal → DRIFT,
   deploy_gate / dependency_graph / portfolio_status / verification →
   CHANGE_EVENT.
@@ -219,6 +222,12 @@ SLO assessment, drift, discovery, gate, portfolio, verification.
   "consumption unknown" and "Current SLI: no reading" with the
   collector's error as "Reason: …", and neither breach cause is raised;
   a real reading of 0 keeps its value (opensrm-e8sd).
+  A no-reading SLO gets one next step by its reason (opensrm-iwax,
+  opensrm-to10): no series → check generate's rules are loaded; not finite
+  → check the service gets requests; more than one series → remove the
+  duplicate rule set; an `unexpected error: ` (a response observe could not
+  parse, or a fault in observe) → check observe's log; any other ERROR →
+  check Prometheus; not_evaluable → none.
   Actions: EXHAUSTED → gate block warning, CRITICAL / EXHAUSTED →
   investigate + freeze, WARNING → monitor. Deterministic, no LLM.
   Imports `BudgetExplanation` from `nthlayer_common.explanation`.
@@ -244,8 +253,10 @@ SLO assessment, drift, discovery, gate, portfolio, verification.
   `error` `not_evaluable: <reason>` and is not queried. A budgeted SLO
   whose series is missing, or not a finite number (no requests in the
   window), is `NO_DATA` too (`NO_BUDGET_SERIES`, `BUDGET_NOT_FINITE`);
-  two series for one SLO, or an `objective` label that is missing or
-  leaves no budget, is `ERROR`. These are readings, not silence,
+  two series for one SLO (`DUPLICATE_BUDGET_SERIES`), a result that is
+  not a list of series (`NOT_A_SERIES_LIST`), or an `objective` label that
+  is missing or leaves no budget, is `ERROR`; so is any exception other
+  than a `PrometheusProviderError`, recorded as `unexpected error: <e>`. These are readings, not silence,
   because the gate and the portfolio take the newest `slo_status` per
   SLO whatever its age.
   `BudgetReading` turns the sample into the result: with `remaining`
