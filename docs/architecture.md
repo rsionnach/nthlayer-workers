@@ -225,8 +225,8 @@ SLO assessment, drift, discovery, gate, portfolio, verification.
   A no-reading SLO gets one next step by its reason (opensrm-iwax,
   opensrm-to10): no series → check generate's rules are loaded; not finite
   → check the service gets requests; more than one series → remove the
-  duplicate rule set; an `unexpected error: ` raised in observe → check
-  observe's log; any other ERROR → check Prometheus; not_evaluable → none.
+  duplicate rule set; an `unexpected error: ` (a response observe could not
+  parse, or a fault in observe) → check observe's log; any other ERROR → check Prometheus; not_evaluable → none.
   Actions: EXHAUSTED → gate block warning, CRITICAL / EXHAUSTED →
   investigate + freeze, WARNING → monitor. Deterministic, no LLM.
   Imports `BudgetExplanation` from `nthlayer_common.explanation`.

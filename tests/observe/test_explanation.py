@@ -4,9 +4,11 @@ from __future__ import annotations
 import asyncio
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
 from nthlayer_common.explanation import BudgetExplanation
 from nthlayer_common.manifest.models import SLODefinition
+from nthlayer_common.providers import PrometheusProvider
 from nthlayer_common.providers.prometheus import PrometheusProviderError
 
 from nthlayer_workers.observe.assessment import create as create_assessment
@@ -406,10 +408,26 @@ _DUPLICATE_RULES = (
     "Remove the duplicate rule set: more than one rule set writes this SLO's "
     "error budget (nthlayer-generate's rules loaded twice, for example)"
 )
-_OBSERVE_FAULT = (
+_OBSERVE_LOG = (
     "Check observe's log for unexpected_query_error: reading this SLO's error "
-    "budget raised an error in observe, not in Prometheus"
+    "budget failed unexpectedly (a Prometheus or proxy response observe could "
+    "not parse, or a fault in observe)"
 )
+
+
+def _answered(status_code: int, body: bytes) -> tuple[str, str | None]:
+    """(status, error) as SLOMetricCollector records an SLO when Prometheus,
+    or a proxy in front of it, answers the budget query with ``body``: a real
+    PrometheusProvider over an httpx MockTransport."""
+    provider = PrometheusProvider("http://prom:9090")
+    provider._client = httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda request: httpx.Response(status_code, content=body)))
+    slo = ServiceSLO(service="svc", slo=SLODefinition(
+        name="availability", target=99.9, slo_type="availability", window="30d"))
+    with patch("nthlayer_workers.observe.slo.collector.PrometheusProvider",
+               return_value=provider):
+        (result,) = asyncio.run(SLOMetricCollector("http://prom:9090").collect([slo]))
+    return result.status, result.error
 
 
 def _collected(raised: Exception) -> tuple[str, str | None]:
@@ -433,7 +451,12 @@ _NEXT_STEPS = [
     ("ERROR", "connection refused", [_PROMETHEUS]),
     ("ERROR", read_budget_series([{}, {}]), [_DUPLICATE_RULES]),
     ("ERROR", read_budget_series([{}, {}, {}]), [_DUPLICATE_RULES]),
-    (*_collected(RuntimeError("boom")), [_OBSERVE_FAULT]),
+    (*_collected(RuntimeError("boom")), [_OBSERVE_LOG]),
+    # A proxy's HTML page, and a JSON body that is not an object, both
+    # answered 200: the provider wraps only transport errors.
+    (*_answered(200, b"<html>login</html>"), [_OBSERVE_LOG]),
+    (*_answered(200, b"[]"), [_OBSERVE_LOG]),
+    (*_answered(503, b"unavailable"), [_PROMETHEUS]),
     (*_collected(PrometheusProviderError("connection refused")), [_PROMETHEUS]),
     ("ERROR", read_budget_series([{"metric": {}}]), [_PROMETHEUS]),
     ("ERROR", "", [_PROMETHEUS]),
@@ -443,7 +466,7 @@ _NEXT_STEPS = [
 
 class TestNoReadingNextStep:
     def test_every_reason_is_listed(self) -> None:
-        assert len(_NEXT_STEPS) == 12
+        assert len(_NEXT_STEPS) == 15
         # The series faults are read_budget_series' own reasons, not readings.
         assert all(isinstance(e, str) or e is None for _, e, _ in _NEXT_STEPS)
 

@@ -81,7 +81,8 @@ BUDGET_NOT_FINITE = "error budget is not a finite number"
 # budget series for the SLO: two rule sets write it (opensrm-to10).
 DUPLICATE_BUDGET_SERIES = "error budget series for one SLO"
 # SLOResult.error prefix when reading the budget raised something other than
-# a Prometheus error: a fault in observe, not in Prometheus (opensrm-to10).
+# a PrometheusProviderError: a response observe could not parse (the provider
+# wraps only transport errors) or a fault in observe (opensrm-to10).
 UNEXPECTED_ERROR_PREFIX = "unexpected error: "
 # The two reasons that are an absence of data, not a fault.
 _NO_DATA_REASONS = frozenset({NO_BUDGET_SERIES, BUDGET_NOT_FINITE})

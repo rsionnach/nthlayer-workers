@@ -58,9 +58,10 @@ _DRIFT_PATTERN_CAUSE = {
 # none: generate writes no budget for that SLO by design. ERROR's reason is
 # free text, str(e) of a failed query or read_budget_series' account of a
 # series it cannot read, so one action covers those; two ERROR reasons are
-# not Prometheus faults and get their own (opensrm-to10): more than one
-# budget series (two rule sets write the SLO) and an unexpected error raised
-# in observe while reading it.
+# not plain query failures and get their own (opensrm-to10): more than one
+# budget series (two rule sets write the SLO), and an unexpected error while
+# reading it, which may be a response observe could not parse (an HTML page
+# from a proxy, a body that is not a JSON object) or a fault in observe.
 _NO_DATA_ACTIONS = {
     NO_BUDGET_SERIES: (
         "Check that nthlayer-generate's recording rules for this SLO are loaded in "
@@ -82,7 +83,8 @@ _DUPLICATE_SERIES_ACTION = (
 )
 _UNEXPECTED_ERROR_ACTION = (
     "Check observe's log for unexpected_query_error: reading this SLO's error "
-    "budget raised an error in observe, not in Prometheus"
+    "budget failed unexpectedly (a Prometheus or proxy response observe could "
+    "not parse, or a fault in observe)"
 )
 
 
