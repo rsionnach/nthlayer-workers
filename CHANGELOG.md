@@ -6,6 +6,25 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.6.1](https://github.com/rsionnach/nthlayer-workers/compare/v5.6.0...v5.6.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* a non-vector budget result is not duplicate series (opensrm-to10) ([7360ffe](https://github.com/rsionnach/nthlayer-workers/commit/7360ffe63f5fa82052f63d5131ee083649a01be6))
+* measure worker evaluates judgment SLOs with no query (opensrm-7jzr) ([a0f8dfc](https://github.com/rsionnach/nthlayer-workers/commit/a0f8dfc9929636e46f1717b82d42b22cd60b3e06))
+* observe no-reading wording for duplicates and not_evaluable (opensrm-to10) ([0f7db9c](https://github.com/rsionnach/nthlayer-workers/commit/0f7db9c486fac5326ade3bc9d4462430ce6e038f))
+
+
+### Code Refactoring
+
+* fold in advisory clarity/excellence notes (opensrm-to10) ([c0a7f71](https://github.com/rsionnach/nthlayer-workers/commit/c0a7f71a7ce0d6cd175f95f90f4bce0ef46b8104))
+
+
+### Documentation
+
+* advisory fixes from the opensrm-7jzr gate ([1f576c9](https://github.com/rsionnach/nthlayer-workers/commit/1f576c90a4a744fc3baa76d91d048aa76bf7cc91))
+
 ## [5.6.0](https://github.com/rsionnach/nthlayer-workers/compare/v5.5.1...v5.6.0) (2026-12-17)
 
 
