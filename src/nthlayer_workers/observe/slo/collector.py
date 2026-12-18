@@ -151,6 +151,10 @@ def read_budget_series(series: list[dict]) -> BudgetReading | str:
     rule sets writing the same SLO), a malformed sample, or an
     ``objective`` label that is missing or leaves no budget.
     """
+    if not isinstance(series, list) or not all(isinstance(s, dict) for s in series):
+        # Not an instant vector (a scalar's [ts, value], a string): counting
+        # it would read as duplicate rule sets (opensrm-to10).
+        return "error budget result is not a list of series"
     if not series:
         return NO_BUDGET_SERIES
     if len(series) > 1:

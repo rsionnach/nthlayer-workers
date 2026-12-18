@@ -457,6 +457,10 @@ _NEXT_STEPS = [
     (*_answered(200, b"<html>login</html>"), [_OBSERVE_LOG]),
     (*_answered(200, b"[]"), [_OBSERVE_LOG]),
     (*_answered(503, b"unavailable"), [_PROMETHEUS]),
+    # A result that is not a vector of series is a response fault, not two
+    # rule sets: Prometheus's scalar shape, and a string.
+    ("ERROR", read_budget_series([1700000000, "1"]), [_PROMETHEUS]),
+    ("ERROR", read_budget_series("ab"), [_PROMETHEUS]),
     (*_collected(PrometheusProviderError("connection refused")), [_PROMETHEUS]),
     ("ERROR", read_budget_series([{"metric": {}}]), [_PROMETHEUS]),
     ("ERROR", "", [_PROMETHEUS]),
@@ -466,7 +470,7 @@ _NEXT_STEPS = [
 
 class TestNoReadingNextStep:
     def test_every_reason_is_listed(self) -> None:
-        assert len(_NEXT_STEPS) == 15
+        assert len(_NEXT_STEPS) == 17
         # The series faults are read_budget_series' own reasons, not readings.
         assert all(isinstance(e, str) or e is None for _, e, _ in _NEXT_STEPS)
 
