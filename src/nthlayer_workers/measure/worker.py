@@ -541,15 +541,16 @@ class MeasureModule:
         target = slo["target"]  # _judgment_slos admits only SLOs with one
         # A declared indicator_query is an SLI already. Without one (every v2
         # spec.judgment_slo entry) the query is built from the judgment type,
-        # as the CLI builds it, and returns a RATE whose inverse is the SLI
-        # (opensrm-7jzr).
+        # as the CLI builds it; a ``judgment_rate`` query returns a RATE whose
+        # inverse is the SLI (opensrm-7jzr).
         query = slo.get("indicator_query")
         inverts = False
         if not query:
-            query = self._built_judgment_query(service, slo_name, slo)
-            if query is None:
+            built = self._built_judgment_query(service, slo_name, slo)
+            if built is None:
                 return
-            inverts = True
+            query, kind = built
+            inverts = kind == "judgment_rate"
 
         try:
             current_value = await provider.get_sli_value(query)
@@ -602,12 +603,20 @@ class MeasureModule:
             logger.warning("measure_assessment_submit_failed",
                            service=service, slo=slo_name)
 
-    def _built_judgment_query(self, service: str, slo_name: str, slo: dict) -> str | None:
-        """The synthesised query for a judgment SLO that declares none, or None
-        when it cannot be built: its type has no builder (outcomes, escalation,
-        audit_sampling) or nthlayer-common's ratio contract refuses its window
-        or name. Either is said once per SLO and reason for the life of the
-        process (``measure_slo_not_evaluable``), never skipped silently."""
+    def _built_judgment_query(
+        self, service: str, slo_name: str, slo: dict,
+    ) -> tuple[str, str] | None:
+        """The synthesised ``(query, kind)`` for a judgment SLO that declares
+        none, or None when it cannot be built: its type has no builder
+        (outcomes, escalation, audit_sampling) or nthlayer-common's ratio
+        contract refuses its window or name. Either is said once per SLO and
+        reason for the life of the process (``measure_slo_not_evaluable``),
+        never skipped silently.
+
+        Unlike the CLI, a type with no builder is not read from the
+        ``slo:<name>:ratio`` recording-rule convention: nthlayer-generate
+        writes no such series for a judgment SLO, so the worker says the SLO
+        is not evaluable rather than querying a series nobody writes."""
         judgment_type = slo.get("judgment_type")
         window = slo.get("window")
         try:
@@ -619,7 +628,7 @@ class MeasureModule:
             reason, detail = "query_refused", str(exc)
         else:
             if built is not None:
-                return built[0]
+                return built
             reason, detail = "no_query_builder", None
         token = f"not_evaluable:{service}:{slo_name}:{reason}"
         if token not in self._manifest_problems:

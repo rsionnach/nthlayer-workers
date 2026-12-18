@@ -294,16 +294,21 @@ SLO assessment, drift, discovery, gate, portfolio, verification.
    for any service. Core serves a list of dicts, so this guards against a
    response that is not core's [opensrm-jarh].
    Per judgment SLO (skips SLOs without `judgment_type` field): query
-   Prometheus (its declared `indicator_query`, an SLI; without one, as
-   every v2 `spec.judgment_slo` entry is served, the query the CLI builds
-   from its judgment type via `adapters/prometheus.judgment_query`, a rate
-   the worker inverts to the SLI; a type with no builder, or a window the
-   ratio contract refuses, logs `measure_slo_not_evaluable` once per SLO and
-   reason and is not evaluated [opensrm-7jzr]) → submit `judgment_slo_evaluation` assessment
+   Prometheus → submit `judgment_slo_evaluation` assessment
    (`id="jse-{service}-{slo_name}-{uuid8}"`) → detect
    HEALTHY → BREACH transitions → emit `quality_breach` verdict
    (`id="vrd-breach-{service}-{slo_name}-{uuid8}"`, includes
    `severity` field `"low"|"high"|"critical"`).
+   - **Which query** [opensrm-7jzr]: the SLO's declared `indicator_query`,
+     already an SLI. Without one (every v2 `spec.judgment_slo` entry is
+     served that way), the query the CLI builds from the judgment type
+     (`adapters/prometheus.judgment_query`), whose `judgment_rate` value the
+     worker inverts to the SLI. A type with no builder (outcomes, escalation,
+     audit_sampling), or a window the ratio contract refuses, logs
+     `measure_slo_not_evaluable` once per SLO and reason and is not
+     evaluated; unlike the CLI, the worker does not fall back to the
+     `slo:<name>:ratio` convention, which generate never writes for a
+     judgment SLO. A NaN or infinite reading is no data.
 3. Per service with a new breach: `_compute_governance()` once → emit
    `autonomy_change` verdict (`id="vrd-auto-{service}-{uuid8}"`) if
    reduced.

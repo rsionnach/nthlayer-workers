@@ -9,10 +9,12 @@ evaluated. It now builds the query from the judgment type, as the CLI does
 PROVENANCE. Each manifest is a real v2 example from the OpenSRM checkout
 (``spec/v2/examples/service-manifest-full.yaml``), or that file with one
 ``judgment_slo`` item changed, loaded by nthlayer-common's ``load_manifest``.
-``_served`` is the dict nthlayer-core's ``catalogue.manifest_to_dict``
-serves for it (nthlayer-core src/nthlayer_core/catalogue.py: the SLO keys
-name/target/slo_type/window, then judgment_type and indicator_query only when
-set). The Prometheus value a built query returns is a 0.0-1.0 RATE
+``_served`` gives its SLO entries exactly as nthlayer-core's
+``catalogue.manifest_to_dict`` serves them (nthlayer-core
+src/nthlayer_core/catalogue.py: name/target/slo_type/window, then
+judgment_type and indicator_query only when set). The manifest-level keys
+around them are trimmed (thresholds and contracts empty), as measure's SLO
+phase reads only ``name`` and ``slos``. The Prometheus value a built query returns is a 0.0-1.0 RATE
 (``judgment_ratio_query``'s contract, nthlayer-common).
 """
 
@@ -76,7 +78,8 @@ def _manifest(tmp_path: Path, edit=None) -> dict:
     return _served(load_manifest(path, suppress_deprecation_warning=True))
 
 
-async def _cycle(manifest: dict, values: dict[str, float]) -> tuple[list[dict], list[str], list]:
+async def _cycle(manifest: dict, values: dict[str, float],
+                 cycles: int = 1) -> tuple[list[dict], list[str], list]:
     queried: list[str] = []
 
     async def sli(query: str):
@@ -96,7 +99,8 @@ async def _cycle(manifest: dict, values: dict[str, float]) -> tuple[list[dict], 
     module = MeasureModule(client=client, prometheus_url="http://prom:9090")
     with patch("nthlayer_workers.measure.worker.PrometheusProvider", return_value=provider), \
             structlog.testing.capture_logs() as logs:
-        await module.process_cycle()
+        for _ in range(cycles):
+            await module.process_cycle()
     evaluations = [a for a in submitted if a.get("kind") == "judgment_slo_evaluation"]
     return evaluations, queried, logs
 
@@ -196,18 +200,5 @@ async def test_a_window_the_ratio_contract_refuses_is_reported(tmp_path):
 
 async def test_not_evaluable_is_said_once_per_process(tmp_path):
     manifest = _manifest(tmp_path, lambda t: t.replace(_HCF_REF, _OUTCOMES_INLINE))
-    queried: list[str] = []
-    provider = AsyncMock()
-    provider.get_sli_value = AsyncMock(side_effect=lambda q: queried.append(q))
-    provider.aclose = AsyncMock()
-    client = AsyncMock()
-    client.get_manifests = AsyncMock(return_value=APIResult(ok=True, status_code=200,
-                                                            data=[manifest]))
-    client.submit_assessment = AsyncMock(return_value=APIResult(ok=True, status_code=201, data={}))
-    client.submit_verdict = AsyncMock(return_value=APIResult(ok=True, status_code=201, data={}))
-    module = MeasureModule(client=client, prometheus_url="http://prom:9090")
-    with patch("nthlayer_workers.measure.worker.PrometheusProvider", return_value=provider), \
-            structlog.testing.capture_logs() as logs:
-        await module.process_cycle()
-        await module.process_cycle()
+    _, _, logs = await _cycle(manifest, {}, cycles=2)
     assert _not_evaluable(logs) == [("payment-service-outcomes", "outcomes", "no_query_builder")]
