@@ -77,6 +77,12 @@ NO_BUDGET_SERIES = "no error budget series"
 # SLOResult.error when the budget rule has nothing to divide by: no requests
 # in the window.
 BUDGET_NOT_FINITE = "error budget is not a finite number"
+# SLOResult.error, after the series count, when Prometheus holds more than one
+# budget series for the SLO: two rule sets write it (opensrm-to10).
+DUPLICATE_BUDGET_SERIES = "error budget series for one SLO"
+# SLOResult.error prefix when reading the budget raised something other than
+# a Prometheus error: a fault in observe, not in Prometheus (opensrm-to10).
+UNEXPECTED_ERROR_PREFIX = "unexpected error: "
 # The two reasons that are an absence of data, not a fault.
 _NO_DATA_REASONS = frozenset({NO_BUDGET_SERIES, BUDGET_NOT_FINITE})
 
@@ -147,7 +153,7 @@ def read_budget_series(series: list[dict]) -> BudgetReading | str:
     if not series:
         return NO_BUDGET_SERIES
     if len(series) > 1:
-        return f"{len(series)} error budget series for one SLO"
+        return f"{len(series)} {DUPLICATE_BUDGET_SERIES}"
     sample = series[0]
     try:
         remaining = float(sample["value"][1])
@@ -277,7 +283,7 @@ class SLOMetricCollector:
             result.status = "ERROR"
         except Exception as e:
             logger.warning("unexpected_query_error", slo=slo.name, error=str(e), exc_info=True)
-            result.error = str(e)
+            result.error = UNEXPECTED_ERROR_PREFIX + str(e)
             result.status = "ERROR"
 
         return result

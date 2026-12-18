@@ -22,7 +22,10 @@ from nthlayer_workers.observe.decision_records import (
     map_severity,
 )
 from nthlayer_workers.observe.slo.collector import (
+    BUDGET_NOT_FINITE,
+    JUDGMENT_SLO,
     NO_BUDGET_SERIES,
+    NO_SLO_TYPE,
     NOT_EVALUABLE_PREFIX,
     BudgetReading,
     SLOResult,
@@ -359,14 +362,29 @@ def _summaries(status: str, error: str | None) -> Summaries:
 
 _NO_READINGS = [
     ("NO_DATA", NO_BUDGET_SERIES),
-    ("NO_DATA", NOT_EVALUABLE_PREFIX + "no slo_type"),
+    ("NO_DATA", BUDGET_NOT_FINITE),
     ("ERROR", "connection refused"),
 ]
+# The collector's not_evaluable reasons (slo/collector.not_evaluable_reason).
+_NOT_EVALUABLE = [NO_SLO_TYPE, JUDGMENT_SLO]
 
 
 class TestNoBudgetReadingSummaries:
     def test_all_three_no_reading_cases_are_listed(self):
         assert len(_NO_READINGS) == 3
+
+    @pytest.mark.parametrize("why", _NOT_EVALUABLE)
+    def test_a_not_evaluable_slo_reads_as_expected_not_unknown(self, why):
+        """A judgment SLO (measure's) or an untyped one is never evaluated by
+        observe: expected, not an unknown budget [opensrm-to10]."""
+        error = NOT_EVALUABLE_PREFIX + why
+        assert _summaries("NO_DATA", error) == Summaries(
+            technical=f"svc availability: NO_DATA, no error budget reading (target=99.9). "
+                      f"Reason: {error}.",
+            plain=f"svc availability is not evaluated by observe ({why}), "
+                  f"so it has no error budget reading here, as expected.",
+            executive=f"svc SLO not evaluated here — {why}.",
+        )
 
     @pytest.mark.parametrize(("status", "error"), _NO_READINGS)
     def test_says_there_is_no_reading_with_the_reason(self, status, error):
