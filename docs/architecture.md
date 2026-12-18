@@ -299,6 +299,16 @@ SLO assessment, drift, discovery, gate, portfolio, verification.
    HEALTHY → BREACH transitions → emit `quality_breach` verdict
    (`id="vrd-breach-{service}-{slo_name}-{uuid8}"`, includes
    `severity` field `"low"|"high"|"critical"`).
+   - **Which query** [opensrm-7jzr]: the SLO's declared `indicator_query`,
+     already an SLI. Without one (every v2 `spec.judgment_slo` entry is
+     served that way), the query the CLI builds from the judgment type
+     (`adapters/prometheus.judgment_query`), whose `judgment_rate` value the
+     worker inverts to the SLI. A type with no builder (outcomes, escalation,
+     audit_sampling), or a window the ratio contract refuses, logs
+     `measure_slo_not_evaluable` once per SLO and reason and is not
+     evaluated; unlike the CLI, the worker does not fall back to the
+     `slo:<name>:ratio` convention, which generate never writes for a
+     judgment SLO. A NaN or infinite reading is no data.
 3. Per service with a new breach: `_compute_governance()` once → emit
    `autonomy_change` verdict (`id="vrd-auto-{service}-{uuid8}"`) if
    reduced.
