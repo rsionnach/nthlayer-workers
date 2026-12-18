@@ -34,6 +34,7 @@ from nthlayer_common.api_client import CoreAPIClient
 from nthlayer_common.cloudevents import wrap_assessment, wrap_verdict
 from nthlayer_common.providers import PrometheusProvider
 
+from nthlayer_workers.measure.adapters.prometheus import judgment_query
 from nthlayer_workers.measure.governance.ratchet import Reaction, Reactions
 from nthlayer_workers.measure.thresholds.phase import (
     DEFAULT_THRESHOLD_HEARTBEAT_SECONDS,
@@ -538,13 +539,20 @@ class MeasureModule:
         slo_name = slo.get("name", "unknown")
         slo_key = f"{service}:{slo_name}"
         target = slo["target"]  # _judgment_slos admits only SLOs with one
-        indicator_query = slo.get("indicator_query")
-
-        if not indicator_query:
-            return
+        # A declared indicator_query is an SLI already. Without one (every v2
+        # spec.judgment_slo entry) the query is built from the judgment type,
+        # as the CLI builds it, and returns a RATE whose inverse is the SLI
+        # (opensrm-7jzr).
+        query = slo.get("indicator_query")
+        inverts = False
+        if not query:
+            query = self._built_judgment_query(service, slo_name, slo)
+            if query is None:
+                return
+            inverts = True
 
         try:
-            current_value = await provider.get_sli_value(indicator_query)
+            current_value = await provider.get_sli_value(query)
         except Exception:
             logger.debug("measure_prometheus_failed", service=service, slo=slo_name)
             return
@@ -552,6 +560,8 @@ class MeasureModule:
         if current_value is None:
             logger.debug("measure_no_data", service=service, slo=slo_name)
             return
+        if inverts:
+            current_value = 1.0 - current_value
 
         # Scale Prometheus SLI (always 0.0-1.0 ratio) to the canonical
         # 0-100 percentage convention used for SLO targets (opensrm-5fff.1).
@@ -588,6 +598,34 @@ class MeasureModule:
         if not result.ok:
             logger.warning("measure_assessment_submit_failed",
                            service=service, slo=slo_name)
+
+    def _built_judgment_query(self, service: str, slo_name: str, slo: dict) -> str | None:
+        """The synthesised query for a judgment SLO that declares none, or None
+        when it cannot be built: its type has no builder (outcomes, escalation,
+        audit_sampling) or nthlayer-common's ratio contract refuses its window
+        or name. Either is said once per SLO and reason for the life of the
+        process (``measure_slo_not_evaluable``), never skipped silently."""
+        judgment_type = slo.get("judgment_type")
+        window = slo.get("window")
+        try:
+            built = (
+                judgment_query(service, judgment_type, window)
+                if isinstance(judgment_type, str) and judgment_type else None
+            )
+        except ValueError as exc:
+            reason, detail = "query_refused", str(exc)
+        else:
+            if built is not None:
+                return built[0]
+            reason, detail = "no_query_builder", None
+        token = f"not_evaluable:{service}:{slo_name}:{reason}"
+        if token not in self._manifest_problems:
+            self._manifest_problems.add(token)
+            logger.warning(
+                "measure_slo_not_evaluable", service=service, slo=slo_name,
+                judgment_type=judgment_type, reason=reason, detail=detail,
+            )
+        return None
 
     def _feeds_ratchet(self, key: str, governed_threshold_keys: list[str]) -> bool:
         """Whether an open breach counts in governance this cycle. Threshold

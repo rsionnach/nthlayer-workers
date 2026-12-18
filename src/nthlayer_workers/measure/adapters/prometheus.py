@@ -215,25 +215,21 @@ def _query_for(service: str, slo: ManifestSLO) -> tuple[str, str]:
         # the rest fall through to the recording-rule convention below rather
         # than yielding an empty query, which Prometheus 400s and which then
         # reads as no-data (opensrm-fxln).
-        builder = _JUDGMENT_SLO_QUERIES.get(slo.judgment_type)
-        if builder is not None:
-            kind = _JUDGMENT_QUERY_KINDS[slo.judgment_type]
-            # The default is for an absent window only: a falsy one (srm/v1
-            # `window: 0` or "") reaches the contract and is refused.
-            window = "7d" if slo.window is None else slo.window
-            try:
-                return builder(service, window), kind
-            except ValueError as exc:
-                # nthlayer-common's ratio contract refuses a window or name
-                # the manifest parsers accept unchecked (srm/v1 loads
-                # `window: 1h30m`); a query built from it would be rejected
-                # by Prometheus and read as no data. Not evaluable instead,
-                # and say why, at WARNING: workers configures no logging, and
-                # Python's last-resort handler shows WARNING and above only.
-                logger.warning(
-                    "%s/%s is not evaluable: %s", service, slo.name, exc,
-                )
-                return "", "not_evaluable"
+        try:
+            built = judgment_query(service, slo.judgment_type, slo.window)
+        except ValueError as exc:
+            # nthlayer-common's ratio contract refuses a window or name
+            # the manifest parsers accept unchecked (srm/v1 loads
+            # `window: 1h30m`); a query built from it would be rejected
+            # by Prometheus and read as no data. Not evaluable instead,
+            # and say why, at WARNING: workers configures no logging, and
+            # Python's last-resort handler shows WARNING and above only.
+            logger.warning(
+                "%s/%s is not evaluable: %s", service, slo.name, exc,
+            )
+            return "", "not_evaluable"
+        if built is not None:
+            return built
     if not slo.judgment_type:
         if _classical_kind(slo) not in BUDGETED_KINDS:
             return "", "not_evaluable"
@@ -283,6 +279,26 @@ _JUDGMENT_QUERY_KINDS = {
     "reversal_rate": "judgment_rate",
     "high_confidence_failure": "judgment_rate",
 }
+
+
+def judgment_query(service: str, judgment_type: str, window: str | None) -> tuple[str, str] | None:
+    """The synthesised ``(query, kind)`` for a judgment SLO, or None when its
+    type has no builder.
+
+    Shared by the CLI (``_query_for``) and the measure worker, which uses it
+    when a judgment SLO declares no ``indicator_query``, as no v2
+    ``spec.judgment_slo`` entry does (opensrm-7jzr). Every builder's value is
+    a 0.0-1.0 RATE (kind ``judgment_rate``): the SLI is its inverse.
+
+    The default window is for an absent window only: a falsy one (srm/v1
+    `window: 0` or "") reaches the contract and is refused. Raises the
+    ValueError nthlayer-common's ratio contract raises for a window or name
+    it refuses.
+    """
+    builder = _JUDGMENT_SLO_QUERIES.get(judgment_type)
+    if builder is None:
+        return None
+    return builder(service, "7d" if window is None else window), _JUDGMENT_QUERY_KINDS[judgment_type]
 
 
 def evaluation_custom_metadata(result: EvaluationResult) -> dict:

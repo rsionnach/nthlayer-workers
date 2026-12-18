@@ -294,7 +294,12 @@ SLO assessment, drift, discovery, gate, portfolio, verification.
    for any service. Core serves a list of dicts, so this guards against a
    response that is not core's [opensrm-jarh].
    Per judgment SLO (skips SLOs without `judgment_type` field): query
-   Prometheus → submit `judgment_slo_evaluation` assessment
+   Prometheus (its declared `indicator_query`, an SLI; without one, as
+   every v2 `spec.judgment_slo` entry is served, the query the CLI builds
+   from its judgment type via `adapters/prometheus.judgment_query`, a rate
+   the worker inverts to the SLI; a type with no builder, or a window the
+   ratio contract refuses, logs `measure_slo_not_evaluable` once per SLO and
+   reason and is not evaluated [opensrm-7jzr]) → submit `judgment_slo_evaluation` assessment
    (`id="jse-{service}-{slo_name}-{uuid8}"`) → detect
    HEALTHY → BREACH transitions → emit `quality_breach` verdict
    (`id="vrd-breach-{service}-{slo_name}-{uuid8}"`, includes
