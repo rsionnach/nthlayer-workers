@@ -422,22 +422,23 @@ def _answered(status_code: int, body: bytes) -> tuple[str, str | None]:
     provider = PrometheusProvider("http://prom:9090")
     provider._client = httpx.AsyncClient(transport=httpx.MockTransport(
         lambda request: httpx.Response(status_code, content=body)))
-    slo = ServiceSLO(service="svc", slo=SLODefinition(
-        name="availability", target=99.9, slo_type="availability", window="30d"))
-    with patch("nthlayer_workers.observe.slo.collector.PrometheusProvider",
-               return_value=provider):
-        (result,) = asyncio.run(SLOMetricCollector("http://prom:9090").collect([slo]))
-    return result.status, result.error
+    return _collect_with(provider)
 
 
 def _collected(raised: Exception) -> tuple[str, str | None]:
     """(status, error) as SLOMetricCollector records an SLO whose budget query
     raised ``raised``."""
-    slo = ServiceSLO(service="svc", slo=SLODefinition(
-        name="availability", target=99.9, slo_type="availability", window="30d"))
     provider = AsyncMock()
     provider.query = AsyncMock(side_effect=raised)
     provider.aclose = AsyncMock()
+    return _collect_with(provider)
+
+
+def _collect_with(provider: object) -> tuple[str, str | None]:
+    """(status, error) SLOMetricCollector records for one availability SLO
+    when its Prometheus client is ``provider``."""
+    slo = ServiceSLO(service="svc", slo=SLODefinition(
+        name="availability", target=99.9, slo_type="availability", window="30d"))
     with patch("nthlayer_workers.observe.slo.collector.PrometheusProvider",
                return_value=provider):
         (result,) = asyncio.run(SLOMetricCollector("http://prom:9090").collect([slo]))

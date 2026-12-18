@@ -13,9 +13,9 @@ from nthlayer_common.explanation import BudgetExplanation
 from nthlayer_workers.observe.assessment import Assessment
 from nthlayer_workers.observe.slo.collector import (
     BUDGET_NOT_FINITE,
-    DUPLICATE_BUDGET_SERIES,
     NO_BUDGET_SERIES,
     UNEXPECTED_ERROR_PREFIX,
+    is_duplicate_series,
 )
 from nthlayer_workers.observe.store import AssessmentFilter, AssessmentStore
 
@@ -91,10 +91,11 @@ _UNEXPECTED_ERROR_ACTION = (
 def _no_reading_action(status: str, reason: object) -> str | None:
     """The one next step for an SLO the collector read no budget for, or None."""
     if status == "ERROR":
-        if isinstance(reason, str) and reason.endswith(" " + DUPLICATE_BUDGET_SERIES):
+        if is_duplicate_series(reason):
             return _DUPLICATE_SERIES_ACTION
         if isinstance(reason, str) and reason.startswith(UNEXPECTED_ERROR_PREFIX):
             return _UNEXPECTED_ERROR_ACTION
+        # NOT_A_SERIES_LIST and Prometheus errors: a response fault.
         return _ERROR_ACTION
     if status == "NO_DATA" and isinstance(reason, str):
         return _NO_DATA_ACTIONS.get(reason)
