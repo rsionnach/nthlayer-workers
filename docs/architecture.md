@@ -502,7 +502,7 @@ incorrect over correct-or-incorrect `nthlayer_outcomes_total`
 recording-rule convention. `ratio` is also the kind of a judgment SLO's
 own `indicator_query`, which `evaluate-once` takes as an SLI over any
 builder, as the measure worker does (only srm/v1 declares one,
-opensrm-hkb6). They must NOT yield `""` — Prometheus 400s on an empty query
+opensrm-hkb6). The builder-less types must NOT yield `""` — Prometheus 400s on an empty query
 and `query_prometheus` reads that as no-data, silently skipping the SLO
 (opensrm-fxln; the `_judgment_slo_query` wrapper that returned `""` was
 deleted there). Hysteresis reads each window's `raw_breach`

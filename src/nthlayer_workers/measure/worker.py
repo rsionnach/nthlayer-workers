@@ -608,7 +608,7 @@ class MeasureModule:
     ) -> tuple[str, str] | None:
         """The synthesised ``(query, kind)`` for a judgment SLO that declares
         none, or None when it cannot be built: its type has no builder
-        (outcomes, escalation, audit_sampling) or nthlayer-common's ratio
+        (escalation, audit_sampling) or nthlayer-common's ratio
         contract refuses its window or name. Either is said once per SLO and
         reason for the life of the process (``measure_slo_not_evaluable``),
         never skipped silently.

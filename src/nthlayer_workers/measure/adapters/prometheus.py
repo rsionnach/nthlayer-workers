@@ -38,9 +38,10 @@ class SLODefinition:
     # How to read `query`'s value, chosen by _query_for when it built the
     # query. The breach rule and the query are one decision: an
     # overrides/decisions RATE must be inverted, a `slo:*:ratio` recording
-    # rule or a judgment SLO's declared query must not, an error budget is signed against zero, and
-    # `not_evaluable` has an empty query that is never sent. Keeping them apart
-    # meant the four judgment types with no builder got an SLI query and the
+    # rule or a judgment SLO's declared query must not, an error budget is
+    # signed against zero, and `not_evaluable` has an empty query that is
+    # never sent. Keeping them apart meant the four judgment types then
+    # without a builder got an SLI query and the
     # inverting rule, reading a healthy 0.99 as 1.0% (opensrm-fxln).
     #
     # Deliberately has NO default. A wrong default here is silent: the value
@@ -187,14 +188,16 @@ def _classical_kind(slo: ManifestSLO) -> str | None:
 
 
 def _query_for(service: str, slo: ManifestSLO) -> tuple[str, str]:
-    """PromQL for an SLO, always synthesised, never taken from the manifest.
+    """PromQL for an SLO: synthesised, except a judgment SLO's own
+    indicator_query, which wins as a "ratio" SLI (opensrm-hkb6).
 
     Returns ``(query, query_kind)``. The kind is not decoration: it is how
     evaluate_slos knows whether the number coming back is a rate to invert,
     a good-ratio SLI, or a signed error budget. Deriving it later from the
     SLO's name or type cannot work — that is precisely what broke.
 
-    Judgment SLOs get the interim raw-metric queries below, or the
+    Judgment SLOs get their declared indicator_query if they have one (only
+    srm/v1 declares one), else the queries built below, or the
     recording-rule convention when their type has no builder. A classical
     SLO of a request-ratio kind reads the error budget generate writes for
     it: by ruling Z1 (opensrm-zo0o) each one is good/total against its
@@ -212,7 +215,7 @@ def _query_for(service: str, slo: ManifestSLO) -> tuple[str, str]:
         # A judgment SLO that declares its own query wins over the builders
         # (opensrm-hkb6), as it does in the measure worker. The query is an
         # SLI already, so its kind is "ratio", never inverted. Only srm/v1
-        # declares one; demo/specs/r5-gate.yaml's outcomes SLO reads
+        # declares one; nthlayer/demo/specs/r5-gate.yaml's outcomes SLO reads
         # incorrect outcomes over gate passes, which the contract's
         # incorrect-over-resolved ratio would misread.
         return slo.indicator_query, "ratio"
