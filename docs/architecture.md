@@ -495,10 +495,14 @@ contract refuses (the parsers accept them unchecked) makes the SLO
 outcome join exists (opensrm-r860, then opensrm-9v3o). A queried SLO of any
 kind that returns nothing is in `unevaluated_slos`' `no_data` and listed by
 `evaluate-once` as NO DATA; a judgment SLO's is logged at debug only.
-Only 2 of the 5 judgment SLO types (`reversal_rate`,
-`high_confidence_failure`) have a builder; the other 3 fall through to
-the `slo:{name}:ratio` recording-rule convention, the only remaining use
-of `ratio`. They must NOT yield `""` — Prometheus 400s on an empty query
+Only 3 of the 5 judgment SLO types (`reversal_rate`, `outcomes`,
+`high_confidence_failure`) have a builder; `outcomes` is the contract's
+incorrect over correct-or-incorrect `nthlayer_outcomes_total`
+(opensrm-90xp.2). The other 2 fall through to the `slo:{name}:ratio`
+recording-rule convention. `ratio` is also the kind of a judgment SLO's
+own `indicator_query`, which `evaluate-once` takes as an SLI over any
+builder, as the measure worker does (only srm/v1 declares one,
+opensrm-hkb6). They must NOT yield `""` — Prometheus 400s on an empty query
 and `query_prometheus` reads that as no-data, silently skipping the SLO
 (opensrm-fxln; the `_judgment_slo_query` wrapper that returned `""` was
 deleted there). Hysteresis reads each window's `raw_breach`

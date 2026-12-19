@@ -42,6 +42,14 @@ _OUTCOMES_INLINE = """    - judgment_type: outcomes
       target:
         desired_outcome_rate: 0.9
 """
+# The audit_sampling item of spec/v2/examples/judgment-slos/03-audit-sampling.yaml,
+# inline for the same reason: a judgment type with no query builder.
+_AUDIT_INLINE = """    - judgment_type: audit_sampling
+      sampling:
+        overall_rate: 0.01
+      target:
+        audit_completion_rate: 0.95
+"""
 _REVERSAL_WINDOW = "        window: 7d\n        source: lineage"
 
 
@@ -182,11 +190,29 @@ def _not_evaluable(logs) -> list[tuple]:
 
 
 async def test_a_type_with_no_builder_is_reported_not_skipped_silently(tmp_path):
-    manifest = _manifest(tmp_path, lambda t: t.replace(_HCF_REF, _OUTCOMES_INLINE))
-    assert any(s.get("judgment_type") == "outcomes" for s in manifest["slos"])
+    manifest = _manifest(tmp_path, lambda t: t.replace(_HCF_REF, _AUDIT_INLINE))
+    assert any(s.get("judgment_type") == "audit_sampling" for s in manifest["slos"])
     evaluations, _, logs = await _cycle(manifest, {_REVERSAL_QUERY: 0.02})
-    assert _not_evaluable(logs) == [("payment-service-outcomes", "outcomes", "no_query_builder")]
+    assert _not_evaluable(logs) == [
+        ("payment-service-audit_sampling", "audit_sampling", "no_query_builder"),
+    ]
     assert [e["data"]["slo_name"] for e in evaluations] == ["payment-service-reversal_rate"]
+
+
+async def test_an_outcomes_slo_reads_the_contract_ratio_inverted(tmp_path):
+    """The spec's v2 outcomes item declares no query, so the worker builds
+    common's contract ratio, incorrect over resolved outcomes, and inverts
+    it: 4% incorrect is a 96% SLI against the 90 its desired_outcome_rate
+    of 0.9 gives (opensrm-90xp.2)."""
+    manifest = _manifest(tmp_path, lambda t: t.replace(_HCF_REF, _OUTCOMES_INLINE))
+    (outcomes,) = [s for s in manifest["slos"] if s.get("judgment_type") == "outcomes"]
+    query = judgment_ratio_query("outcomes", "payment-service", outcomes["window"] or "7d")
+    evaluations, queried, logs = await _cycle(manifest, {_REVERSAL_QUERY: 0.02, query: 0.04})
+    assert query in queried
+    assert _not_evaluable(logs) == []
+    (entry,) = [e for e in evaluations if e["data"]["slo_name"] == "payment-service-outcomes"]
+    assert entry["data"]["current_value"] == pytest.approx(96.0)
+    assert entry["data"]["status"] == "healthy"
 
 
 async def test_a_window_the_ratio_contract_refuses_is_reported(tmp_path):
@@ -199,6 +225,8 @@ async def test_a_window_the_ratio_contract_refuses_is_reported(tmp_path):
 
 
 async def test_not_evaluable_is_said_once_per_process(tmp_path):
-    manifest = _manifest(tmp_path, lambda t: t.replace(_HCF_REF, _OUTCOMES_INLINE))
+    manifest = _manifest(tmp_path, lambda t: t.replace(_HCF_REF, _AUDIT_INLINE))
     _, _, logs = await _cycle(manifest, {}, cycles=2)
-    assert _not_evaluable(logs) == [("payment-service-outcomes", "outcomes", "no_query_builder")]
+    assert _not_evaluable(logs) == [
+        ("payment-service-audit_sampling", "audit_sampling", "no_query_builder"),
+    ]
