@@ -6,6 +6,18 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.7.0](https://github.com/rsionnach/nthlayer-workers/compare/v5.6.1...v5.7.0) (2026-12-19)
+
+
+### Features
+
+* measure the outcomes judgment SLO · opensrm-vilm ([21ce5c0](https://github.com/rsionnach/nthlayer-workers/commit/21ce5c0e2ef2480cf8e3e42bd703e711855981e8))
+
+
+### Documentation
+
+* fold advisory notes into the outcomes comments · opensrm-vilm ([183fe4d](https://github.com/rsionnach/nthlayer-workers/commit/183fe4d126c30032cfe86b8c6bd93380e445dc7a))
+
 ## [5.6.1](https://github.com/rsionnach/nthlayer-workers/compare/v5.6.0...v5.6.1) (2026-12-18)
 
 
