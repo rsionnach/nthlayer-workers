@@ -196,7 +196,7 @@ def test_judgment_query_builder_high_confidence_failure():
 
 
 def test_unbuilt_judgment_type_falls_back_to_recording_rule():
-    # Three of the five V2_JUDGMENT_SLO_TYPES have no builder above. They must
+    # Two of the five V2_JUDGMENT_SLO_TYPES have no builder above. They must
     # reach the recording-rule convention, NOT the empty string the deleted
     # wrapper returned: Prometheus 400s on an empty query, and
     # query_prometheus reads that failure as no-data and skips the SLO —
@@ -863,7 +863,7 @@ async def test_judgment_hysteresis_reaches_threshold_over_real_verdicts(verdict_
 async def test_recording_rule_fallback_is_not_inverted(verdict_store):
     """A builder-less judgment type gets an SLI query, so it must not invert.
 
-    Three of the five V2_JUDGMENT_SLO_TYPES fall through to `slo:{name}:ratio`,
+    Two of the five V2_JUDGMENT_SLO_TYPES fall through to `slo:{name}:ratio`,
     which is a GOOD-ratio SLI by convention, not an overrides/decisions rate.
     Inverting it read a healthy 0.99 as 1.0% and breached every window, while
     a genuinely bad 0.01 read as 99% healthy — verdicts exactly backwards for
@@ -897,6 +897,95 @@ def test_query_for_reports_the_breach_rule_with_the_query():
                           window="5m", judgment_type="segment_disparity")
     assert _query_for("s", rate)[1] == "judgment_rate"
     assert _query_for("s", unbuilt)[1] == "ratio"
+
+
+def test_outcomes_builds_the_contract_ratio_as_a_rate():
+    """A v2 outcomes judgment SLO declares no query, so measure builds
+    common's contract ratio, incorrect over resolved outcomes: a bad-event
+    RATE, inverted for the SLI like reversal_rate (opensrm-90xp.2)."""
+    slo = ManifestSLO(name="escape-rate", target=95.0, slo_type="availability",
+                      window="30d", judgment_type="outcomes")
+
+    query, query_kind = _query_for("r5-gate", slo)
+
+    assert query == judgment_ratio_query("outcomes", "r5-gate", "30d")
+    assert query_kind == "judgment_rate"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("incorrect_rate", "breach"), [(0.02, False), (0.08, True)])
+async def test_outcomes_rate_is_inverted_against_its_target(verdict_store, incorrect_rate, breach):
+    """2% incorrect is a 98% SLI against a 95 target; 8% is 92%, a breach."""
+    slo = SLODefinition(
+        service="r5-gate", slo_name="escape-rate", slo_type="judgment",
+        judgment_type="outcomes", target=95.0, window="30d",
+        query="q", query_kind="judgment_rate",
+    )
+    with patch(
+        "nthlayer_workers.measure.adapters.prometheus.query_prometheus"
+    ) as mock_query:
+        mock_query.return_value = incorrect_rate
+        results = await evaluate_slos("http://prom", [slo], verdict_store)
+
+    assert results[0].raw_breach is breach
+
+
+# The outcomes SLO of nthlayer/demo/specs/r5-gate.yaml (srm/v1): a judgment
+# SLO by its name, with its own indicator query, shape and query copied from
+# that file. Only srm/v1 lets a judgment SLO declare a query.
+_R5_GATE_QUERY = (
+    '1 - ((sum(nthlayer_outcomes_total{service="r5-gate",outcome_value="incorrect"})'
+    ' or vector(0)) / clamp_min(sum(nthlayer_decisions_total{service="r5-gate",'
+    'decision_type="gate",decision_value="pass"}), 1))'
+)
+_R5_GATE_V1 = f"""\
+apiVersion: srm/v1
+kind: ServiceReliabilityManifest
+metadata:
+  name: r5-gate
+  team: nthlayer
+  tier: standard
+spec:
+  type: ai-gate
+  slos:
+    outcomes:
+      target: 95
+      window: 30d
+      indicator:
+        query: >-
+          {_R5_GATE_QUERY}
+"""
+
+
+def test_a_declared_judgment_query_wins_over_the_contract(tmp_path):
+    """evaluate-once takes a judgment SLO's own query as an SLI, kind
+    "ratio", over the outcomes builder, as the measure worker does
+    (opensrm-hkb6). The contract's incorrect-over-resolved ratio would
+    misread r5-gate, whose clean gates get no correct outcome."""
+    (tmp_path / "r5-gate.yaml").write_text(_R5_GATE_V1)
+
+    slos = load_specs(tmp_path).slos
+
+    assert [(s.judgment_type, s.query, s.query_kind) for s in slos] == [
+        ("outcomes", _R5_GATE_QUERY, "ratio"),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("sli", "breach"), [(0.97, False), (0.90, True)])
+async def test_a_declared_judgment_query_is_not_inverted(tmp_path, verdict_store, sli, breach):
+    """The declared query is an SLI: 0.97 is 97% against 95, not 3%."""
+    (tmp_path / "r5-gate.yaml").write_text(_R5_GATE_V1)
+    slos = load_specs(tmp_path).slos
+
+    with patch(
+        "nthlayer_workers.measure.adapters.prometheus.query_prometheus"
+    ) as mock_query:
+        mock_query.return_value = sli
+        results = await evaluate_slos("http://prom", slos, verdict_store)
+
+    assert mock_query.call_args.args[2] == _R5_GATE_QUERY
+    assert results[0].raw_breach is breach
 
 
 # slo_type as the parsers write it for each request-ratio kind.

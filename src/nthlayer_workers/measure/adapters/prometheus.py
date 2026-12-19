@@ -38,9 +38,10 @@ class SLODefinition:
     # How to read `query`'s value, chosen by _query_for when it built the
     # query. The breach rule and the query are one decision: an
     # overrides/decisions RATE must be inverted, a `slo:*:ratio` recording
-    # rule must not, an error budget is signed against zero, and
-    # `not_evaluable` has an empty query that is never sent. Keeping them apart
-    # meant the four judgment types with no builder got an SLI query and the
+    # rule or a judgment SLO's declared query must not, an error budget is
+    # signed against zero, and `not_evaluable` has an empty query that is
+    # never sent. Keeping them apart meant the four judgment types then
+    # without a builder got an SLI query and the
     # inverting rule, reading a healthy 0.99 as 1.0% (opensrm-fxln).
     #
     # Deliberately has NO default. A wrong default here is silent: the value
@@ -131,13 +132,12 @@ def load_specs(specs_dir: Path) -> LoadedSpecs:
             continue
 
         for slo in manifest.slos:
-            # Deliberately NOT slo.indicator_query. evaluate_slos' branches
-            # are hard-coded to the semantics of the synthesised queries:
-            # availability breaches on `current < 0.0`, meaningful only for
-            # the error-budget series, and judgment inverts, right only for
-            # the overrides/decisions RATIO. A manifest's own query supplies
-            # an SLI instead, which would make availability unbreachable and
-            # double-invert judgment. Query and breach rule travel together.
+            # _query_for picks the query and its breach rule together. It
+            # takes a judgment SLO's own indicator_query as an SLI, kind
+            # "ratio", which is never inverted (opensrm-hkb6), and never a
+            # classical SLO's: evaluate_slos reads those through the error
+            # budget, which breaches on `current < 0.0`, so an SLI there
+            # would make availability unbreachable.
             query, query_kind = _query_for(manifest.name, slo)
             slos.append(SLODefinition(
                 service=manifest.name,
@@ -188,14 +188,16 @@ def _classical_kind(slo: ManifestSLO) -> str | None:
 
 
 def _query_for(service: str, slo: ManifestSLO) -> tuple[str, str]:
-    """PromQL for an SLO, always synthesised, never taken from the manifest.
+    """PromQL for an SLO: synthesised, except a judgment SLO's own
+    indicator_query, which wins as a "ratio" SLI (opensrm-hkb6).
 
     Returns ``(query, query_kind)``. The kind is not decoration: it is how
     evaluate_slos knows whether the number coming back is a rate to invert,
     a good-ratio SLI, or a signed error budget. Deriving it later from the
     SLO's name or type cannot work — that is precisely what broke.
 
-    Judgment SLOs get the interim raw-metric queries below, or the
+    Judgment SLOs get their declared indicator_query if they have one (only
+    srm/v1 declares one), else the queries built below, or the
     recording-rule convention when their type has no builder. A classical
     SLO of a request-ratio kind reads the error budget generate writes for
     it: by ruling Z1 (opensrm-zo0o) each one is good/total against its
@@ -209,9 +211,17 @@ def _query_for(service: str, slo: ManifestSLO) -> tuple[str, str]:
     with a warning giving the reason (opensrm-wo62.3).
     """
     name = slo.name
+    if slo.judgment_type and slo.indicator_query:
+        # A judgment SLO that declares its own query wins over the builders
+        # (opensrm-hkb6), as it does in the measure worker. The query is an
+        # SLI already, so its kind is "ratio", never inverted. Only srm/v1
+        # declares one; nthlayer/demo/specs/r5-gate.yaml's outcomes SLO reads
+        # incorrect outcomes over gate passes, which the contract's
+        # incorrect-over-resolved ratio would misread.
+        return slo.indicator_query, "ratio"
     if slo.judgment_type:
         # Keyed by judgment_type, not name: _JUDGMENT_SLO_QUERIES is a map of
-        # judgment KINDS. Only 2 of the 5 V2_JUDGMENT_SLO_TYPES have a builder;
+        # judgment KINDS. Only 3 of the 5 V2_JUDGMENT_SLO_TYPES have a builder;
         # the rest fall through to the recording-rule convention below rather
         # than yielding an empty query, which Prometheus 400s and which then
         # reads as no-data (opensrm-fxln).
@@ -256,12 +266,20 @@ def _query_for(service: str, slo: ManifestSLO) -> tuple[str, str]:
 # division until then, and gen_ai_* names until opensrm-vgub, with no
 # fallback to those.
 #
+# outcomes is the same contract (opensrm-90xp.2): incorrect over correct or
+# incorrect nthlayer_outcomes_total, so an outcome still awaited or
+# resolved indeterminate is in neither count, and no sample when none is
+# resolved in the window.
+#
 # high_confidence_failure still reads the pre-A1 gen_ai_* counters. §4.5
 # redefines it over outcomes, which needs the decision/outcome join
 # (opensrm-r860); it moves under opensrm-9v3o.
 _JUDGMENT_SLO_QUERIES = {
     "reversal_rate": lambda service, window: judgment_ratio_query(
         "reversal_rate", service, window
+    ),
+    "outcomes": lambda service, window: judgment_ratio_query(
+        "outcomes", service, window
     ),
     "high_confidence_failure": lambda service, window: (
         f'sum(increase(gen_ai_overrides_hcf_total{{service="{service}"}}[{window}]))'
@@ -277,6 +295,7 @@ _JUDGMENT_SLO_QUERIES = {
 # built for.
 _JUDGMENT_QUERY_KINDS = {
     "reversal_rate": "judgment_rate",
+    "outcomes": "judgment_rate",
     "high_confidence_failure": "judgment_rate",
 }
 
@@ -487,7 +506,7 @@ async def evaluate_slos(
 
             # Dispatch on the kind of number the query returns, decided by
             # _query_for when it built the query. Never on the SLO's name or
-            # type: in v2 metadata.name is author-chosen, and 3 of the 5
+            # type: in v2 metadata.name is author-chosen, and 2 of the 5
             # V2_JUDGMENT_SLO_TYPES have no builder, so both are the wrong
             # question to ask about a value's units (opensrm-fxln).
             if slo.query_kind == "judgment_rate":
@@ -506,8 +525,8 @@ async def evaluate_slos(
                 # The target is not consulted; it is baked into the rule.
                 raw_breach = current_value < 0.0
             else:
-                # "ratio", only for a judgment type with no builder: the
-                # recording-rule convention's 0-1 good-ratio SLI against a
+                # "ratio", for a judgment SLO's declared query or a type
+                # with no builder: either way a 0-1 good-ratio SLI against a
                 # 0-100 target, so it scales but does not invert — the same
                 # arithmetic as worker.py:242. Comparing the two conventions
                 # directly, as this branch used to, breaches every window.
