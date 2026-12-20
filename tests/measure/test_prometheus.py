@@ -673,16 +673,21 @@ class TestLoadSpecsUnderstandsBothFormats:
             "metadata: {name: svc, labels: {tier: critical}}\n"
             "spec:\n  owner: {group: 'group:default/t'}\n"
             "  service: {name: svc, type: ai-gate}\n"
-            "  judgment_slo:\n    - metadata: {name: reversal-guard}\n"
-            "      spec:\n        service: svc\n"
-            "        judgment_type: reversal_rate\n"
-            "        target: {maximum_reversal_rate: 5.0}\n"
+            "  judgment_slo:\n    - judgment_type: reversal_rate\n"
+            "      measurement: {window: 7d, source: lineage}\n"
+            "      target: {maximum_reversal_rate: 5.0}\n"
         )
 
         loaded = load_specs(tmp_path)
 
         assert loaded.slos == []
         assert loaded.parse_failures == 1
+
+        # The same manifest with a Ratio loads, so the 5.0 is what failed.
+        (tmp_path / "svc.yaml").write_text(
+            (tmp_path / "svc.yaml").read_text().replace("5.0}", "0.05}")
+        )
+        assert len(load_specs(tmp_path).slos) == 1
 
 
 class TestQueryAndBreachLogicAreAMatchedPair:
@@ -738,20 +743,30 @@ class TestQueryAndBreachLogicAreAMatchedPair:
         test_a_percentage_judgment_target_is_a_counted_parse_failure pins the
         rejection itself.
         """
+        # A free-form name is a standalone JudgmentSLO document's
+        # metadata.name, listed by $ref (CORE §5.1); nthlayer-common 6.0.0
+        # refuses the same document embedded in the list (opensrm-wb6v).
+        # Not *.yaml, so load_specs reads it only through the $ref.
+        (tmp_path / "reversal-guard.judgment").write_text(
+            "apiVersion: opensrm.nthlayer.io/v2\nkind: JudgmentSLO\n"
+            "metadata: {name: reversal-guard}\n"
+            "spec:\n  service: svc\n"
+            "  judgment_type: reversal_rate\n"
+            "  measurement: {window: 7d, source: lineage}\n"
+            "  target: {maximum_reversal_rate: 0.05}\n"
+        )
         (tmp_path / "svc.yaml").write_text(
             "apiVersion: opensrm.nthlayer.io/v2\nkind: ServiceManifest\n"
             "metadata: {name: svc, labels: {tier: critical}}\n"
             "spec:\n  owner: {group: 'group:default/t'}\n"
             "  service: {name: svc, type: ai-gate}\n"
-            "  judgment_slo:\n    - metadata: {name: reversal-guard}\n"
-            "      spec:\n        service: svc\n"
-            "        judgment_type: reversal_rate\n"
-            "        target: {maximum_reversal_rate: 0.05}\n"
+            "  judgment_slo:\n    - $ref: reversal-guard.judgment\n"
         )
 
         slo = load_specs(tmp_path).slos[0]
 
         assert slo.slo_name == "reversal-guard"
+        assert slo.slo_type == "judgment"
         assert slo.judgment_type == "reversal_rate", (
             "the breach check must dispatch on judgment_type; the NAME is "
             "author-chosen and independent of it in v2"
@@ -768,14 +783,18 @@ class TestQueryAndBreachLogicAreAMatchedPair:
             "metadata: {name: svc, labels: {tier: critical}}\n"
             "spec:\n  owner: {group: 'group:default/t'}\n"
             "  service: {name: svc, type: ai-gate}\n"
-            "  judgment_slo:\n    - metadata: {name: seg}\n"
-            "      spec:\n        service: svc\n"
-            "        judgment_type: segments\n"
-            "        target: {maximum_variance_from_overall: 15.0}\n"
+            # escalation has no builder; target from the spec example
+            # opensrm/spec/v2/examples/judgment-slos/05-escalation.yaml.
+            # (This used segments, which is a threshold since decision 3c,
+            # so the manifest never loaded and the loop below ran empty.)
+            "  judgment_slo:\n    - judgment_type: escalation\n"
+            "      target: {maximum_escalation_rate: 0.15,"
+            " escalation_human_agreement_rate: 0.8}\n"
         )
 
-        for slo in load_specs(tmp_path).slos:
-            assert slo.query, f"{slo.slo_name} got an empty query"
+        slos = load_specs(tmp_path).slos
+        assert len(slos) == 1, "the manifest must load"
+        assert slos[0].query == 'slo:svc-escalation:ratio{service="svc"}'
 
 
 @pytest.mark.asyncio
@@ -1128,15 +1147,14 @@ async def test_a_missing_budget_is_reported_not_hidden(verdict_store, caplog):
 
 # A v2 manifest that still declares calibration under judgment_slo. Error
 # magnitudes are thresholds now (decision 3c), so this pins a load failure.
+# An inline item, so 3c is the only thing it can fail on (opensrm-wb6v).
 _CALIBRATION_MANIFEST = (
     "apiVersion: opensrm.nthlayer.io/v2\nkind: ServiceManifest\n"
     "metadata: {name: svc, labels: {tier: critical}}\n"
     "spec:\n  owner: {group: 'group:default/t'}\n"
     "  service: {name: svc, type: ai-gate}\n"
-    "  judgment_slo:\n    - metadata: {name: cal}\n"
-    "      spec:\n        service: svc\n"
-    "        judgment_type: calibration\n"
-    "        target: {maximum_brier_score: 0.05}\n"
+    "  judgment_slo:\n    - judgment_type: calibration\n"
+    "      target: {maximum_brier_score: 0.05}\n"
 )
 
 
