@@ -738,15 +738,23 @@ class TestQueryAndBreachLogicAreAMatchedPair:
         test_a_percentage_judgment_target_is_a_counted_parse_failure pins the
         rejection itself.
         """
+        # A free-form name is a standalone JudgmentSLO document's
+        # metadata.name, listed by $ref (CORE §5.1); nthlayer-common 6.0.0
+        # refuses the same document embedded in the list (opensrm-wb6v).
+        # Not *.yaml, so load_specs reads it only through the $ref.
+        (tmp_path / "reversal-guard.judgment").write_text(
+            "apiVersion: opensrm.nthlayer.io/v2\nkind: JudgmentSLO\n"
+            "metadata: {name: reversal-guard}\n"
+            "spec:\n  service: svc\n"
+            "  judgment_type: reversal_rate\n"
+            "  target: {maximum_reversal_rate: 0.05}\n"
+        )
         (tmp_path / "svc.yaml").write_text(
             "apiVersion: opensrm.nthlayer.io/v2\nkind: ServiceManifest\n"
             "metadata: {name: svc, labels: {tier: critical}}\n"
             "spec:\n  owner: {group: 'group:default/t'}\n"
             "  service: {name: svc, type: ai-gate}\n"
-            "  judgment_slo:\n    - metadata: {name: reversal-guard}\n"
-            "      spec:\n        service: svc\n"
-            "        judgment_type: reversal_rate\n"
-            "        target: {maximum_reversal_rate: 0.05}\n"
+            "  judgment_slo:\n    - $ref: reversal-guard.judgment\n"
         )
 
         slo = load_specs(tmp_path).slos[0]
