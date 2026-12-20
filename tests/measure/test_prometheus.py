@@ -673,16 +673,22 @@ class TestLoadSpecsUnderstandsBothFormats:
             "metadata: {name: svc, labels: {tier: critical}}\n"
             "spec:\n  owner: {group: 'group:default/t'}\n"
             "  service: {name: svc, type: ai-gate}\n"
-            "  judgment_slo:\n    - metadata: {name: reversal-guard}\n"
-            "      spec:\n        service: svc\n"
-            "        judgment_type: reversal_rate\n"
-            "        target: {maximum_reversal_rate: 5.0}\n"
+            "  judgment_slo:\n    - judgment_type: reversal_rate\n"
+            "      target: {maximum_reversal_rate: 5.0}\n"
         )
 
         loaded = load_specs(tmp_path)
 
         assert loaded.slos == []
         assert loaded.parse_failures == 1
+
+        # The same manifest with a Ratio loads, so the 5.0 is what failed
+        # (an embedded kind: JudgmentSLO item would fail too, for another
+        # reason, since nthlayer-common 6.0.0: opensrm-wb6v).
+        (tmp_path / "svc.yaml").write_text(
+            (tmp_path / "svc.yaml").read_text().replace("5.0}", "0.05}")
+        )
+        assert len(load_specs(tmp_path).slos) == 1
 
 
 class TestQueryAndBreachLogicAreAMatchedPair:
@@ -776,14 +782,20 @@ class TestQueryAndBreachLogicAreAMatchedPair:
             "metadata: {name: svc, labels: {tier: critical}}\n"
             "spec:\n  owner: {group: 'group:default/t'}\n"
             "  service: {name: svc, type: ai-gate}\n"
-            "  judgment_slo:\n    - metadata: {name: seg}\n"
-            "      spec:\n        service: svc\n"
-            "        judgment_type: segments\n"
-            "        target: {maximum_variance_from_overall: 15.0}\n"
+            # escalation has no builder; target from the spec example
+            # opensrm/spec/v2/examples/judgment-slos/05-escalation.yaml.
+            # (This used segments, which is a threshold since decision 3c,
+            # so the manifest never loaded and the loop below ran empty.)
+            "  judgment_slo:\n    - judgment_type: escalation\n"
+            "      target: {maximum_escalation_rate: 0.15,"
+            " escalation_human_agreement_rate: 0.8}\n"
         )
 
-        for slo in load_specs(tmp_path).slos:
+        slos = load_specs(tmp_path).slos
+        assert len(slos) == 1, "the manifest must load, or the loop asserts nothing"
+        for slo in slos:
             assert slo.query, f"{slo.slo_name} got an empty query"
+        assert slos[0].query == 'slo:svc-escalation:ratio{service="svc"}'
 
 
 @pytest.mark.asyncio
