@@ -674,6 +674,7 @@ class TestLoadSpecsUnderstandsBothFormats:
             "spec:\n  owner: {group: 'group:default/t'}\n"
             "  service: {name: svc, type: ai-gate}\n"
             "  judgment_slo:\n    - judgment_type: reversal_rate\n"
+            "      measurement: {window: 7d, source: lineage}\n"
             "      target: {maximum_reversal_rate: 5.0}\n"
         )
 
@@ -753,6 +754,7 @@ class TestQueryAndBreachLogicAreAMatchedPair:
             "metadata: {name: reversal-guard}\n"
             "spec:\n  service: svc\n"
             "  judgment_type: reversal_rate\n"
+            "  measurement: {window: 7d, source: lineage}\n"
             "  target: {maximum_reversal_rate: 0.05}\n"
         )
         (tmp_path / "svc.yaml").write_text(
@@ -766,6 +768,7 @@ class TestQueryAndBreachLogicAreAMatchedPair:
         slo = load_specs(tmp_path).slos[0]
 
         assert slo.slo_name == "reversal-guard"
+        assert slo.slo_type == "judgment"
         assert slo.judgment_type == "reversal_rate", (
             "the breach check must dispatch on judgment_type; the NAME is "
             "author-chosen and independent of it in v2"
