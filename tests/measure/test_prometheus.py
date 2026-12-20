@@ -683,9 +683,7 @@ class TestLoadSpecsUnderstandsBothFormats:
         assert loaded.slos == []
         assert loaded.parse_failures == 1
 
-        # The same manifest with a Ratio loads, so the 5.0 is what failed
-        # (an embedded kind: JudgmentSLO item would fail too, for another
-        # reason, since nthlayer-common 6.0.0: opensrm-wb6v).
+        # The same manifest with a Ratio loads, so the 5.0 is what failed.
         (tmp_path / "svc.yaml").write_text(
             (tmp_path / "svc.yaml").read_text().replace("5.0}", "0.05}")
         )
@@ -795,9 +793,7 @@ class TestQueryAndBreachLogicAreAMatchedPair:
         )
 
         slos = load_specs(tmp_path).slos
-        assert len(slos) == 1, "the manifest must load, or the loop asserts nothing"
-        for slo in slos:
-            assert slo.query, f"{slo.slo_name} got an empty query"
+        assert len(slos) == 1, "the manifest must load"
         assert slos[0].query == 'slo:svc-escalation:ratio{service="svc"}'
 
 
@@ -1151,8 +1147,7 @@ async def test_a_missing_budget_is_reported_not_hidden(verdict_store, caplog):
 
 # A v2 manifest that still declares calibration under judgment_slo. Error
 # magnitudes are thresholds now (decision 3c), so this pins a load failure.
-# Inline, so 3c is the only thing it can fail on (nthlayer-common 6.0.0 also
-# refuses an embedded kind: JudgmentSLO item: opensrm-wb6v).
+# An inline item, so 3c is the only thing it can fail on (opensrm-wb6v).
 _CALIBRATION_MANIFEST = (
     "apiVersion: opensrm.nthlayer.io/v2\nkind: ServiceManifest\n"
     "metadata: {name: svc, labels: {tier: critical}}\n"
