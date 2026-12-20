@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.14'",
@@ -940,7 +940,7 @@ wheels = [
 
 [[package]]
 name = "nthlayer-common"
-version = "5.25.0"
+version = "6.0.0"
 source = { editable = "../nthlayer-common" }
 dependencies = [
     { name = "anthropic" },
@@ -968,7 +968,7 @@ otel = [
 [package.metadata]
 requires-dist = [
     { name = "anthropic", specifier = ">=0.40" },
-    { name = "cachetools", specifier = ">=5.3.0,<8.0.0" },
+    { name = "cachetools", specifier = ">=5.3.0,<9.0.0" },
     { name = "circuitbreaker", specifier = ">=2.0.0,<3.0.0" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "instructor", specifier = ">=1.5" },
