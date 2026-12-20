@@ -1148,15 +1148,15 @@ async def test_a_missing_budget_is_reported_not_hidden(verdict_store, caplog):
 
 # A v2 manifest that still declares calibration under judgment_slo. Error
 # magnitudes are thresholds now (decision 3c), so this pins a load failure.
+# Inline, so 3c is the only thing it can fail on (nthlayer-common 6.0.0 also
+# refuses an embedded kind: JudgmentSLO item: opensrm-wb6v).
 _CALIBRATION_MANIFEST = (
     "apiVersion: opensrm.nthlayer.io/v2\nkind: ServiceManifest\n"
     "metadata: {name: svc, labels: {tier: critical}}\n"
     "spec:\n  owner: {group: 'group:default/t'}\n"
     "  service: {name: svc, type: ai-gate}\n"
-    "  judgment_slo:\n    - metadata: {name: cal}\n"
-    "      spec:\n        service: svc\n"
-    "        judgment_type: calibration\n"
-    "        target: {maximum_brier_score: 0.05}\n"
+    "  judgment_slo:\n    - judgment_type: calibration\n"
+    "      target: {maximum_brier_score: 0.05}\n"
 )
 
 
