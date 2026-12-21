@@ -442,3 +442,170 @@ class TestRestoreTransportError:
 
         await asyncio.wait_for(asyncio.gather(runner.run(), stop_after_a_cycle()), timeout=5)
         assert (module.restored, module.cycles) == (saved, 1)
+
+
+# ---------------------------------------------------------------------------
+# A restore_state that raises [opensrm-mxb5]
+# ---------------------------------------------------------------------------
+
+
+class _RaisingRestore(_Counting):
+    """restore_state raises the first ``failures`` times it is called, as a
+    module raises on a saved state it cannot read."""
+
+    def __init__(self, failures: int, *args: Any, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self.failures = failures
+        self.restore_calls = 0
+
+    async def restore_state(self, state: dict[str, Any] | None) -> None:
+        self.restore_calls += 1
+        if self.restore_calls <= self.failures:
+            raise ValueError("cannot read the saved levels")
+        await super().restore_state(state)
+
+
+_SAVED = APIResult(ok=True, status_code=200,
+                   data={"cursor": "c-9", "levels": {"svc": "observer"}, "component": "measure"})
+
+
+class TestRestoreStateRaises:
+    async def test_the_module_is_left_unrestored_and_unsaveable(self):
+        client = AsyncMock()
+        client.get_component_state.return_value = _SAVED
+        module = _RaisingRestore(failures=1)
+        runner = _runner(client, module)
+        runner._unsaveable = {"measure": "not_restored"}
+        with structlog.testing.capture_logs() as logs:
+            await runner._restore_all_state()
+        reg = runner._modules[0]
+        assert (reg.restored, runner._unsaveable) == (False, {"measure": "not_restored"})
+        assert [e["log_level"] for e in _events(logs, "state_restore_failed")] == ["error"]
+        (deferred,) = _events(logs, "state_restore_deferred")
+        assert deferred["error"] == "restore_state raised"
+        assert _events(logs, "state_restored") == []
+
+    async def test_it_neither_runs_nor_saves_while_restore_raises(self):
+        client = AsyncMock()
+        client.get_component_state.return_value = _SAVED
+        client.put_component_state.return_value = _STORED
+        module = _RaisingRestore(failures=10**6)
+        runner = ModuleRunner(core_url="http://core", client=client, tick_interval=0.01,
+                              restore_retry_seconds=0.01)
+        runner.register(module, interval_seconds=0.01)
+
+        async def stop_after_retries():
+            while module.restore_calls < 3:
+                await asyncio.sleep(0.01)
+            runner.request_shutdown()
+
+        await asyncio.wait_for(asyncio.gather(runner.run(), stop_after_retries()), timeout=5)
+        assert module.cycles == 0
+        client.put_component_state.assert_not_awaited()      # per-cycle and final
+
+    async def test_it_runs_once_a_retry_restores_it(self):
+        client = AsyncMock()
+        client.get_component_state.return_value = _SAVED
+        client.put_component_state.return_value = _STORED
+        module = _RaisingRestore(failures=2, state={"cursor": "c-10"})
+        runner = ModuleRunner(core_url="http://core", client=client, tick_interval=0.01,
+                              restore_retry_seconds=0.01)
+        runner.register(module, interval_seconds=60)
+
+        async def stop_after_a_cycle():
+            while module.cycles < 1:
+                await asyncio.sleep(0.01)
+            runner.request_shutdown()
+
+        await asyncio.wait_for(asyncio.gather(runner.run(), stop_after_a_cycle()), timeout=5)
+        assert (module.restore_calls, module.cycles) == (3, 1)
+        assert module.restored == _SAVED.data
+        assert client.put_component_state.await_args_list[0].args == ("measure", {"cursor": "c-10"})
+
+
+# ---------------------------------------------------------------------------
+# Per-module status in the heartbeat [opensrm-mxb5]
+# ---------------------------------------------------------------------------
+
+
+class _FailingCycle(_Counting):
+    async def process_cycle(self) -> None:
+        self.cycles += 1
+        raise RuntimeError("prometheus down")
+
+
+def _heartbeat_state(client: AsyncMock) -> dict[str, Any]:
+    return client.heartbeat.await_args.kwargs["state"]
+
+
+class TestHeartbeatModuleStatus:
+    async def test_a_fresh_module_reports_nothing_yet(self):
+        client = AsyncMock()
+        runner = _runner(client, _Module())
+        await runner._emit_heartbeat()
+        assert _heartbeat_state(client) == {
+            "modules": ["measure"],
+            "module_status": {"measure": {
+                "restored": False, "last_success": None, "last_failure": None,
+                "consecutive_failures": 0,
+            }},
+        }
+
+    async def test_a_failing_module_is_told_apart_from_one_that_ran(self):
+        client = AsyncMock()
+        client.get_component_state.return_value = _NOT_FOUND
+        client.put_component_state.return_value = _STORED
+        ok, failing = _Counting(name="observe"), _FailingCycle(name="measure")
+        runner = _runner(client, ok, failing)
+        await runner._restore_all_state()
+        for _ in range(3):
+            for reg in runner._modules:
+                await runner._run_module(reg)
+        await runner._emit_heartbeat()
+
+        status = _heartbeat_state(client)["module_status"]
+        assert (status["observe"]["consecutive_failures"], status["observe"]["last_failure"]) == (0, None)
+        assert status["observe"]["last_success"] is not None
+        assert (status["measure"]["consecutive_failures"], status["measure"]["last_success"]) == (3, None)
+        assert status["measure"]["last_failure"] is not None
+        assert {s["restored"] for s in status.values()} == {True}
+
+    async def test_a_success_resets_the_failure_count_and_keeps_the_last_failure(self):
+        client = AsyncMock()
+        client.get_component_state.return_value = _NOT_FOUND
+        client.put_component_state.return_value = _STORED
+        module = _FailingCycle()
+        runner = _runner(client, module)
+        await runner._restore_all_state()
+        reg = runner._modules[0]
+        await runner._run_module(reg)
+        await runner._run_module(reg)
+        failed_at = reg.last_failure
+        module.process_cycle = _Counting.process_cycle.__get__(module)   # recovers
+        await runner._run_module(reg)
+
+        assert (reg.consecutive_failures, reg.last_failure) == (0, failed_at)
+        assert reg.last_success is not None and reg.last_success >= failed_at
+
+    async def test_failed_restores_count_as_failures(self):
+        client = AsyncMock()
+        client.get_component_state.return_value = _UNREACHABLE
+        runner = _runner(client, _Module())
+        await runner._restore_all_state()
+        await runner._restore_module(runner._modules[0])
+        await runner._emit_heartbeat()
+        status = _heartbeat_state(client)["module_status"]["measure"]
+        assert (status["restored"], status["consecutive_failures"]) == (False, 2)
+        assert status["last_failure"] is not None
+
+    async def test_the_times_are_utc_iso_8601(self):
+        from datetime import datetime
+
+        client = AsyncMock()
+        client.get_component_state.return_value = _NOT_FOUND
+        client.put_component_state.return_value = _STORED
+        runner = _runner(client, _Counting())
+        await runner._restore_all_state()
+        await runner._run_module(runner._modules[0])
+        stamp = runner._modules[0].last_success
+        assert datetime.fromisoformat(stamp).utcoffset().total_seconds() == 0

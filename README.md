@@ -105,7 +105,7 @@ Every module is a `WorkerModule` Protocol implementation: `name`, `restore_state
 1. On startup: `restore_all_state()` — each module loads its cursor / dedup / hysteresis from `GET /component-state/{name}`.
 2. Each tick: any module whose cycle has elapsed runs `process_cycle()`. Output is submitted to core as verdicts (CloudEvents-wrapped) or assessments.
 3. After each cycle: `put_component_state(name, get_state())` — state survives restart.
-4. Heartbeat emitted to core only when ≥1 module ran on this tick (avoids tight-loop heartbeat noise).
+4. Heartbeat emitted to core only when ≥1 module ran on this tick (avoids tight-loop heartbeat noise). It carries each module's status: restored, last success, last failure, consecutive failures.
 5. SIGTERM/SIGINT → graceful shutdown → final state persist + heartbeat.
 
 Cycle failures are logged and counted, never raised. The runner keeps going.

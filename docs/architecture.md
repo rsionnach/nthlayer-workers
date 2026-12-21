@@ -39,11 +39,20 @@ does; a second call stops it at once, skipping the final save.
    the module's interval if shorter) and runs the module as soon as it is
    restored [opensrm-zlkj]. A retry runs inline in the loop, so while core
    is down each one holds the other modules for the client's own retries
-   and backoff.
+   and backoff. A `restore_state` that raises is treated the same way
+   (`state_restore_failed`, then `state_restore_deferred`): the module may
+   hold part of the state, so it is not run or saved until a retry restores
+   it [opensrm-mxb5]. A saved state that always raises keeps it stopped;
+   the operator fixes it, or PUTs `{}` to `/component-state/{name}` for a
+   fresh start.
 2. Interval loop — drives each module on its registered cadence. Every
    module runs on the first tick, then each `interval_seconds`, whatever the
    host's uptime [opensrm-8in7].
-3. Heartbeat only when ≥1 module ran in the tick.
+3. Heartbeat only when ≥1 module ran in the tick. Its state carries
+   `modules` (every registered name) and `module_status`: per module,
+   `restored`, `last_success` and `last_failure` (UTC ISO 8601, or null)
+   and `consecutive_failures` (cycles that raised and restores that failed
+   in a row; a completed cycle resets it) [opensrm-mxb5].
 4. SIGTERM / SIGINT shutdown → `persist_all_state` + final heartbeat,
    bounded even while core is unreachable [opensrm-c07l]: work still in
    flight `drain_timeout` seconds after the signal is cancelled, and the
@@ -316,6 +325,12 @@ SLO assessment, drift, discovery, gate, portfolio, verification.
    HEALTHY → BREACH transitions → emit `quality_breach` verdict
    (`id="vrd-breach-{service}-{slo_name}-{uuid8}"`, includes
    `severity` field `"low"|"high"|"critical"`).
+   - **No reading** [opensrm-mxb5]: a query that raises, or returns no
+     sample, NaN or an infinity, is submitted as a `judgment_slo_evaluation`
+     with `status: "no_data"`, `current_value: null` and `reason`
+     (`query_failed` | `no_reading`), not dropped. It changes no status in
+     memory: the SLO keeps its last status (an open breach stays open and
+     governed), and nothing reaches the ratchet.
    - **Which query** [opensrm-7jzr]: the SLO's declared `indicator_query`,
      already an SLI. Without one (every v2 `spec.judgment_slo` entry is
      served that way), the query the CLI builds from the judgment type

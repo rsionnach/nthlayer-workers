@@ -34,7 +34,8 @@ verdict chain, or make module composition impossible.
    `restore_state` accepts the prior persisted blob (or None when core
    says nothing was saved: 404 `not_found`). When core cannot be read, the
    module is not restored, run or saved until it can, since its first save
-   would overwrite what core holds [opensrm-zlkj]. `get_state` returns
+   would overwrite what core holds [opensrm-zlkj]; a `restore_state` that
+   raises is handled the same way [opensrm-mxb5]. `get_state` returns
    what to persist after a successful cycle. Anything not in the
    persisted blob is lost on restart. The `RespondModule` worker state must round-trip
    `verdict_chain` — missing it breaks lineage continuity post-restart

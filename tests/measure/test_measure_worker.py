@@ -396,9 +396,19 @@ class TestFailureModes:
         module = MeasureModule(client=client, prometheus_url="http://prom:9090")
         await module.process_cycle()  # should not crash
 
+        # Recorded as a failed query [opensrm-mxb5], not dropped.
+        statuses = {
+            (call.args[0]["data"]["data"]["status"], call.args[0]["data"]["data"]["reason"],
+             call.args[0]["data"]["data"]["current_value"])
+            for call in client.submit_assessment.await_args_list
+        }
+        assert statuses == {("no_data", "query_failed", None)}
+        client.submit_verdict.assert_not_called()
+
     @patch("nthlayer_workers.measure.worker.PrometheusProvider")
-    async def test_no_data_skips_evaluation(self, mock_prov_cls):
-        """Provider returning None (no Prometheus data) skips evaluation rather than emitting a phantom breach."""
+    async def test_no_data_is_recorded_not_judged(self, mock_prov_cls):
+        """Provider returning None (no Prometheus data) is recorded as a
+        no_data evaluation [opensrm-mxb5], never a phantom breach."""
         mock_prov = AsyncMock()
         mock_prov.get_sli_value = AsyncMock(return_value=None)
         mock_prov.aclose = AsyncMock()
@@ -412,8 +422,42 @@ class TestFailureModes:
         module = MeasureModule(client=client, prometheus_url="http://prom:9090")
         await module.process_cycle()
 
-        client.submit_assessment.assert_not_called()
+        statuses = {
+            (call.args[0]["data"]["data"]["status"], call.args[0]["data"]["data"]["reason"])
+            for call in client.submit_assessment.await_args_list
+        }
+        assert statuses == {("no_data", "no_reading")}
         client.submit_verdict.assert_not_called()
+
+
+    @patch("nthlayer_workers.measure.worker.PrometheusProvider")
+    async def test_a_no_data_cycle_keeps_an_open_breach_open(self, mock_prov_cls):
+        """breach, then no reading, then breach: one breach verdict, and the
+        breach stays governed through the gap [opensrm-mxb5]."""
+        mock_prov = AsyncMock()
+        mock_prov.get_sli_value = AsyncMock(side_effect=[0.90, None, 0.90])
+        mock_prov.aclose = AsyncMock()
+        mock_prov_cls.return_value = mock_prov
+
+        client = AsyncMock()
+        client.get_manifests = AsyncMock(return_value=_manifest_with_judgment_slos())
+        client.submit_assessment = AsyncMock()
+        client.submit_verdict = AsyncMock()
+
+        module = MeasureModule(client=client, prometheus_url="http://prom:9090")
+        await module.process_cycle()
+        breach_verdicts = client.submit_verdict.await_count
+        assert breach_verdicts >= 1
+        await module.process_cycle()
+        assert module._slo_status == {"fraud-detect:reversal_rate": "breach"}
+        assert "fraud-detect:reversal_rate" in module._breach_decisions
+        await module.process_cycle()
+        assert client.submit_verdict.await_count == breach_verdicts
+
+        statuses = [call.args[0]["data"]["data"]["status"]
+                    for call in client.submit_assessment.await_args_list
+                    if call.args[0]["data"].get("kind") == "judgment_slo_evaluation"]
+        assert statuses == ["breach", "no_data", "breach"]
 
 
 # ---------------------------------------------------------------------------

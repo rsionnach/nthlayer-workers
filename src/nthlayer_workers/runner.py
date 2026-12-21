@@ -21,6 +21,7 @@ import asyncio
 import signal
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Protocol, runtime_checkable
 
 import structlog
@@ -68,6 +69,29 @@ class RegisteredModule:
     restored: bool = False
     # time.monotonic() before which a failed restore is not tried again.
     restore_retry_at: float | None = None
+    # What the heartbeat reports for this module [opensrm-mxb5]: when a
+    # cycle last completed and last failed (wall-clock ISO 8601, UTC), and
+    # how many cycles or restore attempts in a row have failed since.
+    last_success: str | None = None
+    last_failure: str | None = None
+    consecutive_failures: int = 0
+
+    def record_success(self) -> None:
+        self.last_success = _utc_now()
+        self.consecutive_failures = 0
+
+    def record_failure(self) -> None:
+        self.last_failure = _utc_now()
+        self.consecutive_failures += 1
+
+    def status(self) -> dict[str, Any]:
+        """This module's line in the heartbeat's ``module_status``."""
+        return {
+            "restored": self.restored,
+            "last_success": self.last_success,
+            "last_failure": self.last_failure,
+            "consecutive_failures": self.consecutive_failures,
+        }
 
 
 @dataclass
@@ -257,13 +281,17 @@ class ModuleRunner:
             return self._defer_restore(reg, status_code=result.status_code, error=result.error)
         try:
             await reg.module.restore_state(state)
-            keys = _saved_keys(state)
-            logger.info("state_restored", module=name, had_state=bool(keys), keys=keys)
         except Exception:
+            # The module may hold part of the state, or none: running it
+            # would save that over core's whole copy (the autonomy ratchet
+            # included). It stays unrestored, unrun and unsaved, and the
+            # restore is tried again like one core could not answer
+            # [opensrm-mxb5].
             logger.exception("state_restore_failed", module=name)
-        # Restored, even if restore_state raised (such a module still runs
-        # and is saved, as before). A cancellation above leaves it
-        # marked not_restored.
+            return self._defer_restore(reg, status_code=None, error="restore_state raised")
+        keys = _saved_keys(state)
+        logger.info("state_restored", module=name, had_state=bool(keys), keys=keys)
+        # A cancellation above leaves it marked not_restored.
         reg.restored = True
         self._unsaveable.pop(name, None)
         return True
@@ -274,6 +302,7 @@ class ModuleRunner:
         (not restored), for _restore_module to return."""
         retry = min(self.restore_retry_seconds, reg.interval_seconds)
         reg.restore_retry_at = time.monotonic() + retry
+        reg.record_failure()
         logger.warning("state_restore_deferred", module=reg.module.name, retry_seconds=retry,
                        status_code=status_code, error=error)
         return False
@@ -290,11 +319,13 @@ class ModuleRunner:
             raise
         except Exception:
             logger.exception("cycle_failed", module=name)
+            reg.record_failure()
             reg.last_run = time.monotonic()
             return
 
         duration_ms = int((time.monotonic() - start) * 1000)
         logger.info("cycle_complete", module=name, duration_ms=duration_ms)
+        reg.record_success()
 
         try:
             state = await reg.module.get_state()
@@ -322,12 +353,21 @@ class ModuleRunner:
                 logger.exception("shutdown_persist_failed", module=reg.module.name)
 
     async def _emit_heartbeat(self) -> None:
-        """Emit a single heartbeat to core."""
-        module_names = [r.module.name for r in self._modules]
+        """Emit a single heartbeat to core.
+
+        ``modules`` names every registered module, as before; ``module_status``
+        says, per module, whether it is restored, when a cycle last succeeded
+        and failed, and how many failures in a row it has had, so a module
+        that is failing or never ran no longer hides behind one that ran
+        [opensrm-mxb5].
+        """
         await self.client.heartbeat(
             component="workers",
             instance_id=self.instance_id,
-            state={"modules": module_names},
+            state={
+                "modules": [r.module.name for r in self._modules],
+                "module_status": {r.module.name: r.status() for r in self._modules},
+            },
         )
 
     def _install_signal_handlers(self) -> None:
@@ -361,6 +401,10 @@ async def _wait_settled(task: asyncio.Task, timeout: float | None = None) -> Non
     except asyncio.CancelledError:
         task.cancel()
         raise
+
+
+def _utc_now() -> str:
+    return datetime.now(UTC).isoformat()
 
 
 def _saved_keys(state: object) -> list[str]:
