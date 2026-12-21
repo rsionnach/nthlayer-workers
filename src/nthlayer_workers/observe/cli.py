@@ -374,16 +374,28 @@ def _cmd_blast_radius(args: argparse.Namespace) -> int:
 def _cmd_check_deploy(args: argparse.Namespace) -> int:
     """Check if deployment should be allowed based on assessment data.
 
-    Exit codes: 0 = APPROVED, 1 = WARNING, 2 = BLOCKED.
+    Exit codes: 0 = APPROVED, 1 = WARNING or could not evaluate (no
+    reading for the service newer than three collect intervals), 2 = BLOCKED.
+    Could not evaluate writes no deploy_gate assessment [opensrm-ju45].
     """
     import json
 
     from nthlayer_workers.observe.assessment import create
-    from nthlayer_workers.observe.gate.evaluator import check_deploy
+    from nthlayer_workers.observe.gate.evaluator import EvidenceUnavailable, check_deploy
     from nthlayer_workers.observe.sqlite_store import SQLiteAssessmentStore
 
     with SQLiteAssessmentStore(args.store) as store:
-        result = check_deploy(args.service, args.tier, store)
+        try:
+            result = check_deploy(args.service, args.tier, store)
+        except EvidenceUnavailable as e:
+            print(json.dumps({
+                "service": args.service,
+                "tier": args.tier,
+                "decision": "COULD_NOT_EVALUATE",
+                "message": e.reason,
+                "stale_slos": e.stale_slos,
+            }, indent=2))
+            return 1
 
         # Store deploy gate assessment
         assessment = create(

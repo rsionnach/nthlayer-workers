@@ -6,12 +6,14 @@ then applies tier-based thresholds to make gate decisions.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from nthlayer_common.gate_models import GatePolicy, GateResult
-from nthlayer_common.tiers import TIER_CONFIGS
+from nthlayer_common.tiers import TIER_CONFIGS, TIER_NAMES, normalize_tier
 
+from nthlayer_workers.observe.assessment import Assessment
 from nthlayer_workers.observe.slo.collector import NOT_EVALUABLE_PREFIX
 from nthlayer_workers.observe.store import AssessmentFilter, AssessmentStore
 
@@ -40,6 +42,55 @@ class GateCheckResult:
     message: str
     recommendations: list[str]
     slo_count: int = 0
+    # The SLO whose budget decided; None when no reading carried one.
+    worst_slo: str | None = None
+    # SLOs whose newest reading was too old to count [opensrm-ju45].
+    stale_slos: list[str] = field(default_factory=list)
+
+
+#: How old the newest reading may be before it stops counting as evidence:
+#: three default collect intervals (60 s) [opensrm-ju45, decisions/fail-closed.md].
+DEFAULT_MAX_EVIDENCE_AGE_SECONDS = 180.0
+
+
+class UnknownTierError(ValueError):
+    """The tier names no tier the gate has thresholds for [opensrm-bc5a].
+
+    Refused rather than read as ``standard``: a typo would otherwise gate a
+    critical service on standard thresholds.
+    """
+
+
+class EvidenceUnavailable(Exception):
+    """The gate could not evaluate: no reading for the service, or none fresh.
+
+    "Could not decide" is its own outcome, never folded into APPROVED
+    [opensrm-ju45]. ``reason`` is one sentence for the operator;
+    ``stale_slos`` names the SLOs whose newest reading was too old.
+    """
+
+    def __init__(self, reason: str, stale_slos: list[str] | None = None) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.stale_slos = stale_slos or []
+
+
+def resolve_tier(tier: str) -> str:
+    """The canonical tier for ``tier`` (``tier-1`` reads as ``critical``).
+
+    Raises UnknownTierError for anything else, the known tiers named.
+    """
+    try:
+        canonical = normalize_tier(tier)
+    except (ValueError, AttributeError) as e:
+        raise UnknownTierError(
+            f"Unknown tier {tier!r}; known tiers: {', '.join(TIER_NAMES)}"
+        ) from e
+    if canonical not in THRESHOLDS:
+        raise UnknownTierError(
+            f"Unknown tier {tier!r}; known tiers: {', '.join(TIER_NAMES)}"
+        )
+    return canonical
 
 
 def check_deploy(
@@ -47,57 +98,127 @@ def check_deploy(
     tier: str,
     store: AssessmentStore,
     policy: GatePolicy | None = None,
+    *,
+    now: datetime | None = None,
+    max_evidence_age: float = DEFAULT_MAX_EVIDENCE_AGE_SECONDS,
+    allow_missing_evidence: bool = False,
 ) -> GateCheckResult:
     """Check if deployment should be allowed based on assessment data.
 
-    Reads recent slo_status assessments for the service, computes
-    aggregate budget consumption, and applies tier thresholds.
+    Reads the newest slo_status reading of each SLO of the service. A
+    reading older than ``max_evidence_age`` seconds is stale. The decision
+    is taken on the fresh readings, by the SLO that has spent the most
+    budget: one exhausted SLO blocks, whatever the others hold
+    [opensrm-bc5a].
 
     Args:
         service: Service name
-        tier: Service tier (critical, standard, low)
+        tier: Service tier (critical, high, standard, low, or a tier-N alias)
         store: Assessment store with slo_status assessments
         policy: Optional custom GatePolicy to override tier defaults
+        now: The time readings are aged against (default: now, UTC)
+        max_evidence_age: Seconds a reading counts as evidence
+        allow_missing_evidence: With no fresh reading, return WARNING
+            instead of raising EvidenceUnavailable
 
     Returns:
-        GateCheckResult with APPROVED/WARNING/BLOCKED decision
+        GateCheckResult with APPROVED/WARNING/BLOCKED decision. Some SLOs
+        stale beside fresh ones make the result at least WARNING, the
+        stale ones named.
+
+    Raises:
+        UnknownTierError: ``tier`` is not a known tier.
+        EvidenceUnavailable: no reading for the service, or none fresh,
+            and ``allow_missing_evidence`` is off.
     """
-    # Get recent slo_status assessments for this service
-    assessments = store.query(
-        AssessmentFilter(service=service, kind="slo_status")
-    )
-
-    if not assessments:
-        return GateCheckResult(
-            service=service,
-            tier=tier,
-            result=GateResult.APPROVED,
-            budget_remaining_pct=100.0,
-            warning_threshold=_get_warning_threshold(tier, policy),
-            blocking_threshold=_get_blocking_threshold(tier, policy),
-            message="No SLO assessments found — gate approved by default",
-            recommendations=[],
-            slo_count=0,
-        )
-
-    # Compute aggregate budget consumption from latest assessments per SLO
-    latest_by_slo: dict[str, dict[str, Any]] = {}
-    for a in assessments:
-        slo_name = a.data.get("slo_name", "unknown")
-        if slo_name not in latest_by_slo:
-            latest_by_slo[slo_name] = a.data
-
-    consumed_values = [
-        d.get("percent_consumed", 0.0)
-        for d in latest_by_slo.values()
-        if d.get("percent_consumed") is not None
-    ]
-
-    # Get thresholds
+    tier = resolve_tier(tier)
+    if now is None:
+        now = datetime.now(UTC)
     warning_threshold = _get_warning_threshold(tier, policy)
     blocking_threshold = _get_blocking_threshold(tier, policy)
 
-    if not consumed_values:
+    # Newest reading per SLO (the store answers newest first).
+    assessments = store.query(
+        AssessmentFilter(service=service, kind="slo_status")
+    )
+    newest_by_slo: dict[str, Assessment] = {}
+    for a in assessments:
+        newest_by_slo.setdefault(a.data.get("slo_name", "unknown"), a)
+
+    cutoff = now - timedelta(seconds=max_evidence_age)
+    latest_by_slo = {
+        name: a.data for name, a in newest_by_slo.items() if _as_utc(a.created_at) >= cutoff
+    }
+    stale_slos = sorted(name for name in newest_by_slo if name not in latest_by_slo)
+
+    if not latest_by_slo:
+        reason = (
+            f"No fresh SLO reading for {service}: the newest of "
+            f"{len(stale_slos)} SLO{'s' if len(stale_slos) != 1 else ''} is older "
+            f"than {max_evidence_age:g}s"
+            if stale_slos
+            else f"No SLO readings for {service}"
+        )
+        if not allow_missing_evidence:
+            raise EvidenceUnavailable(reason, stale_slos)
+        return GateCheckResult(
+            service=service,
+            tier=tier,
+            result=GateResult.WARNING,
+            budget_remaining_pct=None,
+            warning_threshold=warning_threshold,
+            blocking_threshold=blocking_threshold,
+            message=f"{reason}; allowed by --allow-missing-evidence",
+            recommendations=[NO_EVIDENCE_HINT],
+            slo_count=0,
+            stale_slos=stale_slos,
+        )
+
+    result = _decide(service, tier, policy, latest_by_slo, warning_threshold, blocking_threshold)
+    result.stale_slos = stale_slos
+    if stale_slos:
+        stale_note = (
+            f"no reading newer than {max_evidence_age:g}s for "
+            f"{', '.join(stale_slos)}"
+        )
+        result.message = f"{result.message}; {stale_note}"
+        result.recommendations.append(
+            "Check that nthlayer-workers is collecting these SLOs, "
+            "or that they were removed from the manifest on purpose"
+        )
+        if result.result == GateResult.APPROVED:
+            result.result = GateResult.WARNING
+    return result
+
+
+NO_EVIDENCE_HINT = (
+    "Check that nthlayer-workers serve is running and collecting this "
+    "service's SLOs, and that the service name matches its manifest"
+)
+
+
+def _as_utc(ts: datetime) -> datetime:
+    """A reading's time, aware. A naive time is read as UTC, the time
+    every NthLayer producer writes."""
+    return ts if ts.tzinfo is not None else ts.replace(tzinfo=UTC)
+
+
+def _decide(
+    service: str,
+    tier: str,
+    policy: GatePolicy | None,
+    latest_by_slo: dict[str, dict[str, Any]],
+    warning_threshold: float,
+    blocking_threshold: float | None,
+) -> GateCheckResult:
+    """The decision from fresh readings: the most-spent budget decides."""
+    consumed = {
+        name: d["percent_consumed"]
+        for name, d in latest_by_slo.items()
+        if d.get("percent_consumed") is not None
+    }
+
+    if not consumed:
         # Readings exist, and none of them carries a budget: every SLO is
         # NO_DATA, ERROR or not evaluable. That is not a healthy budget, so
         # it is not APPROVED; nor is it evidence of a spent one, so it does
@@ -127,14 +248,16 @@ def check_deploy(
             slo_count=count,
         )
 
-    avg_consumed = sum(consumed_values) / len(consumed_values)
+    # The most-spent SLO decides; ties go to the first name, so the
+    # message is the same on every run.
+    worst_slo = max(sorted(consumed), key=lambda name: consumed[name])
+    budget_remaining_pct = max(0.0, 100.0 - consumed[worst_slo])
 
-    budget_remaining_pct = max(0.0, 100.0 - avg_consumed)
-
-    # Evaluate gate
     result, message, recommendations = _evaluate_thresholds(
         budget_remaining_pct, warning_threshold, blocking_threshold, tier, policy
     )
+    if len(latest_by_slo) > 1:
+        message = f"{message} (SLO {worst_slo}, the most spent of {len(latest_by_slo)})"
 
     return GateCheckResult(
         service=service,
@@ -146,6 +269,7 @@ def check_deploy(
         message=message,
         recommendations=recommendations,
         slo_count=len(latest_by_slo),
+        worst_slo=worst_slo,
     )
 
 
@@ -153,7 +277,7 @@ def _get_warning_threshold(tier: str, policy: GatePolicy | None) -> float:
     """Get warning threshold from policy or tier defaults."""
     if policy and policy.warning is not None:
         return policy.warning
-    defaults = THRESHOLDS.get(tier, THRESHOLDS["standard"])
+    defaults = THRESHOLDS[tier]
     return defaults.get("warning") or 20.0
 
 
@@ -161,7 +285,7 @@ def _get_blocking_threshold(tier: str, policy: GatePolicy | None) -> float | Non
     """Get blocking threshold from policy or tier defaults."""
     if policy and policy.blocking is not None:
         return policy.blocking
-    defaults = THRESHOLDS.get(tier, THRESHOLDS["standard"])
+    defaults = THRESHOLDS[tier]
     return defaults.get("blocking")
 
 

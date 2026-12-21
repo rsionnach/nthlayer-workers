@@ -27,7 +27,7 @@ Deterministic runtime infrastructure — SLO assessment, drift detection, topolo
 | `observe.drift` | 1800 s | `drift_signal` assessments per (service, tier, slo, window) |
 | `observe.topology` | 86400 s | `dependency_graph` assessment with blast-radius analysis |
 
-Also ships a CLI-only **deploy gate**: `nthlayer-workers gate --service X` resolves the service tier, fetches the latest `slo_status`, runs `check_deploy()`, and submits a `deploy_gate` assessment. Exit codes: 0=APPROVED/WARNING, 1=eval error, 2=BLOCKED.
+Also ships a CLI-only **deploy gate**: `nthlayer-workers gate --service X` resolves the service tier, fetches the latest `slo_status`, runs `check_deploy()`, and submits a `deploy_gate` assessment. Exit codes: 0=APPROVED/WARNING, 1=could not evaluate (core unreachable, unknown tier, or no SLO reading newer than `--max-evidence-age`, default 180 s), 2=BLOCKED. The most-spent SLO decides. See `docs/upgrading-6.0.md`.
 
 ### measure
 
@@ -92,7 +92,7 @@ nthlayer-workers serve \
 
 # Deploy gate (CLI-only in v1.5)
 nthlayer-workers gate --service payment-api [--tier critical] [--commit-sha SHA] \
-  [--core-url http://localhost:8000]
+  [--core-url http://localhost:8000] [--max-evidence-age 180] [--allow-missing-evidence]
 
 # Print version
 nthlayer-workers -V

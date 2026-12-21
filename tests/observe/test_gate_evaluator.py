@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+import dataclasses
+from datetime import UTC, datetime, timedelta
+
 import pytest
 from nthlayer_common.gate_models import GatePolicy, GateResult
+from nthlayer_common.tiers import TIER_CONFIGS, VALID_TIERS
 
 from nthlayer_workers.observe.assessment import create
-from nthlayer_workers.observe.gate.evaluator import check_deploy
+from nthlayer_workers.observe.gate.evaluator import (
+    DEFAULT_MAX_EVIDENCE_AGE_SECONDS,
+    EvidenceUnavailable,
+    UnknownTierError,
+    check_deploy,
+)
 from nthlayer_workers.observe.store import MemoryAssessmentStore
 
 
@@ -43,21 +52,15 @@ class TestCheckDeploy:
         assert result.result == GateResult.BLOCKED
         assert result.budget_remaining_pct == 8.0
 
-    def test_approved_no_assessments(self):
-        store = MemoryAssessmentStore()
-        result = check_deploy("svc", "standard", store)
-        assert result.result == GateResult.APPROVED
-        assert result.slo_count == 0
-
-    def test_multiple_slos_averaged(self):
+    def test_multiple_slos_the_most_spent_decides(self):
         store = _make_store_with_assessments("svc", [
             {"slo_name": "availability", "percent_consumed": 30.0},
             {"slo_name": "latency", "percent_consumed": 70.0},
         ])
         result = check_deploy("svc", "standard", store)
-        # Average: 50%, remaining: 50% — above warning threshold (20%)
-        assert result.budget_remaining_pct == 50.0
-        assert result.slo_count == 2
+        # latency has 30% left, above the warning threshold (20%).
+        assert (result.result, result.budget_remaining_pct) == (GateResult.APPROVED, 30.0)
+        assert (result.worst_slo, result.slo_count) == ("latency", 2)
 
     def test_custom_policy_warning_threshold(self):
         store = _make_store_with_assessments("svc", [
@@ -187,6 +190,200 @@ class TestCheckDeploy:
         assert result.budget_remaining_pct == 0.0
 
 
+NOW = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
+
+
+def _reading(slo_name: str, age_seconds: float, **data) -> object:
+    """A slo_status reading as the collector creates it, taken age_seconds before NOW."""
+    a = create("slo_status", "svc", {"slo_name": slo_name, **data})
+    return dataclasses.replace(a, created_at=NOW - timedelta(seconds=age_seconds))
+
+
+def _store(*readings) -> MemoryAssessmentStore:
+    store = MemoryAssessmentStore()
+    for r in readings:
+        store.put(r)
+    return store
+
+
+class TestMissingOrStaleEvidence:
+    """No reading, or none fresh, is "could not evaluate" [opensrm-ju45]."""
+
+    def test_no_reading_cannot_be_evaluated(self):
+        with pytest.raises(EvidenceUnavailable) as exc:
+            check_deploy("svc", "standard", MemoryAssessmentStore(), now=NOW)
+        assert exc.value.stale_slos == []
+
+    def test_a_typod_service_cannot_be_evaluated(self):
+        store = _store(_reading("availability", 10, percent_consumed=20.0))
+        with pytest.raises(EvidenceUnavailable):
+            check_deploy("sv", "standard", store, now=NOW)
+
+    def test_only_stale_readings_cannot_be_evaluated(self):
+        store = _store(
+            _reading("availability", 181, percent_consumed=20.0),
+            _reading("latency", 3600, percent_consumed=99.0),
+        )
+        with pytest.raises(EvidenceUnavailable) as exc:
+            check_deploy("svc", "standard", store, now=NOW)
+        assert exc.value.stale_slos == ["availability", "latency"]
+
+    def test_the_default_age_is_three_collect_intervals(self):
+        assert DEFAULT_MAX_EVIDENCE_AGE_SECONDS == 180.0
+
+    def test_a_reading_exactly_at_the_age_still_counts(self):
+        store = _store(_reading("availability", 180, percent_consumed=20.0))
+        result = check_deploy("svc", "standard", store, now=NOW)
+        assert result.result == GateResult.APPROVED
+
+    def test_the_age_is_configurable(self):
+        store = _store(_reading("availability", 600, percent_consumed=20.0))
+        with pytest.raises(EvidenceUnavailable):
+            check_deploy("svc", "standard", store, now=NOW, max_evidence_age=599)
+        result = check_deploy("svc", "standard", store, now=NOW, max_evidence_age=600)
+        assert result.result == GateResult.APPROVED
+
+    def test_a_newer_stale_reading_hides_no_older_one(self):
+        """Only an SLO's newest reading counts: a fresh healthy one wins over
+        an older exhausted one, and an old one never revives a stale SLO."""
+        store = _store(
+            _reading("availability", 3600, percent_consumed=100.0),
+            _reading("availability", 5, percent_consumed=10.0),
+        )
+        result = check_deploy("svc", "critical", store, now=NOW)
+        assert (result.result, result.stale_slos) == (GateResult.APPROVED, [])
+
+    def test_allow_missing_evidence_warns_and_says_so(self):
+        result = check_deploy(
+            "svc", "standard", MemoryAssessmentStore(), now=NOW,
+            allow_missing_evidence=True,
+        )
+        assert (result.result, result.budget_remaining_pct, result.slo_count) == (
+            GateResult.WARNING, None, 0,
+        )
+        assert "--allow-missing-evidence" in result.message
+
+    def test_allow_missing_evidence_names_the_stale_slos(self):
+        store = _store(_reading("availability", 900, percent_consumed=100.0))
+        result = check_deploy(
+            "svc", "critical", store, now=NOW, allow_missing_evidence=True,
+        )
+        assert (result.result, result.stale_slos) == (GateResult.WARNING, ["availability"])
+
+    def test_allow_missing_evidence_does_not_soften_fresh_evidence(self):
+        store = _store(_reading("availability", 5, percent_consumed=100.0))
+        result = check_deploy(
+            "svc", "critical", store, now=NOW, allow_missing_evidence=True,
+        )
+        assert result.result == GateResult.BLOCKED
+
+    def test_a_stale_slo_beside_fresh_ones_turns_approved_into_warning(self):
+        store = _store(
+            _reading("availability", 5, percent_consumed=10.0),
+            _reading("latency", 900, percent_consumed=10.0),
+        )
+        result = check_deploy("svc", "standard", store, now=NOW)
+        assert (result.result, result.stale_slos, result.slo_count) == (
+            GateResult.WARNING, ["latency"], 1,
+        )
+
+    def test_a_stale_slo_does_not_decide_a_block(self):
+        """A removed SLO's last, exhausted reading must not block for the
+        whole retention period; it is named instead."""
+        store = _store(
+            _reading("availability", 5, percent_consumed=10.0),
+            _reading("removed", 900, percent_consumed=100.0),
+        )
+        result = check_deploy("svc", "critical", store, now=NOW)
+        assert (result.result, result.worst_slo) == (GateResult.WARNING, "availability")
+
+    def test_a_stale_slo_does_not_soften_a_fresh_block(self):
+        store = _store(
+            _reading("availability", 5, percent_consumed=100.0),
+            _reading("latency", 900, percent_consumed=0.0),
+        )
+        result = check_deploy("svc", "critical", store, now=NOW)
+        assert result.result == GateResult.BLOCKED
+
+    def test_a_naive_reading_time_is_read_as_utc(self):
+        reading = _reading("availability", 5, percent_consumed=10.0)
+        naive = dataclasses.replace(reading, created_at=reading.created_at.replace(tzinfo=None))
+        result = check_deploy("svc", "standard", _store(naive), now=NOW)
+        assert result.result == GateResult.APPROVED
+
+    def test_a_reading_from_a_clock_ahead_counts_as_fresh(self):
+        store = _store(_reading("availability", -30, percent_consumed=10.0))
+        assert check_deploy("svc", "standard", store, now=NOW).result == GateResult.APPROVED
+
+
+class TestWorstSloDecides:
+    """One exhausted SLO blocks, whatever the others hold [opensrm-bc5a]."""
+
+    def test_a_spent_slo_blocks_where_the_average_approved(self):
+        # Averaged, 95% + 40% consumed left 32.5%: APPROVED on critical.
+        store = _store(
+            _reading("availability", 5, percent_consumed=95.0),
+            _reading("latency", 5, percent_consumed=40.0),
+        )
+        result = check_deploy("svc", "critical", store, now=NOW)
+        assert (result.result, result.worst_slo) == (GateResult.BLOCKED, "availability")
+        assert result.budget_remaining_pct == pytest.approx(5.0)
+
+    def test_one_exhausted_slo_blocks_beside_healthy_ones(self):
+        store = _store(
+            _reading("availability", 5, percent_consumed=100.0),
+            _reading("latency", 5, percent_consumed=0.0),
+            _reading("freshness", 5, percent_consumed=0.0),
+        )
+        result = check_deploy("svc", "critical", store, now=NOW)
+        assert (result.result, result.budget_remaining_pct, result.worst_slo) == (
+            GateResult.BLOCKED, 0.0, "availability",
+        )
+        assert "availability" in result.message
+
+    def test_a_tie_names_the_same_slo_every_run(self):
+        store = _store(
+            _reading("zeta", 5, percent_consumed=50.0),
+            _reading("alpha", 5, percent_consumed=50.0),
+        )
+        assert check_deploy("svc", "standard", store, now=NOW).worst_slo == "alpha"
+
+    def test_overspent_budget_floors_at_zero(self):
+        store = _store(_reading("availability", 5, percent_consumed=250.0))
+        result = check_deploy("svc", "critical", store, now=NOW)
+        assert (result.result, result.budget_remaining_pct) == (GateResult.BLOCKED, 0.0)
+
+
+class TestTier:
+    """An unknown tier is refused, not read as standard [opensrm-bc5a]."""
+
+    @pytest.mark.parametrize("tier", ["gold", "", "tier-4", "tier1"])
+    def test_an_unknown_tier_is_refused(self, tier):
+        store = _store(_reading("availability", 5, percent_consumed=10.0))
+        with pytest.raises(UnknownTierError):
+            check_deploy("svc", tier, store, now=NOW)
+
+    def test_tier_case_is_folded_as_common_folds_it(self):
+        store = _store(_reading("availability", 5, percent_consumed=10.0))
+        assert check_deploy("svc", "Critical", store, now=NOW).tier == "critical"
+
+    def test_the_tier_is_refused_before_evidence_is_read(self):
+        with pytest.raises(UnknownTierError):
+            check_deploy("svc", "gold", MemoryAssessmentStore(), now=NOW)
+
+    @pytest.mark.parametrize("tier", sorted(VALID_TIERS))
+    def test_every_tier_a_manifest_may_declare_is_accepted(self, tier):
+        """The manifest model accepts VALID_TIERS, legacy tier-N aliases
+        included; tier-1 used to fall back to standard thresholds."""
+        store = _store(_reading("availability", 5, percent_consumed=10.0))
+        assert check_deploy("svc", tier, store, now=NOW).tier in TIER_CONFIGS
+
+    def test_tier_1_gets_critical_thresholds(self):
+        store = _store(_reading("availability", 5, percent_consumed=92.0))
+        result = check_deploy("svc", "tier-1", store, now=NOW)
+        assert (result.tier, result.result) == ("critical", GateResult.BLOCKED)
+
+
 class TestCheckDeployCLI:
     def test_check_deploy_help(self, capsys):
         from nthlayer_workers.observe.cli import main
@@ -229,3 +426,25 @@ class TestCheckDeployCLI:
         assert generate_summaries(gate).technical == (
             "svc deploy gate: WARNING. Budget remaining: unknown. No budget data for 1 SLO"
         )
+
+    def test_check_deploy_with_no_reading_cannot_evaluate_and_stores_no_gate(
+        self, tmp_path, capsys,
+    ):
+        """The legacy CLI fails closed too: exit 1, COULD_NOT_EVALUATE, and
+        no deploy_gate assessment in the store [opensrm-ju45]."""
+        import json
+
+        from nthlayer_workers.observe.cli import main
+        from nthlayer_workers.observe.sqlite_store import SQLiteAssessmentStore
+        from nthlayer_workers.observe.store import AssessmentFilter
+
+        db = tmp_path / "assessments.db"
+        with SQLiteAssessmentStore(str(db)):
+            pass
+
+        exit_code = main(["check-deploy", "--service", "svc", "--store", str(db)])
+
+        assert exit_code == 1
+        assert json.loads(capsys.readouterr().out)["decision"] == "COULD_NOT_EVALUATE"
+        with SQLiteAssessmentStore(str(db)) as store:
+            assert store.query(AssessmentFilter(kind="deploy_gate")) == []

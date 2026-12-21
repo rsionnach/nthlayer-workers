@@ -23,6 +23,21 @@ def _seconds(value: str) -> float:
     return seconds
 
 
+def _evidence_age(value: str) -> float:
+    """argparse type: seconds above 0, up to 30 days [opensrm-ju45].
+
+    Zero would refuse every reading; the ceiling keeps the cutoff's
+    datetime arithmetic in range.
+    """
+    seconds = float(value)
+    if not math.isfinite(seconds) or not 0 < seconds <= _MAX_CHANGE_WINDOW_SECONDS:
+        raise argparse.ArgumentTypeError(
+            f"must be a number of seconds above 0, up to {_MAX_CHANGE_WINDOW_SECONDS}, "
+            f"got {value!r}"
+        )
+    return seconds
+
+
 def build_parser() -> argparse.ArgumentParser:
     """The ``nthlayer-workers`` argument parser (separate so tests can parse)."""
     parser = argparse.ArgumentParser(description="NthLayer workers")
@@ -85,6 +100,14 @@ def build_parser() -> argparse.ArgumentParser:
     gate_parser.add_argument("--commit-sha", default=None, help="Commit SHA (informational)")
     gate_parser.add_argument("--core-url", default="http://localhost:8000",
                              help="Core API URL (default: http://localhost:8000)")
+    gate_parser.add_argument("--max-evidence-age", type=_evidence_age,
+                             default=None, metavar="SECONDS",
+                             help="A reading older than this is not evidence; with none "
+                                  "newer, the gate cannot evaluate and exits 1 "
+                                  "(default: 180, three collect intervals)")
+    gate_parser.add_argument("--allow-missing-evidence", action="store_true",
+                             help="With no fresh reading, answer WARNING (exit 0) instead "
+                                  "of exit 1; the JSON decision records that it was used")
 
     return parser
 
@@ -195,7 +218,11 @@ def _run_gate(args: argparse.Namespace) -> int:
 
     Exit codes:
         0 = APPROVED or WARNING (deploy allowed; WARNING text on stderr)
-        1 = evaluation error (couldn't evaluate; deploy scripts decide)
+        1 = could not evaluate: core unreachable, an unknown tier, or no
+            fresh SLO reading for the service (no reading newer than
+            --max-evidence-age) [opensrm-ju45, opensrm-bc5a]. Deploy
+            scripts decide; --allow-missing-evidence turns the missing
+            evidence case into WARNING.
         2 = BLOCKED (do not deploy)
     """
     return asyncio.run(_gate_async(args))
@@ -208,7 +235,13 @@ async def _gate_async(args: argparse.Namespace) -> int:
     from nthlayer_common.api_client import CoreAPIClient
 
     from nthlayer_workers.observe.assessment import create, from_dict, to_dict
-    from nthlayer_workers.observe.gate.evaluator import check_deploy
+    from nthlayer_workers.observe.gate.evaluator import (
+        DEFAULT_MAX_EVIDENCE_AGE_SECONDS,
+        NO_EVIDENCE_HINT,
+        EvidenceUnavailable,
+        UnknownTierError,
+        check_deploy,
+    )
     from nthlayer_workers.observe.store import MemoryAssessmentStore
 
     client = CoreAPIClient(base_url=args.core_url)
@@ -224,7 +257,11 @@ async def _gate_async(args: argparse.Namespace) -> int:
             if not isinstance(manifest_result.data, dict):
                 print(f"Error: malformed manifest response for {args.service}", file=sys.stderr)
                 return 1
-            tier = manifest_result.data.get("tier", "standard")
+            tier = manifest_result.data.get("tier")
+            if not isinstance(tier, str) or not tier:
+                print(f"Error: the manifest for {args.service} names no tier; "
+                      "pass --tier", file=sys.stderr)
+                return 1
 
         # 2. Fetch SLO assessments from core into a MemoryAssessmentStore
         #    Single fetch — used by both check_deploy and parent_ids extraction.
@@ -241,7 +278,32 @@ async def _gate_async(args: argparse.Namespace) -> int:
             slo_ids.append(a.id)
 
         # 3. Evaluate gate
-        result = check_deploy(args.service, tier, store)
+        try:
+            result = check_deploy(
+                args.service, tier, store,
+                max_evidence_age=(
+                    DEFAULT_MAX_EVIDENCE_AGE_SECONDS if args.max_evidence_age is None
+                    else args.max_evidence_age
+                ),
+                allow_missing_evidence=args.allow_missing_evidence,
+            )
+        except UnknownTierError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            return 1
+        except EvidenceUnavailable as e:
+            # Not a gate decision, so no deploy_gate assessment is written.
+            print(json.dumps({
+                "service": args.service,
+                "decision": "COULD_NOT_EVALUATE",
+                "message": e.reason,
+                "stale_slos": e.stale_slos,
+                "recommendations": [
+                    NO_EVIDENCE_HINT,
+                    "--allow-missing-evidence deploys with a warning instead",
+                ],
+            }, indent=2))
+            print(f"Error: could not evaluate: {e.reason}", file=sys.stderr)
+            return 1
 
         # 4. Submit deploy_gate assessment to core
         assessment = create("deploy_gate", args.service, {
@@ -254,6 +316,7 @@ async def _gate_async(args: argparse.Namespace) -> int:
             "reasons": [result.message] + result.recommendations,
             "commit_sha": args.commit_sha,
             "parent_ids": slo_ids,
+            **({"allow_missing_evidence": True} if args.allow_missing_evidence else {}),
         })
         from nthlayer_common.cloudevents import wrap_assessment
         await client.submit_assessment(
@@ -269,9 +332,13 @@ async def _gate_async(args: argparse.Namespace) -> int:
                 None if result.budget_remaining_pct is None
                 else round(result.budget_remaining_pct, 1)
             ),
+            "worst_slo": result.worst_slo,
+            "stale_slos": result.stale_slos,
             "message": result.message,
             "recommendations": result.recommendations,
         }
+        if args.allow_missing_evidence:
+            output["allow_missing_evidence"] = True
         print(json.dumps(output, indent=2))
 
         if result.result.name == "BLOCKED":

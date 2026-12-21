@@ -47,8 +47,8 @@ nthlayer-workers serve \
 # CLI-only deploy gate (no HTTP API in v1.5)
 nthlayer-workers gate \
   --service <svc> [--tier critical] [--commit-sha <sha>] \
-  --core-url http://localhost:8000
-# Exit codes: 0=APPROVED/WARNING, 1=eval error, 2=BLOCKED.
+  --core-url http://localhost:8000 [--max-evidence-age 180] [--allow-missing-evidence]
+# Exit codes: 0=APPROVED/WARNING, 1=could not evaluate, 2=BLOCKED.
 
 # Per-module CLIs still exist for the legacy paths:
 nthlayer-observe --help

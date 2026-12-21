@@ -603,7 +603,10 @@ async def test_a_service_with_no_budget_series_gets_a_warning_gate(tmp_path):
     assert old_result.status == "EXHAUSTED"
     (old,) = results_to_assessments([old_result], "search-api")
     store.put(dataclasses.replace(old, created_at=old.created_at - timedelta(hours=1)))
-    assert check_deploy("search-api", "critical", store).result == GateResult.BLOCKED
+    # Fresh enough to decide while it was the newest reading.
+    assert check_deploy(
+        "search-api", "critical", store, max_evidence_age=7200
+    ).result == GateResult.BLOCKED
 
     results, _ = await _collect(list(slos.values()), {})
     for assessment in results_to_assessments(results, "search-api"):

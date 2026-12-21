@@ -74,13 +74,19 @@ outcome, retrospective), `--expiry-threshold-days=7`,
 `--min-resolution-age-hours=1`, `--retrospective-quiet-minutes=10`,
 `--retrospective-max-age-hours=24`, `--tempo-endpoint`.
 
-`gate --service X [--tier critical] [--commit-sha Y] [--core-url]`:
+`gate --service X [--tier critical] [--commit-sha Y] [--core-url]
+[--max-evidence-age 180] [--allow-missing-evidence]`:
 CLI-only deploy gate, no HTTP API in v1.5. Exit codes:
-0 = APPROVED/WARNING, 1 = eval error, 2 = BLOCKED.
+0 = APPROVED/WARNING, 1 = could not evaluate, 2 = BLOCKED.
 
-Gate flow: resolve tier from manifest → fetch slo_status →
-`MemoryAssessmentStore` → `check_deploy()` → submit `deploy_gate`
-assessment with `parent_ids=slo_ids`.
+Gate flow: resolve tier from manifest (normalized; unknown or missing →
+exit 1) → fetch slo_status → `MemoryAssessmentStore` → `check_deploy()` →
+submit `deploy_gate` assessment with `parent_ids=slo_ids`. `check_deploy`
+fails closed (6.0, opensrm-ju45/bc5a): no reading newer than
+`max_evidence_age` raises `EvidenceUnavailable` (exit 1, nothing submitted)
+unless `--allow-missing-evidence`; the most-spent fresh SLO decides; a stale
+SLO beside fresh ones makes the result at least WARNING. See
+`docs/upgrading-6.0.md`.
 
 Serve registers (and the intervals are tunable per the flags above):
 
