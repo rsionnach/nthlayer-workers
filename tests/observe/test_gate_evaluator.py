@@ -192,13 +192,6 @@ class TestCheckDeploy:
 
 NOW = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
 
-# The tiers a manifest may declare (common's model checks VALID_TIERS). A
-# shrunk set would silently drop parametrize cases, so it is pinned here.
-MANIFEST_TIERS = sorted(VALID_TIERS)
-assert MANIFEST_TIERS == [
-    "critical", "high", "low", "standard", "tier-1", "tier-2", "tier-3",
-], MANIFEST_TIERS
-
 
 def _reading(slo_name: str, age_seconds: float, **data) -> object:
     """A slo_status reading as the collector creates it, taken age_seconds before NOW."""
@@ -378,7 +371,16 @@ class TestTier:
         with pytest.raises(UnknownTierError):
             check_deploy("svc", "gold", MemoryAssessmentStore(), now=NOW)
 
-    @pytest.mark.parametrize("tier", MANIFEST_TIERS)
+    def test_the_tiers_below_are_every_tier_a_manifest_may_declare(self):
+        """The parametrize list below is literal so its cases cannot shrink;
+        this pins it to common's VALID_TIERS, which the manifest model checks."""
+        assert sorted(VALID_TIERS) == [
+            "critical", "high", "low", "standard", "tier-1", "tier-2", "tier-3",
+        ]
+
+    @pytest.mark.parametrize("tier", [
+        "critical", "high", "low", "standard", "tier-1", "tier-2", "tier-3",
+    ])
     def test_every_tier_a_manifest_may_declare_is_accepted(self, tier):
         """The manifest model accepts VALID_TIERS, legacy tier-N aliases
         included; tier-1 used to fall back to standard thresholds."""
