@@ -6,6 +6,27 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [6.0.0](https://github.com/rsionnach/nthlayer-workers/compare/v5.7.1...v6.0.0) (2026-12-21)
+
+
+### ⚠ BREAKING CHANGES
+
+* nthlayer-workers gate exits 1 where it used to approve: no reading, stale readings, unknown or missing tier. See docs/upgrading-6.0.md.
+
+### Features
+
+* deploy gate fails closed · opensrm-uovq (ju45, bc5a) ([a58acce](https://github.com/rsionnach/nthlayer-workers/commit/a58acce425a23082caa0ccfd66c69136c165d19f))
+
+
+### Code Refactoring
+
+* gate hint above its use, sorted exports · opensrm-uovq ([e0af42f](https://github.com/rsionnach/nthlayer-workers/commit/e0af42fbe2ffc23c51f0d4ea9152f849b480d5fa))
+
+
+### Documentation
+
+* high-tier row in the 6.0 guide, floor rationale · opensrm-uovq ([eb3394e](https://github.com/rsionnach/nthlayer-workers/commit/eb3394e1097a81d5327902ecc0b8c6f63707e81f))
+
 ## [5.7.1](https://github.com/rsionnach/nthlayer-workers/compare/v5.7.0...v5.7.1) (2026-12-20)
 
 
