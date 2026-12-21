@@ -52,6 +52,13 @@ class GateCheckResult:
 #: three default collect intervals (60 s) [opensrm-ju45, decisions/fail-closed.md].
 DEFAULT_MAX_EVIDENCE_AGE_SECONDS = 180.0
 
+#: What an operator checks first when the gate has no fresh reading.
+NO_EVIDENCE_HINT = (
+    "Check that nthlayer-workers serve is running and collecting this "
+    "service's SLOs, and that the service name matches its manifest"
+)
+
+
 
 class UnknownTierError(ValueError):
     """The tier names no tier the gate has thresholds for [opensrm-bc5a].
@@ -189,12 +196,6 @@ def check_deploy(
         if result.result == GateResult.APPROVED:
             result.result = GateResult.WARNING
     return result
-
-
-NO_EVIDENCE_HINT = (
-    "Check that nthlayer-workers serve is running and collecting this "
-    "service's SLOs, and that the service name matches its manifest"
-)
 
 
 def _as_utc(ts: datetime) -> datetime:
