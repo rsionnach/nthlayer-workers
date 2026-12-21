@@ -9,6 +9,8 @@ core API (see decisions/legacy-cli-maintenance-mode.md).
 from __future__ import annotations
 
 import argparse
+import json
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -23,6 +25,8 @@ def gate_args():
         tier="critical",
         commit_sha="abc1234",
         core_url="http://core:8000",
+        max_evidence_age=None,
+        allow_missing_evidence=False,
     )
 
 
@@ -33,13 +37,18 @@ def _make_manifest_response():
     )
 
 
-def _make_slo_assessment_dict(slo_name: str, percent_consumed: float, status: str):
-    """Shape matches what get_assessments would return for a slo_status assessment."""
+def _make_slo_assessment_dict(
+    slo_name: str, percent_consumed: float, status: str, age_seconds: float = 10.0,
+):
+    """Shape matches what get_assessments would return for a slo_status
+    assessment: the record observe posted, its created_at the producer's
+    isoformat(), age_seconds before the gate runs."""
+    created_at = datetime.now(UTC) - timedelta(seconds=age_seconds)
     return {
         "id": f"asm-{slo_name}-001",
         "kind": "slo_status",
         "service": "fraud-detect",
-        "created_at": "2026-05-08T12:00:00+00:00",
+        "created_at": created_at.isoformat(),
         "producer": "nthlayer-observe",
         "data": {
             "slo_name": slo_name,
@@ -207,3 +216,141 @@ class TestGateCLISubmitsAssessment:
         # Both slo_status assessments are wired as parents for lineage.
         assert "asm-availability-001" in parent_ids
         assert "asm-latency-001" in parent_ids
+
+
+def _client(manifest=None, readings=()):
+    client = AsyncMock()
+    client.get_manifest = AsyncMock(return_value=manifest or _make_manifest_response())
+    client.get_assessments = AsyncMock(return_value=APIResult(
+        ok=True, status_code=200, data=list(readings),
+    ))
+    client.submit_assessment = AsyncMock(
+        return_value=APIResult(ok=True, status_code=201, data={})
+    )
+    return client
+
+
+async def _run(gate_args, client):
+    from nthlayer_workers.cli import _gate_async
+
+    with patch("nthlayer_common.api_client.CoreAPIClient", return_value=client):
+        return await _gate_async(gate_args)
+
+
+def _submitted_data(client) -> dict:
+    (envelope,), _ = client.submit_assessment.await_args
+    return envelope.get("data", envelope).get("data", {})
+
+
+class TestGateFailsClosed:
+    """No fresh evidence is exit 1, could not evaluate [opensrm-ju45]."""
+
+    @pytest.mark.asyncio
+    async def test_no_reading_exits_1_and_records_no_gate_decision(self, gate_args, capsys):
+        exit_code = await _run(gate_args, _client())
+
+        assert exit_code == 1
+        printed = json.loads(capsys.readouterr().out)
+        assert (printed["decision"], printed["stale_slos"]) == ("COULD_NOT_EVALUATE", [])
+        assert "allow_missing_evidence" not in printed
+
+    @pytest.mark.asyncio
+    async def test_no_reading_submits_nothing(self, gate_args):
+        client = _client()
+        assert await _run(gate_args, client) == 1
+        client.submit_assessment.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_stale_reading_exits_1_naming_the_slo(self, gate_args, capsys):
+        reading = _make_slo_assessment_dict("availability", 10.0, "HEALTHY", age_seconds=600)
+        client = _client(readings=[reading])
+
+        assert await _run(gate_args, client) == 1
+        printed = json.loads(capsys.readouterr().out)
+        assert (printed["decision"], printed["stale_slos"]) == (
+            "COULD_NOT_EVALUATE", ["availability"],
+        )
+        client.submit_assessment.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_max_evidence_age_reaches_the_evaluator(self, gate_args):
+        reading = _make_slo_assessment_dict("availability", 10.0, "HEALTHY", age_seconds=600)
+        gate_args.max_evidence_age = 900.0
+        assert await _run(gate_args, _client(readings=[reading])) == 0
+
+    @pytest.mark.asyncio
+    async def test_allow_missing_evidence_warns_exits_0_and_says_so(self, gate_args, capsys):
+        gate_args.allow_missing_evidence = True
+        client = _client()
+
+        assert await _run(gate_args, client) == 0
+        printed = json.loads(capsys.readouterr().out)
+        assert (printed["decision"], printed["allow_missing_evidence"]) == ("WARNING", True)
+        inner = _submitted_data(client)
+        assert (inner["decision"], inner["allow_missing_evidence"]) == ("warning", True)
+
+    @pytest.mark.asyncio
+    async def test_the_most_spent_slo_blocks(self, gate_args, capsys):
+        readings = [
+            _make_slo_assessment_dict("availability", 95.0, "CRITICAL"),
+            _make_slo_assessment_dict("latency", 40.0, "HEALTHY"),
+        ]
+        assert await _run(gate_args, _client(readings=readings)) == 2
+        printed = json.loads(capsys.readouterr().out)
+        assert (printed["decision"], printed["worst_slo"]) == ("BLOCKED", "availability")
+
+
+class TestGateTier:
+    """An unknown or missing tier is exit 1, not standard [opensrm-bc5a]."""
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_tier_flag_exits_1(self, gate_args):
+        gate_args.tier = "gold"
+        client = _client(readings=[_make_slo_assessment_dict("availability", 10.0, "HEALTHY")])
+        assert await _run(gate_args, client) == 1
+        client.submit_assessment.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_manifest_without_a_tier_exits_1(self, gate_args):
+        gate_args.tier = None
+        manifest = APIResult(ok=True, status_code=200, data={"name": "fraud-detect"})
+        client = _client(manifest=manifest)
+        assert await _run(gate_args, client) == 1
+        client.get_assessments.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_manifest_tier_alias_gets_its_thresholds(self, gate_args, capsys):
+        """tier-1 is a tier the manifest model accepts; it used to read as standard."""
+        gate_args.tier = None
+        manifest = APIResult(ok=True, status_code=200,
+                             data={"name": "fraud-detect", "tier": "tier-1"})
+        readings = [_make_slo_assessment_dict("availability", 92.0, "CRITICAL")]
+        assert await _run(gate_args, _client(manifest=manifest, readings=readings)) == 2
+        assert json.loads(capsys.readouterr().out)["tier"] == "critical"
+
+
+class TestGateFlags:
+    """The flags are wired through the real parser."""
+
+    def test_defaults(self):
+        from nthlayer_workers.cli import build_parser
+
+        args = build_parser().parse_args(["gate", "--service", "s"])
+        assert (args.max_evidence_age, args.allow_missing_evidence) == (None, False)
+
+    def test_values_parse(self):
+        from nthlayer_workers.cli import build_parser
+
+        args = build_parser().parse_args([
+            "gate", "--service", "s", "--max-evidence-age", "300",
+            "--allow-missing-evidence",
+        ])
+        assert (args.max_evidence_age, args.allow_missing_evidence) == (300.0, True)
+
+    @pytest.mark.parametrize("value", ["0", "-5", "nan", "inf", "x", str(31 * 24 * 3600)])
+    def test_an_unusable_age_is_refused(self, value):
+        from nthlayer_workers.cli import build_parser
+
+        with pytest.raises(SystemExit) as exc:
+            build_parser().parse_args(["gate", "--service", "s", "--max-evidence-age", value])
+        assert exc.value.code == 2
