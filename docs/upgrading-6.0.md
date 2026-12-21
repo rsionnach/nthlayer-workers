@@ -16,6 +16,7 @@ stop, on purpose, in three cases.
 | unknown tier (`--tier gold`) | standard thresholds | exit 1, the known tiers named (opensrm-bc5a) |
 | tier alias `tier-1`/`tier-2`/`tier-3` from the manifest | standard thresholds | critical, standard and low thresholds |
 | manifest with no tier | standard thresholds | exit 1; pass `--tier` |
+| tier `high` | standard thresholds (common 6.0 had no `high` row) | high thresholds: warning at 20% left, blocked at 5% (common 6.1.0, opensrm-ely6, via the 6.1.1 floor) |
 
 Exit codes are otherwise unchanged: 0 = APPROVED or WARNING, 1 = could not
 evaluate, 2 = BLOCKED. Exit 1 already meant "could not evaluate" (core
