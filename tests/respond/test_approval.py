@@ -515,12 +515,14 @@ async def test_a_raise_after_a_successful_run_never_reruns_it(cooldown_seconds):
     assert [c["outcome"]["status"] for c in _outcome_children(core)] == ["confirmed"]
 
 
-@pytest.mark.parametrize("result", [
-    {"success": True, "detail": "ok", "verified": False, "verification_detail": "Verification failed: x"},
-    {"success": True, "detail": "ok", "verified": None, "verification_detail": "No data for query: x"},
-    {"success": True, "detail": "ok"},     # a handler with no verify check
+@pytest.mark.parametrize(("result", "detail"), [
+    ({"success": True, "detail": "ok", "verified": False,
+      "verification_detail": "Verification failed: x"}, "ok; Verification failed: x"),
+    ({"success": True, "detail": "ok", "verified": None,
+      "verification_detail": "No data for query: x"}, "ok; No data for query: x"),
+    ({"success": True, "detail": "ok"}, "ok; no verify check result"),  # no check
 ], ids=["check-failed", "no-data", "no-check"])
-async def test_a_run_that_is_not_verified_escalates(result):
+async def test_a_run_that_is_not_verified_escalates(result, detail):
     """Success means verified [opensrm-7vt9, rule 2]: the call returned and
     the incident still goes back to an operator, with no confirmed outcome."""
     core = _Core()
@@ -533,7 +535,10 @@ async def test_a_run_that_is_not_verified_escalates(result):
     assert handler.calls == [TARGET]                      # it ran, once
     assert context.state == IncidentState.ESCALATED
     assert context.metadata[APPROVAL_EXECUTION]["state"] == EXECUTION_UNVERIFIED
+    # The check's own reason, carried through the registry, says why.
+    assert context.metadata[APPROVAL_EXECUTION]["detail"] == detail
     assert context.metadata[APPROVAL_DECISION]["reason"] == "verification_failed"
+    assert context.metadata[APPROVAL_DECISION]["detail"] == detail
     assert _outcome_children(core) == []
     assert context.remediation.executed is not True
     escalation = core.verdicts[context.verdict_chain[-1]]

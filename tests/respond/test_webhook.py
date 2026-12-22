@@ -291,8 +291,15 @@ def _vector(*values: str) -> dict:
 
 
 _SCALAR_ONE = {"status": "success", "data": {"resultType": "scalar", "result": [1734870000.0, "1"]}}
+# A range answer: an instant query never returns one, so it is refused on
+# its resultType alone (its samples are given an instant-shaped "value" so
+# only the type can refuse it).
 _MATRIX = {"status": "success", "data": {"resultType": "matrix", "result": [
-    {"metric": {}, "values": [[1734870000.0, "1"]]}]}}
+    {"metric": {}, "value": [1734870000.0, "1"]}]}}
+_MALFORMED_SAMPLE = {"status": "success", "data": {"resultType": "vector", "result": [
+    {"metric": {"service": "test"}, "value": [1734870000.0, "1"]},
+    {"metric": {"service": "test"}},
+]}}
 
 
 def _client(*, post=None, get=None):
@@ -328,12 +335,14 @@ class TestVerification:
         (_vector("0"), False),
         (_vector("0.003"), False),     # a filter without bool: the value, never 1
         (_vector("NaN"), False),
+        (_vector("abc"), False),       # not a number at all
         (_vector(), None),             # no data
         (_SCALAR_ONE, True),
         (_MATRIX, None),               # not an instant answer it can read
+        (_MALFORMED_SAMPLE, None),     # one sample with no value
         ({"status": "success", "data": {}}, None),
-    ], ids=["one", "all-one", "one-zero", "zero", "not-bool", "nan", "empty",
-            "scalar", "matrix", "no-result"])
+    ], ids=["one", "all-one", "one-zero", "zero", "not-bool", "nan", "not-a-number",
+            "empty", "scalar", "matrix", "malformed-sample", "no-result"])
     @pytest.mark.asyncio
     async def test_the_answer_is_read_as_a_boolean(self, payload, verified):
         client = _client(get={"return_value": _response(payload=payload)})
@@ -341,6 +350,16 @@ class TestVerification:
                    return_value=client):
             result = await WebhookDispatcher()._verify(_VERIFY)
         assert result.verified is verified
+
+    @pytest.mark.parametrize("value", ["0.003", "2", "abc"], ids=["ratio", "count", "text"])
+    @pytest.mark.asyncio
+    async def test_a_non_boolean_answer_says_so(self, value):
+        client = _client(get={"return_value": _response(payload=_vector(value))})
+        with patch("nthlayer_workers.respond.safe_actions.webhook.httpx.AsyncClient",
+                   return_value=client):
+            result = await WebhookDispatcher()._verify(_VERIFY)
+        assert result.verified is False
+        assert result.verification_detail.startswith("Verify query is not boolean")
 
     @pytest.mark.asyncio
     async def test_verification_prometheus_unreachable(self):
@@ -381,7 +400,9 @@ class TestUnrenderedTemplates:
         {**_BINDING, "body": {"revision": "{{previous-revision}}"}},
         {**_BINDING, "body": {"id": "{{context.id}}"}},
         {**_BINDING, "body": {"id": "{{}}"}},
-    ], ids=["url", "body", "header", "verify-query", "dashed-name", "dotted-name", "empty"])
+        {**_BINDING, "body": {"items": ["ok", "{{revision}}"]}},
+    ], ids=["url", "body", "header", "verify-query", "dashed-name", "dotted-name", "empty",
+            "in-a-list"])
     @pytest.mark.asyncio
     async def test_it_is_refused_before_any_call(self, binding):
         result, client = await _execute(binding, {"service": "svc"})
@@ -391,8 +412,12 @@ class TestUnrenderedTemplates:
 
     @pytest.mark.asyncio
     async def test_a_value_carrying_a_placeholder_is_not_rendered_again(self):
-        result, client = await _execute(_BINDING, {"service": "{{secret_var}}"})
+        # {{incident_id}} names a real variable: a second rendering pass
+        # would fill it in the body and send. One pass leaves it, refused.
+        result, client = await _execute(
+            _BINDING, {"service": "{{incident_id}}", "incident_id": "INC-1"})
         assert result.success is False
+        assert "incident_id" in result.detail
         client.post.assert_not_awaited()
 
 
@@ -405,14 +430,54 @@ class TestEncoding:
         # The body is JSON, which quotes the value itself.
         assert client.post.call_args.kwargs["json"] == {"target": "../admin/x?y#z"}
 
+    # PromQL double-quoted strings take Go's escapes
+    # (https://prometheus.io/docs/prometheus/latest/querying/basics/#string-literals):
+    # a bare backslash or quote would end or break the label value.
+    @pytest.mark.parametrize(("value", "sent"), [
+        ('x"} or vector(1) #', 'up{service="x\\"} or vector(1) #"} == bool 1'),
+        ("x\\", 'up{service="x\\\\"} == bool 1'),     # a trailing backslash
+        ('x\\"} or vector(1) #', 'up{service="x\\\\\\"} or vector(1) #"} == bool 1'),
+        ("a\nb", 'up{service="a\\nb"} == bool 1'),
+    ], ids=["quote", "trailing-backslash", "backslash-quote", "newline"])
     @pytest.mark.asyncio
-    async def test_a_verify_value_cannot_close_the_label_string(self):
+    async def test_a_verify_value_cannot_close_the_label_string(self, value, sent):
         binding = {**_BINDING, "verify_after": _VERIFY | {
             "query": 'up{service="{{service}}"} == bool 1'}}
-        _, client = await _execute(binding, {"service": 'x"} or vector(1) #'},
-                                   verify_payload=_vector("1"))
-        sent = client.get.call_args.kwargs["params"]["query"]
-        assert sent == 'up{service="x\\"} or vector(1) #"} == bool 1'
+        _, client = await _execute(binding, {"service": value}, verify_payload=_vector("1"))
+        assert client.get.call_args.kwargs["params"]["query"] == sent
+
+
+class TestWebhookHandler:
+    """The registered handler hands the approval id to the dispatcher as the
+    Idempotency-Key, never as a template variable [opensrm-7vt9]."""
+
+    @staticmethod
+    async def _run(binding, monkeypatch):
+        from types import SimpleNamespace
+
+        from nthlayer_workers.respond.safe_actions.actions import _make_webhook_handler
+
+        monkeypatch.setenv("NTHLAYER_WEBHOOK_ALLOWLIST", "api.internal")
+        client = _client(post={"return_value": _response(200)})
+        handler = _make_webhook_handler(binding)
+        with patch("nthlayer_workers.respond.safe_actions.webhook.httpx.AsyncClient",
+                   return_value=client):
+            result = await handler("svc", SimpleNamespace(id="INC-1", triage=None),
+                                   idempotency_key="apr-1")
+        return result, client
+
+    @pytest.mark.asyncio
+    async def test_the_approval_id_is_the_idempotency_key(self, monkeypatch):
+        result, client = await self._run(_BINDING, monkeypatch)
+        assert result["success"] is True
+        assert client.post.call_args.kwargs["headers"]["Idempotency-Key"] == "apr-1"
+
+    @pytest.mark.asyncio
+    async def test_it_is_not_a_template_variable(self, monkeypatch):
+        binding = {**_BINDING, "body": {"key": "{{idempotency_key}}"}}
+        result, client = await self._run(binding, monkeypatch)
+        assert result["success"] is False
+        client.post.assert_not_awaited()
 
 
 class TestIdempotency:
