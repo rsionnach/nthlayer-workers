@@ -293,8 +293,11 @@ class WebhookDispatcher:
                 ),
             )
 
-        headers = dict(rendered.get("headers", {}))
+        headers = dict(rendered.get("headers") or {})
         if idempotency_key:
+            # Ours replaces any the binding set, whatever its case: two
+            # would reach the receiver as one combined value.
+            headers = {k: v for k, v in headers.items() if k.lower() != "idempotency-key"}
             headers["Idempotency-Key"] = idempotency_key
         body = rendered.get("body")
         timeout = int(rendered.get("timeout", 30))

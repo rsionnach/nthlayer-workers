@@ -422,6 +422,19 @@ class TestIdempotency:
         assert client.post.call_args.kwargs["headers"]["Idempotency-Key"] == "apr-1"
 
     @pytest.mark.asyncio
+    async def test_the_key_replaces_one_the_binding_set(self):
+        binding = {**_BINDING, "headers": {"idempotency-key": "op", "X-Other": "1"}}
+        _, client = await _execute(binding, {"service": "svc"}, idempotency_key="apr-1")
+        assert client.post.call_args.kwargs["headers"] == {"X-Other": "1", "Idempotency-Key": "apr-1"}
+
+    @pytest.mark.asyncio
+    async def test_null_headers_still_dispatch(self):
+        binding = {**_BINDING, "headers": None}
+        result, client = await _execute(binding, {"service": "svc"}, idempotency_key="apr-1")
+        assert result.success is True
+        assert client.post.call_args.kwargs["headers"] == {"Idempotency-Key": "apr-1"}
+
+    @pytest.mark.asyncio
     async def test_no_key_no_header(self):
         _, client = await _execute(_BINDING, {"service": "svc"})
         assert "Idempotency-Key" not in client.post.call_args.kwargs["headers"]

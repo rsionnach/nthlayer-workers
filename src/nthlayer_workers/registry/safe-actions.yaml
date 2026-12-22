@@ -27,9 +27,11 @@ actions:
     # {{previous_revision}} from its own source and a boolean verify, e.g.
     #   verify_after:
     #     query: >
-    #       sum(rate(http_server_request_duration_count{service="{{service}}", status=~"5.."}[2m]))
+    #       (sum(rate(http_server_request_duration_count{service="{{service}}", status=~"5.."}[2m])) or vector(0))
     #       / sum(rate(http_server_request_duration_count{service="{{service}}"}[2m]))
     #       < bool 0.01
+    # (or vector(0): no 5xx series yet is a healthy answer, not no data;
+    # see docs/upgrading-7.0.md)
     binding: stub
 
   scale_up:

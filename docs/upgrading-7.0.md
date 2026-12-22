@@ -34,10 +34,16 @@ the reason, and the execution record says `unverified`.
   verify_after:
     wait: 60
     query: >
-      sum(rate(http_server_request_duration_count{service="{{service}}", status=~"5.."}[2m]))
+      (sum(rate(http_server_request_duration_count{service="{{service}}", status=~"5.."}[2m])) or vector(0))
       / sum(rate(http_server_request_duration_count{service="{{service}}"}[2m]))
       < bool 0.01
   ```
+
+  The `or vector(0)` matters: right after a rollback the new pods may have
+  served no 5xx yet, so no 5xx series exists, `sum()` over nothing is an
+  empty answer, and an empty answer is no data, which escalates. With no
+  traffic at all the ratio is 0/0 (NaN), which compares false, so the check
+  fails: no request has shown the action worked.
 
 - **Give every webhook binding a `verify_after`.** Without one, a run cannot
   succeed.
