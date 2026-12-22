@@ -480,9 +480,13 @@ class TestRestoreStateRaises:
             await runner._restore_all_state()
         reg = runner._modules[0]
         assert (reg.restored, reg.restore_failed) == (False, True)
-        assert runner._unsaveable == {"measure": "not_restored"}
+        assert runner._unsaveable == {"measure": "restore_failed"}
         assert reg.consecutive_failures == 1
-        assert [e["log_level"] for e in _events(logs, "state_restore_failed")] == ["error"]
+        failed = _events(logs, "state_restore_failed")
+        assert [e["log_level"] for e in failed] == ["error"]
+        assert failed[0]["remedy"] == (
+            "fix the saved state, or PUT {} to /component-state/measure, "
+            "then restart the worker")
         assert _events(logs, "state_restore_deferred") == []
         assert _events(logs, "state_restored") == []
 
