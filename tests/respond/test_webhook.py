@@ -280,81 +280,178 @@ class TestResponseBodyOpacity:
 
 # --- PromQL verification ---
 
+# Prometheus HTTP API instant-query answers, in the shape its docs give
+# (https://prometheus.io/docs/prometheus/latest/querying/api/#instant-queries):
+# {"status": "success", "data": {"resultType": ..., "result": ...}}; a vector
+# result is a list of {"metric": {...}, "value": [<unix time>, "<value>"]}.
+def _vector(*values: str) -> dict:
+    return {"status": "success", "data": {"resultType": "vector", "result": [
+        {"metric": {"service": "test"}, "value": [1734870000.0, v]} for v in values
+    ]}}
+
+
+_SCALAR_ONE = {"status": "success", "data": {"resultType": "scalar", "result": [1734870000.0, "1"]}}
+_MATRIX = {"status": "success", "data": {"resultType": "matrix", "result": [
+    {"metric": {}, "values": [[1734870000.0, "1"]]}]}}
+
+
+def _client(*, post=None, get=None):
+    """A patched httpx.AsyncClient whose post/get return or raise as given."""
+    mock_client = AsyncMock()
+    mock_client.post = AsyncMock(**post) if post else AsyncMock()
+    mock_client.get = AsyncMock(**get) if get else AsyncMock()
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=False)
+    return mock_client
+
+
+def _response(status: int = 200, payload: dict | None = None):
+    resp = MagicMock()
+    resp.status_code = status
+    resp.is_success = 200 <= status < 300
+    resp.raise_for_status = MagicMock()
+    resp.json.return_value = payload
+    return resp
+
+
+_VERIFY = {"wait": 0, "prometheus_url": "http://mock:9090",
+           "query": 'up{service="test"} == bool 1', "description": "service is up"}
+
+
 class TestVerification:
+    """The verify query is read as a boolean [opensrm-7vt9, rule 4]."""
+
+    @pytest.mark.parametrize(("payload", "verified"), [
+        (_vector("1"), True),
+        (_vector("1", "1"), True),
+        (_vector("1", "0"), False),
+        (_vector("0"), False),
+        (_vector("0.003"), False),     # a filter without bool: the value, never 1
+        (_vector("NaN"), False),
+        (_vector(), None),             # no data
+        (_SCALAR_ONE, True),
+        (_MATRIX, None),               # not an instant answer it can read
+        ({"status": "success", "data": {}}, None),
+    ], ids=["one", "all-one", "one-zero", "zero", "not-bool", "nan", "empty",
+            "scalar", "matrix", "no-result"])
     @pytest.mark.asyncio
-    async def test_verification_success(self):
-        dispatcher = WebhookDispatcher()
-        verify_config = {
-            "wait": 0,
-            "prometheus_url": "http://mock:9090",
-            "query": 'up{service="test"} == 1',
-            "description": "service is up",
-        }
-
-        mock_resp = MagicMock()
-        mock_resp.status_code = 200
-        mock_resp.raise_for_status = MagicMock()
-        mock_resp.json.return_value = {
-            "data": {"result": [{"value": [1234, "1"]}]}
-        }
-
-        with patch("nthlayer_workers.respond.safe_actions.webhook.httpx.AsyncClient") as mock_cls:
-            mock_client = AsyncMock()
-            mock_client.get = AsyncMock(return_value=mock_resp)
-            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_client.__aexit__ = AsyncMock(return_value=False)
-            mock_cls.return_value = mock_client
-
-            result = await dispatcher._verify(verify_config, {"service": "test"})
-
-        assert result.verified is True
-        assert "Verified" in result.verification_detail
-
-    @pytest.mark.asyncio
-    async def test_verification_failure(self):
-        dispatcher = WebhookDispatcher()
-        verify_config = {
-            "wait": 0,
-            "prometheus_url": "http://mock:9090",
-            "query": "error_rate < 0.01",
-            "description": "error rate below 1%",
-        }
-
-        mock_resp = MagicMock()
-        mock_resp.status_code = 200
-        mock_resp.raise_for_status = MagicMock()
-        mock_resp.json.return_value = {
-            "data": {"result": [{"value": [1234, "0"]}]}
-        }
-
-        with patch("nthlayer_workers.respond.safe_actions.webhook.httpx.AsyncClient") as mock_cls:
-            mock_client = AsyncMock()
-            mock_client.get = AsyncMock(return_value=mock_resp)
-            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_client.__aexit__ = AsyncMock(return_value=False)
-            mock_cls.return_value = mock_client
-
-            result = await dispatcher._verify(verify_config, {})
-
-        assert result.verified is False
+    async def test_the_answer_is_read_as_a_boolean(self, payload, verified):
+        client = _client(get={"return_value": _response(payload=payload)})
+        with patch("nthlayer_workers.respond.safe_actions.webhook.httpx.AsyncClient",
+                   return_value=client):
+            result = await WebhookDispatcher()._verify(_VERIFY)
+        assert result.verified is verified
 
     @pytest.mark.asyncio
     async def test_verification_prometheus_unreachable(self):
-        dispatcher = WebhookDispatcher()
-        verify_config = {
-            "wait": 0,
-            "prometheus_url": "http://unreachable:9090",
-            "query": "up == 1",
-            "description": "check",
-        }
+        client = _client(get={"side_effect": Exception("Connection refused")})
+        with patch("nthlayer_workers.respond.safe_actions.webhook.httpx.AsyncClient",
+                   return_value=client):
+            result = await WebhookDispatcher()._verify(_VERIFY)
+        assert result.verified is None  # unknown, not passed
 
-        with patch("nthlayer_workers.respond.safe_actions.webhook.httpx.AsyncClient") as mock_cls:
-            mock_client = AsyncMock()
-            mock_client.get = AsyncMock(side_effect=Exception("Connection refused"))
-            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_client.__aexit__ = AsyncMock(return_value=False)
-            mock_cls.return_value = mock_client
 
-            result = await dispatcher._verify(verify_config, {})
+_BINDING = {
+    "method": "webhook",
+    "url": "https://api.internal/apps/{{service}}/restart",
+    "body": {"target": "{{service}}"},
+    "timeout": 10,
+}
 
-        assert result.verified is None  # unknown, not failure
+
+async def _execute(binding, variables, *, post_status=200, verify_payload=None, **kwargs):
+    """Run execute against a patched client; returns (result, client)."""
+    client = _client(post={"return_value": _response(post_status)},
+                     get={"return_value": _response(payload=verify_payload)})
+    with patch("nthlayer_workers.respond.safe_actions.webhook.httpx.AsyncClient",
+               return_value=client):
+        result = await WebhookDispatcher(allowlist={"api.internal"}).execute(
+            binding, variables, **kwargs)
+    return result, client
+
+
+class TestUnrenderedTemplates:
+    """A placeholder nothing fills refuses the call [opensrm-7vt9, rule 3]."""
+
+    @pytest.mark.parametrize("binding", [
+        {**_BINDING, "url": "https://api.internal/apps/{{service}}/{{revision}}"},
+        {**_BINDING, "body": {"revision": "{{previous_revision}}"}},
+        {**_BINDING, "headers": {"X-Rev": "{{ revision }}"}},
+        {**_BINDING, "verify_after": {**_VERIFY, "query": 'up{rev="{{revision}}"} == bool 1'}},
+    ], ids=["url", "body", "header", "verify-query"])
+    @pytest.mark.asyncio
+    async def test_it_is_refused_before_any_call(self, binding):
+        result, client = await _execute(binding, {"service": "svc"})
+        assert result.success is False
+        assert "unrendered" in result.detail
+        client.post.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_value_carrying_a_placeholder_is_not_rendered_again(self):
+        result, client = await _execute(_BINDING, {"service": "{{secret_var}}"})
+        assert result.success is False
+        client.post.assert_not_awaited()
+
+
+class TestEncoding:
+    @pytest.mark.asyncio
+    async def test_a_url_value_cannot_change_the_path(self):
+        _, client = await _execute(_BINDING, {"service": "../admin/x?y#z"})
+        url = client.post.call_args.args[0]
+        assert url == "https://api.internal/apps/..%2Fadmin%2Fx%3Fy%23z/restart"
+        # The body is JSON, which quotes the value itself.
+        assert client.post.call_args.kwargs["json"] == {"target": "../admin/x?y#z"}
+
+    @pytest.mark.asyncio
+    async def test_a_verify_value_cannot_close_the_label_string(self):
+        binding = {**_BINDING, "verify_after": _VERIFY | {
+            "query": 'up{service="{{service}}"} == bool 1'}}
+        _, client = await _execute(binding, {"service": 'x"} or vector(1) #'},
+                                   verify_payload=_vector("1"))
+        sent = client.get.call_args.kwargs["params"]["query"]
+        assert sent == 'up{service="x\\"} or vector(1) #"} == bool 1'
+
+
+class TestIdempotency:
+    @pytest.mark.asyncio
+    async def test_the_key_is_sent(self):
+        _, client = await _execute(_BINDING, {"service": "svc"}, idempotency_key="apr-1")
+        assert client.post.call_args.kwargs["headers"]["Idempotency-Key"] == "apr-1"
+
+    @pytest.mark.asyncio
+    async def test_no_key_no_header(self):
+        _, client = await _execute(_BINDING, {"service": "svc"})
+        assert "Idempotency-Key" not in client.post.call_args.kwargs["headers"]
+
+    @pytest.mark.asyncio
+    async def test_a_failed_post_is_tried_once_by_default(self):
+        result, client = await _execute(_BINDING, {"service": "svc"}, post_status=500)
+        assert result.success is False
+        assert client.post.await_count == 1
+
+
+class TestExecuteVerifies:
+    """The call's success and the check's are reported apart; only both
+    together count as done, which the worker requires [opensrm-7vt9]."""
+
+    @pytest.mark.asyncio
+    async def test_no_verify_check_is_not_verified(self):
+        result, client = await _execute(_BINDING, {"service": "svc"})
+        assert (result.success, result.verified) == (True, None)
+        client.get.assert_not_awaited()
+
+    @pytest.mark.parametrize(("payload", "verified"), [
+        (_vector("1"), True), (_vector("0"), False), (_vector(), None),
+    ], ids=["pass", "fail", "no-data"])
+    @pytest.mark.asyncio
+    async def test_the_check_result_is_carried(self, payload, verified):
+        binding = {**_BINDING, "verify_after": _VERIFY}
+        result, _ = await _execute(binding, {"service": "svc"}, verify_payload=payload)
+        assert (result.success, result.verified) == (True, verified)
+
+    @pytest.mark.asyncio
+    async def test_a_failed_call_is_not_checked(self):
+        binding = {**_BINDING, "verify_after": _VERIFY}
+        result, client = await _execute(binding, {"service": "svc"}, post_status=500)
+        assert (result.success, result.verified) == (False, None)
+        client.get.assert_not_awaited()

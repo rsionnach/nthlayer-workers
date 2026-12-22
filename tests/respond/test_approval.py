@@ -54,6 +54,7 @@ from nthlayer_workers.respond.worker import (
     APPROVAL_SEEN_DISABLED,
     APPROVED_ACTIONS_ENV,
     EXECUTION_STARTED,
+    EXECUTION_UNVERIFIED,
     RespondModule,
 )
 
@@ -238,6 +239,12 @@ def _remediation_verdict() -> dict:
     return _respond_verdict(REM, "remediation", custom={"proposed_action": ACTION, "target": TARGET})
 
 
+# A run whose call succeeded and whose verify check passed: the only kind
+# that counts as done [opensrm-7vt9].
+_VERIFIED_RUN = {"success": True, "detail": "canary restarted",
+                 "verified": True, "verification_detail": "Verified: error rate low"}
+
+
 class _Handler:
     """A handler that records its calls. ``run`` is a plain coroutine
     function: the registry awaits only what inspect.iscoroutinefunction
@@ -247,9 +254,11 @@ class _Handler:
         self.result = result
         self.core = core
         self.calls: list[str] = []
+        self.kwargs: list[dict] = []
 
         async def run(target, context, **kwargs) -> dict:
             self.calls.append(target)
+            self.kwargs.append(kwargs)
             self.core.log.append("handler")
             if isinstance(self.result, Exception):
                 raise self.result
@@ -267,7 +276,7 @@ def _module(core: _Core, *, execute: bool = True,
         execute_approved_actions=execute,
     )
     module._agents = {}  # never driven: the incident waits for approval
-    handler = _Handler(handler_result or {"success": True, "detail": "canary restarted"}, core)
+    handler = _Handler(handler_result or _VERIFIED_RUN, core)
     registry = SafeActionRegistry(cooldowns=module._cooldowns)
     registry.register(SafeAction(
         name=ACTION, description="d", target_type="service", requires_approval=True,
@@ -454,6 +463,8 @@ async def test_approved_action_runs_once_and_confirms_the_outcome():
     await module.process_cycle()
 
     assert handler.calls == [TARGET]
+    # The approval id goes with the call, as its Idempotency-Key.
+    assert handler.kwargs == [{"idempotency_key": "vrd-approval-1"}]
     assert context.state == IncidentState.RESOLVED
     # The marker reached core before the handler was called.
     assert core.log.index("put_state:respond") < core.log.index("handler")
@@ -502,6 +513,32 @@ async def test_a_raise_after_a_successful_run_never_reruns_it(cooldown_seconds):
     assert handler.calls == [TARGET]
     assert context.state == IncidentState.RESOLVED
     assert [c["outcome"]["status"] for c in _outcome_children(core)] == ["confirmed"]
+
+
+@pytest.mark.parametrize("result", [
+    {"success": True, "detail": "ok", "verified": False, "verification_detail": "Verification failed: x"},
+    {"success": True, "detail": "ok", "verified": None, "verification_detail": "No data for query: x"},
+    {"success": True, "detail": "ok"},     # a handler with no verify check
+], ids=["check-failed", "no-data", "no-check"])
+async def test_a_run_that_is_not_verified_escalates(result):
+    """Success means verified [opensrm-7vt9, rule 2]: the call returned and
+    the incident still goes back to an operator, with no confirmed outcome."""
+    core = _Core()
+    module, handler = _module(core, handler_result=result, cooldown_seconds=0)
+    context = _waiting(core, module)
+    core.approve(REM, approval_id="vrd-approval-1")
+    await module.process_cycle()
+    await module.process_cycle()
+
+    assert handler.calls == [TARGET]                      # it ran, once
+    assert context.state == IncidentState.ESCALATED
+    assert context.metadata[APPROVAL_EXECUTION]["state"] == EXECUTION_UNVERIFIED
+    assert context.metadata[APPROVAL_DECISION]["reason"] == "verification_failed"
+    assert _outcome_children(core) == []
+    assert context.remediation.executed is not True
+    escalation = core.verdicts[context.verdict_chain[-1]]
+    assert escalation["judgment"]["action"] == "escalate"
+    assert escalation["subject"]["summary"].startswith("approved action ran, not verified")
 
 
 async def test_a_raise_after_a_failed_run_never_reruns_it():
@@ -784,8 +821,8 @@ async def test_the_worker_registry_keeps_cooldowns_in_component_state():
     )
     module._agents = {}
     registry = module._ensure_registry()
-    assert registry.get("rollback").stub is False  # the shipped policy loaded
-    handler = _Handler({"success": True, "detail": "ok"}, core)
+    assert registry.get("rollback").stub is True  # the shipped policy loaded
+    handler = _Handler(_VERIFIED_RUN, core)
     registry.register(SafeAction(
         name=ACTION, description="d", target_type="service", requires_approval=True,
         cooldown_seconds=300, handler=handler.run,
@@ -857,14 +894,38 @@ async def test_restore_keeps_only_well_formed_cooldowns():
     assert module._cooldowns == {"rollback": {"svc-a": 100.0}, "pause": {"p": 5.0}}
 
 
-def test_builtin_registration_marks_stub_bindings_from_the_policy(tmp_path):
-    policy = load_safe_action_policy()
+def test_builtin_registration_marks_stub_bindings_from_the_policy(tmp_path, monkeypatch):
+    from nthlayer_workers.respond.safe_actions import actions
+
+    policy_file = tmp_path / "safe-actions.yaml"
+    policy_file.write_text(
+        "actions:\n"
+        "  rollback:\n"
+        "    description: d\n"
+        "    binding:\n"
+        "      method: webhook\n"
+        "      url: https://api.internal/{{service}}/rollback\n"
+        "  scale_up:\n"
+        "    description: d\n"
+        "    binding: stub\n"
+    )
+    monkeypatch.setattr(actions, "_REGISTRY_PATH", policy_file)
     registry = SafeActionRegistry(cooldowns={})
     register_builtin_actions(registry)
-    expected = {name: spec.get("binding") in (None, "stub") for name, spec in policy.items()}
-    assert expected, "the shipped policy names no actions"
-    assert True in expected.values() and False in expected.values()
-    assert {name: registry.get(name).stub for name in expected} == expected
+    assert {name: registry.get(name).stub for name in ("rollback", "scale_up")} == {
+        "rollback": False, "scale_up": True,
+    }
+
+
+def test_the_shipped_policy_has_no_webhook_binding():
+    """rollback's packaged webhook posted {{previous_revision}} literally,
+    since nothing supplies it, and its verify query could never pass: it is
+    removed until it can be supplied [opensrm-7vt9, rule 3]."""
+    policy = load_safe_action_policy()
+    assert "rollback" in policy
+    assert {name: spec.get("binding") for name, spec in policy.items()} == {
+        name: "stub" for name in policy
+    }
 
 
 async def test_in_memory_cooldowns_live_in_the_given_mapping():

@@ -21,27 +21,16 @@ actions:
       Reverts the service to a previous version. Active connections
       may be interrupted. Downstream services see a brief disruption.
     estimated_recovery: "2-5 minutes"
-    binding:
-      method: webhook
-      url: "https://argocd.internal/api/v1/applications/{{service}}/rollback"
-      headers:
-        Authorization: "Bearer ${ARGOCD_TOKEN}"
-        Content-Type: "application/json"
-      body:
-        revision: "{{previous_revision}}"
-        prune: true
-      timeout: 30
-      retry:
-        attempts: 3
-        backoff: [1, 2, 4]
-      verify_after:
-        wait: 60
-        prometheus_url: "${PROMETHEUS_URL}"
-        query: >
-          rate(http_server_request_duration_count{service="{{service}}", status=~"5.."}[2m])
-          / rate(http_server_request_duration_count{service="{{service}}"}[2m])
-          < 0.01
-        description: "error rate below 1% within 60s of rollback"
+    # No packaged binding: nothing supplies the revision to roll back to,
+    # so a shipped webhook would post a literal placeholder (actuation
+    # decision rule 3, opensrm-7vt9). An operator binding needs
+    # {{previous_revision}} from its own source and a boolean verify, e.g.
+    #   verify_after:
+    #     query: >
+    #       sum(rate(http_server_request_duration_count{service="{{service}}", status=~"5.."}[2m]))
+    #       / sum(rate(http_server_request_duration_count{service="{{service}}"}[2m]))
+    #       < bool 0.01
+    binding: stub
 
   scale_up:
     description: >

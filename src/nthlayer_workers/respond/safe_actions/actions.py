@@ -71,8 +71,12 @@ def _make_webhook_handler(binding_config: dict):
     dispatcher = WebhookDispatcher()
 
     async def handler(target: str, context: IncidentContext, **kwargs) -> dict:
+        # The approval id, sent as Idempotency-Key, never a template variable.
+        idempotency_key = kwargs.pop("idempotency_key", None)
         variables = _build_variables(target, context, kwargs)
-        result = await dispatcher.execute(binding_config, variables)
+        result = await dispatcher.execute(
+            binding_config, variables, idempotency_key=idempotency_key,
+        )
         return {
             "success": result.success,
             "detail": result.detail,

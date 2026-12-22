@@ -3,7 +3,16 @@
 Resolves ``${ENV_VAR}`` secrets in the operator-supplied binding config,
 then renders ``{{variable}}`` placeholders with incident-supplied
 variables, then dispatches an HTTP call to an allowlisted host
-(opensrm-9uow.2). Optionally verifies the result via PromQL.
+(opensrm-9uow.2), then verifies the result via PromQL.
+
+Per the actuation decision (``nthlayer/docs/superpowers/decisions/
+actuation-authority.md``, rules 2-5, opensrm-7vt9): a binding with any
+``{{variable}}`` left unrendered is refused before the call; a value
+rendered into the URL is percent-encoded and one rendered into the verify
+query is escaped as a PromQL string; every call sends ``Idempotency-Key``
+when the caller gives one; and the verify query is read as a boolean.
+``ExecutionResult.success`` says only that the call succeeded: whether the
+action WORKED is ``verified``, which the caller must require.
 
 Order is load-bearing: secrets are resolved BEFORE template rendering
 so that an incident-supplied variable value of ``${ANYTHING}`` is left
@@ -16,9 +25,10 @@ import asyncio
 import logging
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import httpx
 
@@ -33,10 +43,19 @@ _SECRET_REF_PATTERN = re.compile(r"\$\{(\w+)\}")
 # explicitly to ``WebhookDispatcher``.
 _ALLOWLIST_ENV = "NTHLAYER_WEBHOOK_ALLOWLIST"
 
+# A ``{{variable}}`` placeholder, with or without inner spaces.
+_TEMPLATE_PATTERN = re.compile(r"\{\{\s*(\w+)\s*\}\}")
+
 
 @dataclass
 class ExecutionResult:
-    """Result of a safe action execution."""
+    """Result of a safe action execution.
+
+    ``success`` is the call's own result. ``verified`` is the verify
+    check's: True only when it ran and passed; False when it ran and
+    failed; None when there is no check, it could not run, or it returned
+    no data. An action worked only when both are True.
+    """
 
     success: bool
     status_code: int | None = None
@@ -45,18 +64,77 @@ class ExecutionResult:
     verification_detail: str | None = None
 
 
-def render_binding_templates(obj: Any, variables: dict[str, str]) -> Any:
-    """Recursively render {{variable}} placeholders in strings."""
+def escape_promql_string(value: str) -> str:
+    """Escape a value for use inside a double-quoted PromQL string
+    (a label matcher's value), so it cannot close the string."""
+    return (
+        value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+    )
+
+
+def url_component(value: str) -> str:
+    """Percent-encode a value for one URL component (a path segment or a
+    query value): ``/``, ``?``, ``#`` and ``..`` cannot change the path."""
+    return quote(value, safe="")
+
+
+def render_binding_templates(
+    obj: Any, variables: dict[str, str], encode: Callable[[str], str] | None = None,
+) -> Any:
+    """Recursively render {{variable}} placeholders in strings.
+
+    One pass, so a value that itself contains ``{{...}}`` is not rendered
+    again. A placeholder with no variable is left as it is, for
+    :func:`unrendered_variables` to find. ``encode`` is applied to each
+    value as it is put in (URL encoding, PromQL escaping).
+    """
     if isinstance(obj, str):
-        for key, value in variables.items():
-            obj = obj.replace("{{" + key + "}}", str(value))
-            obj = obj.replace("{{ " + key + " }}", str(value))
-        return obj
+        def _replace(match: re.Match[str]) -> str:
+            key = match.group(1)
+            if key not in variables:
+                return match.group(0)
+            value = str(variables[key])
+            return encode(value) if encode else value
+        return _TEMPLATE_PATTERN.sub(_replace, obj)
     if isinstance(obj, dict):
-        return {k: render_binding_templates(v, variables) for k, v in obj.items()}
+        return {k: render_binding_templates(v, variables, encode) for k, v in obj.items()}
     if isinstance(obj, list):
-        return [render_binding_templates(item, variables) for item in obj]
+        return [render_binding_templates(item, variables, encode) for item in obj]
     return obj
+
+
+def unrendered_variables(obj: Any) -> set[str]:
+    """Names of every ``{{variable}}`` left in the structure."""
+    if isinstance(obj, str):
+        return set(_TEMPLATE_PATTERN.findall(obj))
+    if isinstance(obj, dict):
+        return set().union(*(unrendered_variables(v) for v in obj.values()))
+    if isinstance(obj, list):
+        return set().union(*(unrendered_variables(item) for item in obj))
+    return set()
+
+
+def _sample_values(data: Any) -> list[str] | None:
+    """The sample values of a Prometheus instant-query answer, or None when
+    it is not a vector or scalar answer."""
+    if not isinstance(data, dict):
+        return None
+    payload = data.get("data")
+    if not isinstance(payload, dict):
+        return None
+    result = payload.get("result")
+    kind = payload.get("resultType")
+    if kind == "scalar" and isinstance(result, list) and len(result) == 2:
+        return [result[1]]
+    if kind == "vector" and isinstance(result, list):
+        values = []
+        for sample in result:
+            value = sample.get("value") if isinstance(sample, dict) else None
+            if not isinstance(value, list) or len(value) != 2:
+                return None
+            values.append(value[1])
+        return values
+    return None
 
 
 def resolve_secrets(obj: Any) -> Any:
@@ -143,12 +221,15 @@ class WebhookDispatcher:
         self._allowlist = allowlist
 
     async def execute(
-        self, binding: dict | str, variables: dict[str, str]
+        self, binding: dict | str, variables: dict[str, str],
+        *, idempotency_key: str | None = None,
     ) -> ExecutionResult:
-        """Render templates, resolve secrets, dispatch, optionally verify.
+        """Render templates, resolve secrets, dispatch, then verify.
 
         See class docstring for the secret-vs-template ordering and the
-        allowlist contract.
+        allowlist contract. ``idempotency_key`` is sent as the
+        ``Idempotency-Key`` header (the approval id, so a retried or
+        repeated call names the one approval it carries out).
         """
         if binding == "stub" or not binding:
             target = variables.get("service", variables.get("target", "unknown"))
@@ -175,9 +256,27 @@ class WebhookDispatcher:
         except ValueError as exc:
             return ExecutionResult(success=False, detail=str(exc))
 
-        # Render incident-supplied variables. Any residual ``${...}`` in
-        # the output is left as a literal — never re-resolved.
-        rendered = render_binding_templates(resolved, variables)
+        # Render incident-supplied variables, each part with the encoding
+        # its context needs. Any residual ``${...}`` in the output is left
+        # as a literal — never re-resolved.
+        rendered = {
+            key: render_binding_templates(
+                value, variables,
+                url_component if key == "url"
+                else escape_promql_string if key == "verify_after"
+                else None,
+            )
+            for key, value in resolved.items()
+        }
+
+        # A placeholder nothing filled (a missing variable, or a misspelt
+        # one) would be sent literally: refuse the call instead.
+        missing = unrendered_variables(rendered)
+        if missing:
+            return ExecutionResult(
+                success=False,
+                detail=f"unrendered template variable(s): {', '.join(sorted(missing))}",
+            )
 
         url = rendered.get("url", "")
         if not _host_is_allowlisted(url, self._allowlist):
@@ -189,7 +288,9 @@ class WebhookDispatcher:
                 ),
             )
 
-        headers = rendered.get("headers", {})
+        headers = dict(rendered.get("headers", {}))
+        if idempotency_key:
+            headers["Idempotency-Key"] = idempotency_key
         body = rendered.get("body")
         timeout = int(rendered.get("timeout", 30))
         retry_config = rendered.get("retry", {})
@@ -197,17 +298,24 @@ class WebhookDispatcher:
 
         result = await self._call_webhook(url, headers, body, timeout, retry_config)
 
-        if verify_config and result.success:
-            verification = await self._verify(verify_config, variables)
-            result.verified = verification.verified
-            result.verification_detail = verification.verification_detail
-
+        if not result.success:
+            return result
+        if not verify_config:
+            result.verification_detail = "no verify_after check configured"
+            return result
+        verification = await self._verify(verify_config)
+        result.verified = verification.verified
+        result.verification_detail = verification.verification_detail
         return result
 
     async def _call_webhook(
         self, url, headers, body, timeout, retry_config
     ) -> ExecutionResult:
         """Make HTTP POST with retry logic.
+
+        ``retry.attempts`` defaults to 1: POST is not idempotent, so it is
+        tried again only when the binding asks for it (and the endpoint
+        honours ``Idempotency-Key``).
 
         Response bodies are NOT propagated into ``detail`` — a
         misconfigured echo-server-style webhook could otherwise reflect
@@ -252,16 +360,22 @@ class WebhookDispatcher:
             success=False, status_code=last_status, detail=last_error
         )
 
-    async def _verify(self, verify_config, variables) -> ExecutionResult:
-        """Wait, query Prometheus, return verification result."""
+    async def _verify(self, verify_config) -> ExecutionResult:
+        """Wait, query Prometheus, read the answer as a boolean.
+
+        The query must answer 1 for pass and 0 for fail: a comparison with
+        PromQL ``bool`` (``... < bool 0.01``), or a scalar. Every sample
+        must be 1 to pass; any 0 fails; a value that is neither is not a
+        boolean answer and fails too (a filter comparison without ``bool``
+        returns the compared value, so it could never pass). No samples is
+        no data. ``verify_config`` is already rendered.
+        """
         wait = int(verify_config.get("wait", 30))
         query = verify_config.get("query", "")
         description = verify_config.get("description", "")
         prometheus_url = verify_config.get("prometheus_url") or os.environ.get(
             "PROMETHEUS_URL", "http://localhost:9090"
         )
-
-        query = render_binding_templates(query, variables)
 
         logger.info("Waiting %ds before verification: %s", wait, description)
         await asyncio.sleep(wait)
@@ -275,28 +389,6 @@ class WebhookDispatcher:
                 )
                 resp.raise_for_status()
                 data = resp.json()
-                results = data.get("data", {}).get("result", [])
-
-                if not results:
-                    return ExecutionResult(
-                        success=True,
-                        verified=None,
-                        verification_detail=f"No data for query: {description}",
-                    )
-
-                value = float(results[0].get("value", [None, "0"])[1])
-                verified = value == 1.0
-
-                return ExecutionResult(
-                    success=True,
-                    verified=verified,
-                    verification_detail=(
-                        f"Verified: {description}"
-                        if verified
-                        else f"Verification failed: {description} (value={value})"
-                    ),
-                )
-
         except Exception as exc:
             logger.warning("Verification query failed: %s", exc)
             return ExecutionResult(
@@ -304,3 +396,35 @@ class WebhookDispatcher:
                 verified=None,
                 verification_detail=f"Verification unavailable: {exc}",
             )
+
+        values = _sample_values(data)
+        if values is None:
+            return ExecutionResult(
+                success=True, verified=None,
+                verification_detail=f"Unreadable answer to the verify query: {description}",
+            )
+        if not values:
+            return ExecutionResult(
+                success=True, verified=None,
+                verification_detail=f"No data for query: {description}",
+            )
+        try:
+            numbers = [float(v) for v in values]
+        except (TypeError, ValueError):
+            numbers = [float("nan")]
+        if any(n not in (0.0, 1.0) for n in numbers):
+            return ExecutionResult(
+                success=True, verified=False,
+                verification_detail=(
+                    f"Verify query is not boolean (use a bool comparison): {description}"
+                ),
+            )
+        verified = all(n == 1.0 for n in numbers)
+        return ExecutionResult(
+            success=True,
+            verified=verified,
+            verification_detail=(
+                f"Verified: {description}" if verified
+                else f"Verification failed: {description}"
+            ),
+        )
