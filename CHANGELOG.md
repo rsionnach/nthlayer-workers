@@ -6,6 +6,13 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [6.1.0](https://github.com/rsionnach/nthlayer-workers/compare/v6.0.0...v6.1.0) (2026-12-22)
+
+
+### Features
+
+* per-module heartbeat, restore failures, no_data · opensrm-mxb5 ([0ad6c65](https://github.com/rsionnach/nthlayer-workers/commit/0ad6c65e529584a7832bdae0f87eeed46bb3cd8f))
+
 ## [6.0.0](https://github.com/rsionnach/nthlayer-workers/compare/v5.7.1...v6.0.0) (2026-12-21)
 
 
