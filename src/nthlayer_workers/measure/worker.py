@@ -556,6 +556,7 @@ class MeasureModule:
             current_value = await provider.get_sli_value(query)
         except Exception:
             logger.debug("measure_prometheus_failed", service=service, slo=slo_name)
+            await self._submit_no_data(service, slo, reason="query_failed")
             return
 
         # NaN (Prometheus's 0/0, as an unguarded ratio such as the
@@ -563,6 +564,7 @@ class MeasureModule:
         # infinity is no reading: NaN would compare as a breach.
         if current_value is None or not math.isfinite(current_value):
             logger.debug("measure_no_data", service=service, slo=slo_name)
+            await self._submit_no_data(service, slo, reason="no_reading")
             return
         if inverts:
             current_value = 1.0 - current_value
@@ -593,6 +595,39 @@ class MeasureModule:
                 "target": target,
                 "current_value": round(current_pct, 6),
                 "status": status,
+                "window": slo.get("window", "30d"),
+            },
+        }
+        result = await self.client.submit_assessment(
+            wrap_assessment(assessment, component="measure")
+        )
+        if not result.ok:
+            logger.warning("measure_assessment_submit_failed",
+                           service=service, slo=slo_name)
+
+    async def _submit_no_data(self, service: str, slo: dict, *, reason: str) -> None:
+        """Record that a judgment SLO could not be read this cycle.
+
+        A ``judgment_slo_evaluation`` with ``status: no_data``, no
+        ``current_value`` and a ``reason`` (``query_failed``: Prometheus
+        raised; ``no_reading``: no sample, NaN or an infinity), so a reader
+        of core sees the gap instead of a silence [opensrm-mxb5]. It changes
+        no status in memory: the SLO keeps its last status (an open breach
+        stays open and governed), as before, and nothing reaches the ratchet.
+        """
+        slo_name = slo.get("name", "unknown")
+        assessment = {
+            "id": f"jse-{service}-{slo_name}-{uuid.uuid4().hex[:8]}",
+            "created_at": datetime.now(UTC).isoformat(),
+            "kind": "judgment_slo_evaluation",
+            "service": service,
+            "data": {
+                "slo_name": slo_name,
+                "slo_type": slo.get("judgment_type"),
+                "target": slo["target"],
+                "current_value": None,
+                "status": "no_data",
+                "reason": reason,
                 "window": slo.get("window", "30d"),
             },
         }

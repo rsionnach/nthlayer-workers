@@ -167,8 +167,12 @@ async def test_a_non_finite_reading_is_no_data_not_a_breach(tmp_path, value):
     _, queried, _ = await _cycle(manifest, {})
     evaluations, _, _ = await _cycle(manifest, {_hcf_query(queried): value,
                                                 _REVERSAL_QUERY: value})
-    judged = {e["data"]["slo_name"] for e in evaluations}
-    assert not judged & {"payment-service-hcf", "payment-service-reversal_rate"}
+    unread = {"payment-service-hcf", "payment-service-reversal_rate"}
+    statuses = {(e["data"]["slo_name"], e["data"]["status"], e["data"]["reason"],
+                 e["data"]["current_value"])
+                for e in evaluations if e["data"]["slo_name"] in unread}
+    # Recorded as no reading [opensrm-mxb5], never judged as a breach.
+    assert statuses == {(name, "no_data", "no_reading", None) for name in unread}
 
 
 async def test_a_declared_query_is_used_as_an_sli_without_inverting(tmp_path):
