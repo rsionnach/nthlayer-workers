@@ -993,7 +993,7 @@ provides-extras = ["otel", "dev"]
 
 [[package]]
 name = "nthlayer-workers"
-version = "6.0.0"
+version = "6.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },
