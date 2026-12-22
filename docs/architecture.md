@@ -39,18 +39,19 @@ does; a second call stops it at once, skipping the final save.
    the module's interval if shorter) and runs the module as soon as it is
    restored [opensrm-zlkj]. A retry runs inline in the loop, so while core
    is down each one holds the other modules for the client's own retries
-   and backoff. A `restore_state` that raises is treated the same way
-   (`state_restore_failed`, then `state_restore_deferred`): the module may
-   hold part of the state, so it is not run or saved until a retry restores
-   it [opensrm-mxb5]. A saved state that always raises keeps it stopped;
-   the operator fixes it, or PUTs `{}` to `/component-state/{name}` for a
-   fresh start.
+   and backoff. A `restore_state` that raises (`state_restore_failed`)
+   stops the module for the life of the process: it may hold part of the
+   state, and a later restore need not clear that, so it is neither run,
+   saved nor restored again, and the heartbeat reports
+   `restore_failed: true` [opensrm-mxb5]. The operator fixes the saved
+   state, or PUTs `{}` to `/component-state/{name}` for a fresh start, then
+   restarts the worker.
 2. Interval loop — drives each module on its registered cadence. Every
    module runs on the first tick, then each `interval_seconds`, whatever the
    host's uptime [opensrm-8in7].
-3. Heartbeat only when ≥1 module ran in the tick. Its state carries
-   `modules` (every registered name) and `module_status`: per module,
-   `restored`, `last_success` and `last_failure` (UTC ISO 8601, or null)
+3. Heartbeat only when ≥1 module ran in the tick, or a `restore_state`
+   raised. Its state carries `modules` (every registered name) and
+   `module_status`: per module, `restored`, `restore_failed`, `last_success` and `last_failure` (UTC ISO 8601, or null)
    and `consecutive_failures` (cycles that raised and restores that failed
    in a row; a completed cycle resets it) [opensrm-mxb5].
 4. SIGTERM / SIGINT shutdown → `persist_all_state` + final heartbeat,
