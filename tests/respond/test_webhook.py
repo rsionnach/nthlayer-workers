@@ -378,7 +378,10 @@ class TestUnrenderedTemplates:
         {**_BINDING, "body": {"revision": "{{previous_revision}}"}},
         {**_BINDING, "headers": {"X-Rev": "{{ revision }}"}},
         {**_BINDING, "verify_after": {**_VERIFY, "query": 'up{rev="{{revision}}"} == bool 1'}},
-    ], ids=["url", "body", "header", "verify-query"])
+        {**_BINDING, "body": {"revision": "{{previous-revision}}"}},
+        {**_BINDING, "body": {"id": "{{context.id}}"}},
+        {**_BINDING, "body": {"id": "{{}}"}},
+    ], ids=["url", "body", "header", "verify-query", "dashed-name", "dotted-name", "empty"])
     @pytest.mark.asyncio
     async def test_it_is_refused_before_any_call(self, binding):
         result, client = await _execute(binding, {"service": "svc"})

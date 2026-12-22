@@ -45,6 +45,10 @@ _ALLOWLIST_ENV = "NTHLAYER_WEBHOOK_ALLOWLIST"
 
 # A ``{{variable}}`` placeholder, with or without inner spaces.
 _TEMPLATE_PATTERN = re.compile(r"\{\{\s*(\w+)\s*\}\}")
+# Anything that looks like a placeholder, whatever its name: what the
+# refusal scans for, so a mistyped one (``{{previous-revision}}``,
+# ``{{context.id}}``) is refused, not sent literally.
+_ANY_PLACEHOLDER = re.compile(r"\{\{([^{}]*)\}\}")
 
 
 @dataclass
@@ -104,9 +108,10 @@ def render_binding_templates(
 
 
 def unrendered_variables(obj: Any) -> set[str]:
-    """Names of every ``{{variable}}`` left in the structure."""
+    """Names of every ``{{...}}`` placeholder left in the structure, any
+    name (not only one rendering could have filled)."""
     if isinstance(obj, str):
-        return set(_TEMPLATE_PATTERN.findall(obj))
+        return {name.strip() for name in _ANY_PLACEHOLDER.findall(obj)}
     if isinstance(obj, dict):
         return set().union(*(unrendered_variables(v) for v in obj.values()))
     if isinstance(obj, list):
