@@ -16,6 +16,11 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from nthlayer_common.api_client import APIResult
 
+from nthlayer_workers.gate_defaults import (
+    DEFAULT_MAX_EVIDENCE_AGE_SECONDS,
+    GATE_ASSESSMENT_FETCH_LIMIT,
+)
+
 
 @pytest.fixture
 def gate_args():
@@ -25,7 +30,7 @@ def gate_args():
         tier="critical",
         commit_sha="abc1234",
         core_url="http://core:8000",
-        max_evidence_age=None,
+        max_evidence_age=DEFAULT_MAX_EVIDENCE_AGE_SECONDS,   # the parser's default
         allow_missing_evidence=False,
     )
 
@@ -88,6 +93,12 @@ class TestGateCLISubmitsAssessment:
             exit_code = await _gate_async(gate_args)
 
         assert exit_code == 0
+        # Core's page cap (LIMIT_CAP, published as maximum: 1000 in core's
+        # docs/api/openapi.json), not the client's default of 100 [opensrm-bx71].
+        client.get_assessments.assert_awaited_once_with(
+            service="fraud-detect", kind="slo_status", limit=GATE_ASSESSMENT_FETCH_LIMIT,
+        )
+        assert GATE_ASSESSMENT_FETCH_LIMIT == 1000
         assert client.submit_assessment.await_count == 1
         envelope = submitted[0]
         # Pull the inner assessment data out of the CloudEvents envelope.
@@ -336,7 +347,7 @@ class TestGateFlags:
         from nthlayer_workers.cli import build_parser
 
         args = build_parser().parse_args(["gate", "--service", "s"])
-        assert (args.max_evidence_age, args.allow_missing_evidence) == (None, False)
+        assert (args.max_evidence_age, args.allow_missing_evidence) == (180.0, False)
 
     def test_values_parse(self):
         from nthlayer_workers.cli import build_parser
