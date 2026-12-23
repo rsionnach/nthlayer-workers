@@ -6,6 +6,17 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [7.0.0](https://github.com/rsionnach/nthlayer-workers/compare/v6.1.0...v7.0.0) (2026-12-23)
+
+
+### ⚠ BREAKING CHANGES
+
+* with RESPOND_APPROVED_ACTIONS on, an approved webhook action whose verify check fails, returns no data, is not boolean or is missing now escalates instead of resolving; the packaged rollback is a stub. See docs/upgrading-7.0.md.
+
+### Features
+
+* approved actions count only when verified · opensrm-7vt9 ([bf24299](https://github.com/rsionnach/nthlayer-workers/commit/bf242991a782ef6a82433c8486073f21c5805e20))
+
 ## [6.1.0](https://github.com/rsionnach/nthlayer-workers/compare/v6.0.0...v6.1.0) (2026-12-22)
 
 
