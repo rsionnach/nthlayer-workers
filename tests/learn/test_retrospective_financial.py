@@ -208,10 +208,10 @@ class TestDeclaredDependenciesByService:
               owner: {group: group:default/team-a}
               service: {name: svc-a, type: api}
               dependencies:
+                # v2 has no dependency ``type`` key; the ref kind carries it
+                # (AUTHORING 7.5): resource: for a database.
                 - service: component:default/dep-one
-                  type: api
-                - service: component:default/dep-two
-                  type: database
+                - service: resource:default/dep-two
         """).strip()
         svc_b = textwrap.dedent("""
             apiVersion: opensrm.nthlayer.io/v2
