@@ -358,6 +358,33 @@ class TestGateFlags:
         ])
         assert (args.max_evidence_age, args.allow_missing_evidence) == (300.0, True)
 
+    def test_thirty_days_is_the_largest_age_accepted(self):
+        """The bound is inclusive: 30 days parses, a second more is refused."""
+        from nthlayer_workers.cli import build_parser
+
+        bound = 30 * 24 * 3600
+        args = build_parser().parse_args(
+            ["gate", "--service", "s", "--max-evidence-age", str(bound)]
+        )
+        assert args.max_evidence_age == float(bound)
+        with pytest.raises(SystemExit):
+            build_parser().parse_args(
+                ["gate", "--service", "s", "--max-evidence-age", str(bound + 1)]
+            )
+
+    def test_the_help_names_the_default_the_parser_uses(self):
+        import argparse
+
+        from nthlayer_workers.cli import build_parser
+        from nthlayer_workers.gate_defaults import DEFAULT_MAX_EVIDENCE_AGE_SECONDS
+
+        gate = next(
+            a for a in build_parser()._actions if isinstance(a, argparse._SubParsersAction)
+        ).choices["gate"]
+        action = next(a for a in gate._actions if "--max-evidence-age" in a.option_strings)
+        assert action.default == DEFAULT_MAX_EVIDENCE_AGE_SECONDS
+        assert f"(default: {DEFAULT_MAX_EVIDENCE_AGE_SECONDS:g}," in action.help
+
     @pytest.mark.parametrize("value", ["0", "-5", "nan", "inf", "x", str(31 * 24 * 3600)])
     def test_an_unusable_age_is_refused(self, value):
         from nthlayer_workers.cli import build_parser
