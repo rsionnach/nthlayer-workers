@@ -861,7 +861,12 @@ incident, the decision under its remediation verdict (`approval.py`
 pending → escalate). Reject escalates and writes nothing. Approve runs the
 action only with `RESPOND_APPROVED_ACTIONS` on: refused (escalate) for no
 action, an unknown action, a `stub` binding or a running cooldown; else
-marker to core (`put_component_state`), re-read, handler. Success resolves
+marker to core (`put_component_state`), re-read, handler (with the
+approval id as `idempotency_key`, sent as the `Idempotency-Key` header).
+Success means the call succeeded AND its verify check passed (`verified`
+True, opensrm-7vt9); a call that succeeded unverified (check failed, could
+not run, no data, or none configured) escalates `verification_failed`
+with execution state `unverified`. Success resolves
 the incident, submits a remediation verdict under the approval (custom
 `approved_action`, not `proposed_action`) and confirms the remediation
 verdict's outcome via `POST /verdicts/{id}/outcome` (retried each cycle
@@ -1357,8 +1362,9 @@ src/nthlayer_workers/registry/
                      # requires_approval / cooldown_seconds /
                      # target_type / applicable_to / not_applicable_to /
                      # blast_radius / estimated_recovery / binding:
-                     #   rollback (high, requires_approval, ArgoCD
-                     #     webhook binding)
+                     #   rollback (high, requires_approval, stub:
+                     #     nothing supplies previous_revision, so its
+                     #     webhook was removed, opensrm-7vt9)
                      #   scale_up (low, no approval, stub, not
                      #     applicable to ai-gate — AI gate failures are
                      #     judgment quality issues not capacity)

@@ -98,6 +98,10 @@ EXECUTION_STARTED = "started"
 EXECUTION_SUCCEEDED = "succeeded"
 EXECUTION_FAILED = "failed"
 EXECUTION_INTERRUPTED = "interrupted"
+# The call succeeded but its verify check did not pass (failed, could not
+# run, returned no data, or there is none): the action ran, and is not
+# counted as done [opensrm-7vt9, actuation decision rule 2].
+EXECUTION_UNVERIFIED = "unverified"
 # APPROVAL_DECISION: how a waiting incident left AWAITING_APPROVAL without a
 # successful run, {"decision", "reason", ...}.
 APPROVAL_DECISION = "approval_decision"
@@ -121,6 +125,7 @@ APPROVED_ACTIONS_ENV = "RESPOND_APPROVED_ACTIONS"
 # Any reason not listed escalated before the handler was called.
 _ESCALATION_SUMMARY = {
     "execution_failed": "approved action failed",
+    "verification_failed": "approved action ran, not verified",
     "execution_interrupted": "approved action may have run",
     "rejected_during_run": "approved action ran, then was rejected",
 }
@@ -912,13 +917,26 @@ class RespondModule:
             return
 
         try:
-            result = await registry.execute(action, target, context)
+            result = await registry.execute(
+                action, target, context, idempotency_key=read.approval_id,
+            )
         except Exception as exc:  # noqa: BLE001
             result = {"success": False, "detail": f"{type(exc).__name__}: {exc}"}
         detail = str(result.get("detail", ""))
         if result.get("success") is not True:
             execution.update(state=EXECUTION_FAILED, detail=detail)
             await self._escalate_approval(context, "execution_failed", detail=detail, **approval)
+            return
+        # Success means verified [opensrm-7vt9]: a call that returned 200 and
+        # changed nothing is the case the verify check exists for. Anything
+        # but a passed check leaves the incident open with an operator.
+        if result.get("verified") is not True:
+            why = str(result.get("verification_detail") or "no verify check result")
+            detail = f"{detail}; {why}" if detail else why
+            execution.update(state=EXECUTION_UNVERIFIED, detail=detail)
+            await self._escalate_approval(
+                context, "verification_failed", detail=detail, **approval,
+            )
             return
 
         execution.update(state=EXECUTION_SUCCEEDED, detail=detail, outcome=OUTCOME_PENDING)

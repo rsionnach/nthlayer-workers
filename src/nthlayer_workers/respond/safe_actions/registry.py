@@ -154,7 +154,8 @@ class SafeActionRegistry:
     ) -> dict:
         """Validate, check cooldown, check blast radius, call handler, log.
 
-        Returns {"success": bool, "detail": str, "timestamp": str}.
+        Returns {"success": bool, "detail": str, "verified": bool | None,
+        "verification_detail": str | None, "timestamp": str}.
         Raises KeyError for unknown action names.
         Raises RuntimeError when cooldown or blast radius check fails.
         """
@@ -192,8 +193,13 @@ class SafeActionRegistry:
             name, target, timestamp, result.get("success"),
         )
 
+        # verified / verification_detail are the handler's verify check,
+        # which the caller needs to count a run as done [opensrm-7vt9]:
+        # missing (a handler with no check) reads as None, not verified.
         return {
             "success": result.get("success", False),
             "detail": result.get("detail", ""),
+            "verified": result.get("verified"),
+            "verification_detail": result.get("verification_detail"),
             "timestamp": timestamp,
         }
