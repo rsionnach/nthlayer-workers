@@ -619,6 +619,7 @@ class MeasureModule:
         }
         if reason is not None:
             data["reason"] = reason
+        # After reason, so the envelope keeps the key order it had before.
         data["window"] = slo.get("window", "30d")
         assessment = {
             "id": assessment_id,

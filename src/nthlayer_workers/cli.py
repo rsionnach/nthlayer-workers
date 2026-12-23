@@ -14,9 +14,10 @@ from nthlayer_workers.gate_defaults import (
 )
 from nthlayer_workers.runner import ModuleRunner
 
+# The largest --change-lookback-seconds or --change-skew-seconds, and the
+# largest --max-evidence-age: 30 days each, which keeps datetime arithmetic
+# in range. Separate names, so either can change without moving the other.
 _MAX_CHANGE_WINDOW_SECONDS = 30 * 24 * 3600
-# The largest --max-evidence-age: 30 days, which keeps the cutoff's
-# datetime arithmetic in range.
 _MAX_EVIDENCE_AGE_SECONDS = 30 * 24 * 3600
 
 
