@@ -151,9 +151,9 @@ def test_a_service_with_pointers_puts_its_lines_in_the_prompt(agent_name, reques
 
 @pytest.mark.parametrize(
     "context",
-    [..., [], None, "junk", [{"kind": "runbook"}], [{"title": "Runbook", "ref": "  "}],
+    [..., [], None, "junk", 7, True, [{"kind": "runbook"}], [{"title": "Runbook", "ref": "  "}],
      [{"ref": RUNBOOK}], [{"title": 7, "ref": RUNBOOK}], ["junk", 3]],
-    ids=["absent", "empty", "null", "not-a-list", "no-ref", "blank-ref", "no-title",
+    ids=["absent", "empty", "null", "not-a-list", "number", "bool", "no-ref", "blank-ref", "no-title",
          "non-str-title", "non-dict-items"],
 )
 def test_a_snapshot_with_no_usable_context_gives_the_prompt_of_before(context, triage, investigation):
