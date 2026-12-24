@@ -11,9 +11,9 @@ and ranks the result with ``rank_change_candidates``. Fail-open, like
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 import structlog
 from nthlayer_common.api_client import CoreAPIClient
@@ -49,12 +49,18 @@ class ChangeLookupResult:
     ``capped`` (stopped at the page cap with more rows waiting), ``partial``
     (a manifest was missing or unreadable, so that service's dependencies
     were not searched), else ``ok``.
+
+    ``manifests``: each affected service's manifest as read for its
+    dependencies (normalized name to the dict core served, or ``None`` when it
+    could not be read), so the snapshot's context reuses the read
+    [opensrm-tko8.4]. Not a snapshot field.
     """
 
     candidates: list[dict[str, Any]]
     status: str
     lookback_seconds: int
     skew_seconds: int
+    manifests: dict[str, dict | None] = field(default_factory=dict)
 
     def as_snapshot_fields(self) -> dict[str, Any]:
         return {
@@ -108,31 +114,41 @@ def _record_problem(status: str, **context: Any) -> None:
         pass
 
 
-async def _dependencies_of(
-    client: CoreAPIClient, service: str
-) -> tuple[dict[str, str], bool]:
-    """Map each direct dependency of ``service`` to it. Second item: manifest read."""
+class _ManifestRead(NamedTuple):
+    """One affected service's manifest read: its direct dependencies (each
+    mapped to the service), whether they could be used, and the manifest as
+    core served it, ``None`` when it could not be read. ``deps_ok`` is false
+    for a manifest read whose ``dependencies`` is unusable."""
+
+    deps: dict[str, str]
+    deps_ok: bool
+    manifest: dict | None
+
+
+async def _dependencies_of(client: CoreAPIClient, service: str) -> _ManifestRead:
+    """Read ``service``'s manifest for its direct dependencies."""
     try:
         result = await client.get_manifest(service)
     except Exception:  # noqa: BLE001 - CoreAPIClient should not raise; degrade
         logger.info("correlate_change_manifest_exception", service=service, exc_info=True)
-        return {}, False
+        return _ManifestRead({}, False, None)
     if not (result.ok and isinstance(result.data, dict)):
         logger.info(
             "correlate_change_manifest_unavailable",
             service=service,
             status_code=getattr(result, "status_code", None),
         )
-        return {}, False
+        return _ManifestRead({}, False, None)
     deps: dict[str, str] = {}
     entries = result.data.get("dependencies") or []
     if not isinstance(entries, list):
-        return {}, False
+        # The manifest was read; only its dependencies are unusable.
+        return _ManifestRead({}, False, result.data)
     for entry in entries:
         name = entry.get("name") if isinstance(entry, dict) else None
         if isinstance(name, str) and name:
             deps[normalize_service_ref(name)] = service
-    return deps, True
+    return _ManifestRead(deps, True, result.data)
 
 
 class _PageError(Exception):
@@ -218,8 +234,15 @@ async def lookup_change_candidates(
     reported_lookback = _whole_seconds(lookback_seconds)
     reported_skew = _whole_seconds(skew_seconds)
 
+    # Shared with every result() below and filled once the reads finish, so
+    # a lookup that fails before then returns no manifests at all, and one
+    # that fails after returns them all.
+    manifests: dict[str, dict | None] = {}
+
     def result(candidates: list[dict[str, Any]], status: str) -> ChangeLookupResult:
-        return ChangeLookupResult(candidates, status, reported_lookback, reported_skew)
+        return ChangeLookupResult(
+            candidates, status, reported_lookback, reported_skew, manifests,
+        )
 
     try:
         if anchor.tzinfo is None:
@@ -234,8 +257,9 @@ async def lookup_change_candidates(
 
         # _dependencies_of never raises, so the reads run together.
         reads = await asyncio.gather(*(_dependencies_of(client, svc) for svc in affected))
-        deps_by_service = {svc: deps for svc, (deps, _) in zip(affected, reads, strict=True)}
-        partial = not all(read for _, read in reads)
+        deps_by_service = {svc: r.deps for svc, r in zip(affected, reads, strict=True)}
+        manifests.update({svc: r.manifest for svc, r in zip(affected, reads, strict=True)})
+        partial = not all(r.deps_ok for r in reads)
 
         queried = list(affected)
         for deps in deps_by_service.values():

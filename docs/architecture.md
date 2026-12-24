@@ -668,6 +668,22 @@ column when opened [opensrm-ffpk].
     "change_lookup_capped")`. A change never opens a window.
     `find_change_candidates` (legacy CLI, `engine.py`) calls the same
     ranking with no skew.
+  - Context (opensrm-tko8.4, `context.py`; design
+    `nthlayer/docs/superpowers/specs/2026-12-16-deterministic-context-design.md`):
+    `context` beside `breaches`, items `{kind, title, ref, source,
+    applies_to: {service, slo}}` resolved by fixed rules from each
+    breached service's own manifest, as the change lookup already read it
+    (no extra fetch): `ownership.runbook` and `ownership.documentation`
+    one service-wide item each (`slo` null), and each breached SLO's
+    `indicator_query` one `slo_query` item for that SLO. An absent field
+    gives no item; a service breached twice gives each item once. A
+    breached service whose manifest could not be read gives no items, a
+    `correlate_context_manifest_unavailable` log and
+    `errors_total(component="correlate", error_type="context_manifest")`;
+    one the lookup never read (it failed first) gives one
+    `correlate_context_manifests_not_read` line, and an unexpected error
+    `error_type="context_failed"`. Changes are not copied in, dependencies' pointers are not read, and
+    context never fails a snapshot.
 - `CorrelateTopologyModule` (P3-D.2, 1h): lazy-imports
   `detect_topology_divergence()` from
   `nthlayer_workers.correlate.traces.topology`; also calls
@@ -1417,6 +1433,7 @@ tests/
     test_text_order_sites.py     # opensrm-ma17 summary samples, first/last seen
     test_store_instants.py       # opensrm-ffpk store ts_utc windows + migration
     test_change_lookup.py        # opensrm-l6qh.3 change lookup + status
+    test_context.py              # opensrm-tko8.4 snapshot context rules
     test_correlation_changes.py  # rank_change_candidates (signed, skew)
     test_topology_module.py
     test_contract_module.py

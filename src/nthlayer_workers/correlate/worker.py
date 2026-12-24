@@ -213,6 +213,15 @@ class CorrelateSessionModule:
         )
         snapshot_data.update(change_lookup.as_snapshot_fields())
 
+        # The context the breached service's manifest gives (runbook,
+        # documentation, the breached SLO's query), from the manifests the
+        # change lookup read: no extra fetch [opensrm-tko8.4]. Never raises.
+        from nthlayer_workers.correlate.context import snapshot_context
+
+        snapshot_data["context"] = snapshot_context(
+            change_lookup.manifests, snapshot_data["breaches"],
+        )
+
         # P3-D.3: NL summary — non-blocking, 5s timeout
         from nthlayer_workers.correlate.summary import generate_summary
         snapshot_data["nl_summary"] = await generate_summary(snapshot_data, window.events)
