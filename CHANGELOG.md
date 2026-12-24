@@ -6,6 +6,13 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [7.0.3](https://github.com/rsionnach/nthlayer-workers/compare/v7.0.2...v7.0.3) (2026-12-24)
+
+
+### Bug Fixes
+
+* respond opens an infrastructure incident's case late · opensrm-czlx ([d947a13](https://github.com/rsionnach/nthlayer-workers/commit/d947a13bedfcf1a20b320a41134c5c9eaca13e9f))
+
 ## [7.0.2](https://github.com/rsionnach/nthlayer-workers/compare/v7.0.1...v7.0.2) (2026-12-24)
 
 
