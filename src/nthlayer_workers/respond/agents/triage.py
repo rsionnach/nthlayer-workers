@@ -9,6 +9,7 @@ from nthlayer_common.prompts import extract_confidence, load_prompt, render_user
 
 from nthlayer_workers.data import PROMPTS_DIR
 from nthlayer_workers.respond.agents.base import AgentBase
+from nthlayer_workers.respond.agents.context_lines import context_lines
 from nthlayer_workers.respond.agents.response_models import TriageResponse
 from nthlayer_workers.respond.types import AgentRole, IncidentContext, TriageResult
 
@@ -60,6 +61,9 @@ class TriageAgent(AgentBase):
         svc_ctx = self._build_service_context_prompt(context)
         if svc_ctx:
             parts.append(svc_ctx)
+        manifest_context = context_lines(context.metadata or {})
+        if manifest_context:
+            parts.append("\n" + "\n".join(manifest_context))
 
         # Prune topology to trigger service + 1 hop (reduces prompt tokens)
         trigger_svc = (context.metadata or {}).get("trigger_service", "")

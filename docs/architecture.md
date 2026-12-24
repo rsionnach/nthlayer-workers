@@ -1056,6 +1056,13 @@ Per-agent subclasses (`triage.py`, `investigation.py`,
   hallucinated actions. Mechanical threshold check clears
   `root_cause` when `root_cause_confidence < threshold` (config
   `root_cause_threshold`, default 0.7).
+- **Manifest context in prompts** (`respond/agents/context_lines.py`,
+  opensrm-tko8.5): `open_from_snapshot` copies the snapshot's `context`
+  (opensrm-tko8.4) to `metadata["context"]`, and the triage and
+  investigation prompts render it after the service context, one line per
+  item (`- <title> (<service>): <ref>`, whitespace collapsed, ref cut to 500
+  chars, at most 20 shown). A snapshot without usable context leaves both
+  prompts byte-identical.
 - **CommunicationAgent**: `role=COMMUNICATION`, `default_timeout=20`,
   `response_model=CommunicationResponse` (P3-E.2). Two-phase: Phase 1
   (remediation is None) drafts initial status update; Phase 2
@@ -1449,6 +1456,7 @@ tests/
     test_coordinator.py
     test_respond_worker.py       # P3-E.1
     test_service_context.py      # opensrm-pf17.1 breach -> agent prompts
+    test_manifest_context.py     # opensrm-tko8.5 snapshot context -> agent prompts
     test_respond_worker_integration.py  # End-to-end milestone
     test_runner.py               # EscalationRunner
     test_schedule.py             # resolve_oncall (st4s.5)
