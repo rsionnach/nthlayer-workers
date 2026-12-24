@@ -67,8 +67,8 @@ def _breaches(*slos: str, service: str = "checkout") -> list[dict]:
     return snapshot_breaches([assessment_to_event(a) for a in assessments])
 
 
-def _metric() -> float:
-    return errors_total.labels(component="correlate", error_type="context_manifest")._value.get()
+def _metric(error_type: str = "context_manifest") -> float:
+    return errors_total.labels(component="correlate", error_type=error_type)._value.get()
 
 
 # ------------------------------------------------------------------ rules
@@ -221,10 +221,16 @@ def test_an_unreadable_manifest_gives_no_items_and_a_counted_logged_miss():
     assert event["service"] == "checkout"
 
 
-def test_a_service_the_lookup_never_read_is_a_miss():
+def test_services_the_lookup_never_read_log_once_and_count_no_miss():
+    # The lookup failed before its reads and counted that itself.
     before = _metric()
-    assert snapshot_context({}, _breaches("availability")) == []
-    assert _metric() == before + 1
+    breaches = _breaches("availability") + _breaches("availability", service="payments")
+    with capture_logs() as logs:
+        assert snapshot_context({}, breaches) == []
+    assert _metric() == before
+    (event,) = [e for e in logs if e["event"] == "correlate_context_manifests_not_read"]
+    assert event["services"] == ["checkout", "payments"]
+    assert not [e for e in logs if e["event"] == "correlate_context_manifest_unavailable"]
 
 
 def test_snapshot_context_keeps_breached_services_apart():
@@ -325,14 +331,16 @@ async def test_a_failure_in_context_never_fails_the_snapshot(monkeypatch):
     manifest = _manifest(ownership={"runbook": RUNBOOK})
     client = _slo_status_client(APIResult(ok=True, status_code=200, data=manifest),
                                 datetime.now(UTC) - timedelta(minutes=5))
-    before = _metric()
+    before, manifest_before = _metric("context_failed"), _metric()
     with capture_logs() as logs:
         await CorrelateSessionModule(client=client).process_cycle()
 
     client.submit_assessment.assert_awaited_once()
     assert _snapshot_data(client)["context"] == []
-    # Counted and logged, so a bug in context shows instead of passing quietly.
-    assert _metric() == before + 1
+    # Counted and logged, so a bug in context shows instead of passing quietly,
+    # and apart from a manifest miss.
+    assert _metric("context_failed") == before + 1
+    assert _metric() == manifest_before
     (event,) = [e for e in logs if e["event"] == "correlate_context_failed"]
     assert event["error_class"] == "RuntimeError"
 
@@ -356,4 +364,16 @@ async def test_a_manifest_whose_dependencies_are_unusable_still_gives_context():
 
     data = _snapshot_data(client)
     assert data["change_lookup"]["status"] == "partial"
+    assert [i["kind"] for i in data["context"]] == ["runbook"]
+
+
+async def test_a_lookup_that_fails_after_its_reads_still_gives_context():
+    manifest = _manifest(ownership={"runbook": RUNBOOK}, slos=[])
+    client = _slo_status_client(APIResult(ok=True, status_code=200, data=manifest),
+                                datetime.now(UTC) - timedelta(minutes=5))
+    client.get_changes = AsyncMock(side_effect=RuntimeError("core down"))
+    await CorrelateSessionModule(client=client).process_cycle()
+
+    data = _snapshot_data(client)
+    assert data["change_lookup"]["status"] == "failed"
     assert [i["kind"] for i in data["context"]] == ["runbook"]

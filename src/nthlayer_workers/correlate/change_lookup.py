@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 import structlog
 from nthlayer_common.api_client import CoreAPIClient
@@ -114,33 +114,41 @@ def _record_problem(status: str, **context: Any) -> None:
         pass
 
 
-async def _dependencies_of(
-    client: CoreAPIClient, service: str
-) -> tuple[dict[str, str], bool, dict | None]:
-    """Map each direct dependency of ``service`` to it. Second item: whether
-    the dependencies were read; third: the manifest, or ``None`` if unread."""
+class _ManifestRead(NamedTuple):
+    """One affected service's manifest read: its direct dependencies (each
+    mapped to the service), whether they could be used, and the manifest as
+    core served it, ``None`` when it could not be read. ``deps_ok`` is false
+    for a manifest read whose ``dependencies`` is unusable."""
+
+    deps: dict[str, str]
+    deps_ok: bool
+    manifest: dict | None
+
+
+async def _dependencies_of(client: CoreAPIClient, service: str) -> _ManifestRead:
+    """Read ``service``'s manifest for its direct dependencies."""
     try:
         result = await client.get_manifest(service)
     except Exception:  # noqa: BLE001 - CoreAPIClient should not raise; degrade
         logger.info("correlate_change_manifest_exception", service=service, exc_info=True)
-        return {}, False, None
+        return _ManifestRead({}, False, None)
     if not (result.ok and isinstance(result.data, dict)):
         logger.info(
             "correlate_change_manifest_unavailable",
             service=service,
             status_code=getattr(result, "status_code", None),
         )
-        return {}, False, None
+        return _ManifestRead({}, False, None)
     deps: dict[str, str] = {}
     entries = result.data.get("dependencies") or []
     if not isinstance(entries, list):
         # The manifest was read; only its dependencies are unusable.
-        return {}, False, result.data
+        return _ManifestRead({}, False, result.data)
     for entry in entries:
         name = entry.get("name") if isinstance(entry, dict) else None
         if isinstance(name, str) and name:
             deps[normalize_service_ref(name)] = service
-    return deps, True, result.data
+    return _ManifestRead(deps, True, result.data)
 
 
 class _PageError(Exception):
@@ -226,6 +234,9 @@ async def lookup_change_candidates(
     reported_lookback = _whole_seconds(lookback_seconds)
     reported_skew = _whole_seconds(skew_seconds)
 
+    # Shared with every result() below and filled once the reads finish, so
+    # a lookup that fails before then returns no manifests at all, and one
+    # that fails after returns them all.
     manifests: dict[str, dict | None] = {}
 
     def result(candidates: list[dict[str, Any]], status: str) -> ChangeLookupResult:
@@ -246,11 +257,9 @@ async def lookup_change_candidates(
 
         # _dependencies_of never raises, so the reads run together.
         reads = await asyncio.gather(*(_dependencies_of(client, svc) for svc in affected))
-        deps_by_service = {svc: deps for svc, (deps, _, _) in zip(affected, reads, strict=True)}
-        manifests.update(
-            {svc: manifest for svc, (_, _, manifest) in zip(affected, reads, strict=True)}
-        )
-        partial = not all(read for _, read, _ in reads)
+        deps_by_service = {svc: r.deps for svc, r in zip(affected, reads, strict=True)}
+        manifests.update({svc: r.manifest for svc, r in zip(affected, reads, strict=True)})
+        partial = not all(r.deps_ok for r in reads)
 
         queried = list(affected)
         for deps in deps_by_service.values():

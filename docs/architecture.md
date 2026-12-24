@@ -679,8 +679,10 @@ column when opened [opensrm-ffpk].
     gives no item; a service breached twice gives each item once. A
     breached service whose manifest could not be read gives no items, a
     `correlate_context_manifest_unavailable` log and
-    `errors_total(component="correlate", error_type="context_manifest")`.
-    Changes are not copied in, dependencies' pointers are not read, and
+    `errors_total(component="correlate", error_type="context_manifest")`;
+    one the lookup never read (it failed first) gives one
+    `correlate_context_manifests_not_read` line, and an unexpected error
+    `error_type="context_failed"`. Changes are not copied in, dependencies' pointers are not read, and
     context never fails a snapshot.
 - `CorrelateTopologyModule` (P3-D.2, 1h): lazy-imports
   `detect_topology_divergence()` from

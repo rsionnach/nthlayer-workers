@@ -130,37 +130,49 @@ def snapshot_context(manifests: dict[str, dict | None], breaches: list[dict]) ->
 
     ``manifests`` is what the change lookup read (normalized service name to
     the manifest, or ``None`` when it could not be read), so no manifest is
-    fetched twice. A breached service with no readable manifest gives no
-    items and a counted, logged miss (``errors_total{component="correlate",
-    error_type="context_manifest"}``). Never raises: context never fails a
-    snapshot.
+    fetched twice. The keys agree with each manifest's ``name``: core looks a
+    manifest up by its exact name, and both sides are normalized.
+
+    - A breached service whose manifest was read and could not be used
+      (``None``) gives no items and a counted, logged miss
+      (``errors_total{component="correlate", error_type="context_manifest"}``).
+    - One the lookup never read (it failed first, and has counted that as
+      ``change_lookup``) gives no items and one log line for the snapshot,
+      not a miss per service.
+    - Anything else that goes wrong gives no context, a
+      ``correlate_context_failed`` log and
+      ``errors_total{..., error_type="context_failed"}``.
+
+    Never raises: context never fails a snapshot.
     """
     try:
         items: list[dict] = []
+        not_read: list[str] = []
         for service in breached_services(breaches):
-            manifest = manifests.get(service)
+            if service not in manifests:
+                not_read.append(service)
+                continue
+            manifest = manifests[service]
             if not isinstance(manifest, dict):
-                _record_miss(service)
+                logger.warning("correlate_context_manifest_unavailable", service=service)
+                _count("context_manifest")
                 continue
             items.extend(resolve_context(manifest, breaches))
+        if not_read:
+            logger.info("correlate_context_manifests_not_read", services=not_read)
         return items
     except Exception as exc:  # noqa: BLE001 - fail-open: never block the snapshot
         logger.warning(
             "correlate_context_failed", error=str(exc), error_class=type(exc).__name__,
         )
-        _count_miss()
+        _count("context_failed")
         return []
 
 
-def _record_miss(service: str) -> None:
-    logger.warning("correlate_context_manifest_unavailable", service=service)
-    _count_miss()
-
-
-def _count_miss() -> None:
+def _count(error_type: str) -> None:
     try:
         from nthlayer_common.metrics import errors_total
 
-        errors_total.labels(component="correlate", error_type="context_manifest").inc()
+        errors_total.labels(component="correlate", error_type=error_type).inc()
     except Exception:  # noqa: BLE001 - metrics infra may not be configured
         pass
