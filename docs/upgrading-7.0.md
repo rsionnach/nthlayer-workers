@@ -16,7 +16,7 @@ to resolve its incident may now escalate it, on purpose.
 | the call succeeded, the binding has no `verify_after` | resolved, outcome confirmed | escalated (`verification_failed`): nothing showed it worked |
 | a `{{variable}}` nothing fills (in the URL, headers, body or verify query) | sent literally | refused before the call, escalated (`execution_failed`) |
 | a variable rendered into the URL | as is | percent-encoded (`/`, `?`, `#` cannot change the path) |
-| a variable rendered into the verify query | as is | escaped as a PromQL string (`"` and `\\` cannot close the label value) |
+| a variable rendered into the verify query | as is | escaped as a PromQL string (`"` and `\` cannot close the label value) |
 | verify answer | passed only when the first sample read 1.0 | passes when every sample is 1; any 0 fails; any other value fails as not boolean; none is no data |
 | the call | no idempotency key | `Idempotency-Key: <approval id>` |
 | the packaged `rollback` | an ArgoCD webhook posting `{{previous_revision}}` literally | `binding: stub` (an approved rollback escalates `stub_binding`) |

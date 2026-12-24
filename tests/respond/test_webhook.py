@@ -447,6 +447,28 @@ class TestEncoding:
         assert client.get.call_args.kwargs["params"]["query"] == sent
 
 
+    @pytest.mark.asyncio
+    async def test_only_the_verify_query_is_promql_escaped(self):
+        # verify_after's description is prose, not PromQL [opensrm-dkhh]: a
+        # quote in it reaches the result as written. The query still escapes.
+        binding = {**_BINDING, "verify_after": _VERIFY | {
+            "query": 'up{service="{{service}}"} == bool 1',
+            "description": "{{service}} is up"}}
+        result, client = await _execute(binding, {"service": 'x"y'}, verify_payload=_vector("1"))
+        assert result.verification_detail == 'Verified: x"y is up'
+        assert client.get.call_args.kwargs["params"]["query"] == 'up{service="x\\"y"} == bool 1'
+
+
+class TestRefusalDetail:
+    @pytest.mark.asyncio
+    async def test_it_names_what_was_missing_and_what_was_supplied(self):
+        binding = {**_BINDING, "body": {"revision": "{{revision}}"}}
+        result, client = await _execute(binding, {"service": "svc", "incident_id": "INC-1"})
+        assert result.detail == (
+            "unrendered template variable(s): revision; supplied: incident_id, service")
+        client.post.assert_not_awaited()
+
+
 class TestWebhookHandler:
     """The registered handler hands the approval id to the dispatcher as the
     Idempotency-Key, never as a template variable [opensrm-7vt9]."""
