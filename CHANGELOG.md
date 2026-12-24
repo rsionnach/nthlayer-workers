@@ -6,6 +6,14 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [7.0.1](https://github.com/rsionnach/nthlayer-workers/compare/v7.0.0...v7.0.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* gate fetches core's page cap; tidy names · opensrm-bx71 ([55ec17a](https://github.com/rsionnach/nthlayer-workers/commit/55ec17a42c4e6ab27201244c5f57dfe51ae41964))
+* name a quarantined module's skip and its remedy · opensrm-zhnd ([dfd32cc](https://github.com/rsionnach/nthlayer-workers/commit/dfd32cc8aaee3dc8270b159350c489e7f9a7ca26))
+
 ## [7.0.0](https://github.com/rsionnach/nthlayer-workers/compare/v6.1.0...v7.0.0) (2026-12-23)
 
 
