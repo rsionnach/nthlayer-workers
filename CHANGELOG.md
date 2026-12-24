@@ -6,6 +6,13 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [7.3.0](https://github.com/rsionnach/nthlayer-workers/compare/v7.2.0...v7.3.0) (2026-12-24)
+
+
+### Features
+
+* workers check their core token at startup · opensrm-u9wc ([dc2115c](https://github.com/rsionnach/nthlayer-workers/commit/dc2115c1176e41522a128fc2849e577f195066c6))
+
 ## [7.2.0](https://github.com/rsionnach/nthlayer-workers/compare/v7.1.0...v7.2.0) (2026-12-24)
 
 
