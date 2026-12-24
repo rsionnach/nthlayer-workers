@@ -211,7 +211,13 @@ def main():
         respond = RespondModule(client=client, config=respond_config)
         runner.register(respond, interval_seconds=args.respond_interval)
 
-        asyncio.run(runner.run())
+        from nthlayer_workers.runner import CoreAuthRefused
+
+        try:
+            asyncio.run(runner.run())
+        except CoreAuthRefused as exc:
+            # Printed to stderr; exit status 1 [opensrm-u9wc].
+            raise SystemExit(f"nthlayer-workers: {exc}") from None
 
     elif args.command == "gate":
         exit_code = _run_gate(args)
