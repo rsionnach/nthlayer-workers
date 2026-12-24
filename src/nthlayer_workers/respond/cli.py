@@ -25,7 +25,7 @@ from nthlayer_workers.respond.config import RespondConfig, load_config
 from nthlayer_workers.respond.context_store import SQLiteContextStore
 from nthlayer_workers.respond.coordinator import Coordinator
 from nthlayer_workers.respond.safe_actions.actions import register_builtin_actions
-from nthlayer_workers.respond.safe_actions.registry import SafeActionRegistry
+from nthlayer_workers.respond.safe_actions.registry import SafeAction, SafeActionRegistry
 from nthlayer_workers.respond.types import AgentRole, IncidentContext, IncidentState
 
 logger = structlog.get_logger(__name__)
@@ -338,7 +338,7 @@ async def _handle_interactions(
 # ------------------------------------------------------------------ #
 
 
-def _replay_verifies(action) -> None:
+def _mark_replay_verified(action: SafeAction) -> None:
     """Make a replay action's run report a passed verify check.
 
     A replay scenario simulates a world in which the action it proposes works,
@@ -408,7 +408,7 @@ async def replay_command(
     registry = SafeActionRegistry(os.path.join(work_dir, "replay-cooldowns.db"))
     register_builtin_actions(registry)
     for listed in registry.list_actions():
-        _replay_verifies(registry.get(listed["name"]))
+        _mark_replay_verified(registry.get(listed["name"]))
 
     # In --no-model replay, override the registry's requires_approval to match
     # the scenario mock_response intent so the replay exercises the intended flow.

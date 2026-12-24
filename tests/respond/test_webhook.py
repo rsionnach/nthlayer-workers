@@ -469,6 +469,14 @@ class TestRefusalDetail:
         client.post.assert_not_awaited()
 
 
+    @pytest.mark.asyncio
+    async def test_it_says_when_nothing_was_supplied(self):
+        binding = {**_BINDING, "url": "https://api.internal/apps/x", "body": {"r": "{{revision}}"}}
+        result, client = await _execute(binding, {})
+        assert result.detail == "unrendered template variable(s): revision; supplied: none"
+        client.post.assert_not_awaited()
+
+
 class TestWebhookHandler:
     """The registered handler hands the approval id to the dispatcher as the
     Idempotency-Key, never as a template variable [opensrm-7vt9]."""

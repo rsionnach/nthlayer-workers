@@ -213,7 +213,7 @@ def run_failure(result: dict) -> str | None:
     nothing is the case the check exists for, and a handler with no check
     (``verified`` None) is not verified [opensrm-hhyd].
     """
-    detail = str(result.get("detail", ""))
+    detail = str(result.get("detail") or "")
     if result.get("success") is not True:
         return f"Action failed: {detail}" if detail else "Action failed"
     if result.get("verified") is not True:

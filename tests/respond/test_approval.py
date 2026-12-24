@@ -30,10 +30,10 @@ import copy
 from datetime import UTC, datetime, timedelta
 
 import pytest
-import structlog
 from nthlayer_common.api_client import APIResult
 from nthlayer_common.verdicts import VALID_VERDICT_TYPES, to_dict
 from nthlayer_common.verdicts import create as verdict_create
+from structlog.testing import capture_logs
 
 from nthlayer_workers.respond.approval import Decision, read_decision
 from nthlayer_workers.respond.config import RespondConfig
@@ -53,6 +53,7 @@ from nthlayer_workers.respond.worker import (
     APPROVAL_EXECUTION,
     APPROVAL_SEEN_DISABLED,
     APPROVED_ACTIONS_ENV,
+    CASE_RESOLUTION,
     EXECUTION_STARTED,
     EXECUTION_UNVERIFIED,
     RespondModule,
@@ -441,7 +442,7 @@ async def test_switch_off_an_approval_waits_and_runs_nothing():
     module, handler = _module(core, execute=False)
     context = _waiting(core, module)
     core.approve(REM, approval_id="vrd-approval-1")
-    with structlog.testing.capture_logs() as logs:
+    with capture_logs() as logs:
         await module.process_cycle()
         await module.process_cycle()
     events = [e for e in logs if e["event"] == "respond_approval_execution_disabled"]
@@ -678,6 +679,27 @@ async def test_a_cycle_drops_terminal_incidents_past_retention_from_memory():
 
     assert set(module._incidents) == {"INC-RESOLVED-NEW", "INC-WAITING-OLD"}
     assert set((await module.get_state())["incidents"]) == set(module._incidents)
+
+
+async def test_pruning_a_resolved_incident_whose_case_is_open_says_so():
+    """A RESOLVED incident past retention with no case resolution leaves its
+    core case open; pruning logs that, since nothing retries it after."""
+    core = _Core()
+    module, _ = _module(core)
+    aged = (datetime.now(UTC) - timedelta(seconds=7200)).isoformat()
+    done = _incident("INC-CASE-DONE", IncidentState.RESOLVED, aged)
+    done.metadata[CASE_RESOLUTION] = "resolved"
+    for context in (_incident("INC-CASE-OPEN", IncidentState.RESOLVED, aged), done,
+                    _incident("INC-ESCALATED", IncidentState.ESCALATED, aged)):
+        module._incidents[context.id] = context
+
+    with capture_logs() as logs:
+        module._prune_terminal_incidents()
+
+    assert module._incidents == {}
+    assert [(e["event"], e["incident_id"]) for e in logs
+            if e["event"] == "respond_case_resolve_abandoned"] == [
+        ("respond_case_resolve_abandoned", "INC-CASE-OPEN")]
 
 
 async def test_marker_write_raising_runs_nothing():

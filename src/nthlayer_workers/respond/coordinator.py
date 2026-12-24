@@ -167,10 +167,14 @@ class Coordinator:
             exec_result = await registry.execute(action, target, context)
         except Exception as exc:  # noqa: BLE001
             logger.error("approve_execution_failed", error=str(exc))
-            failure = f"Approved action failed: {exc}"
+            failure = f"Action failed: {exc}"
         else:
             failure = run_failure(exec_result)
-            remediation.execution_result = str(exec_result.get("detail", ""))
+            if failure is None:
+                remediation.execution_result = str(exec_result.get("detail") or "")
+            else:
+                logger.warning("approve_not_done", incident=context.id, reason=failure)
+                remediation.execution_result = failure
 
         if failure is None:
             remediation.executed = True

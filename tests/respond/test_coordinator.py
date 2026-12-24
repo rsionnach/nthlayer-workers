@@ -1084,10 +1084,23 @@ async def test_approve_escalates_a_run_that_is_not_verified(
 
     assert result.state == IncidentState.ESCALATED
     assert result.remediation.executed is False
-    assert result.remediation.execution_result == exec_result["detail"]
+    assert result.remediation.execution_result == reasoning
     last = verdict_store.get(result.verdict_chain[-1])
     assert last.judgment.action == "escalate"
     assert last.judgment.reasoning == reasoning
+
+
+async def test_approve_escalates_a_raising_run_as_failed(
+    make_coordinator, context_store, verdict_store, triggered_context
+):
+    coord = await _awaiting_approval(make_coordinator, triggered_context, None)
+    coord._registry.execute = AsyncMock(side_effect=RuntimeError("cooldown active"))
+
+    result = await coord.approve("INC-2026-0001")
+
+    assert result.state == IncidentState.ESCALATED
+    assert verdict_store.get(result.verdict_chain[-1]).judgment.reasoning == (
+        "Action failed: cooldown active")
 
 
 async def test_approve_resolves_a_verified_run(
@@ -1104,3 +1117,9 @@ async def test_approve_resolves_a_verified_run(
     assert result.state == IncidentState.RESOLVED
     assert result.remediation.executed is True
     assert verdict_store.get(result.verdict_chain[-1]).judgment.action == "approve"
+
+
+def test_a_missing_detail_is_not_rendered_as_none():
+    from nthlayer_workers.respond.safe_actions.registry import run_failure
+
+    assert run_failure({"success": False, "detail": None, "verified": None}) == "Action failed"

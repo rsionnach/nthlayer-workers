@@ -1217,9 +1217,9 @@ class RespondModule:
                 tiers[svc] = "standard"
         return tiers
 
-    def _kept(self, context: IncidentContext) -> bool:
-        """False for a terminal incident past retention whose outcome write is
-        not pending: it is neither persisted nor kept in memory."""
+    def _retained(self, context: IncidentContext) -> bool:
+        """True while an incident is persisted and kept in memory: it is
+        active, terminal within retention, or has an outcome write pending."""
         retention = self.config.terminal_retention_seconds
         return not _is_terminal_and_aged(context, retention) or _outcome_write_pending(context)
 
@@ -1227,8 +1227,17 @@ class RespondModule:
         """Drop terminal incidents past retention from memory, as get_state
         drops them from what is persisted, so a long-running worker holds
         what a restarted one would [opensrm-jpw1]."""
-        for incident_id in [i for i, ctx in self._incidents.items() if not self._kept(ctx)]:
-            del self._incidents[incident_id]
+        for incident_id in [i for i, ctx in self._incidents.items() if not self._retained(ctx)]:
+            context = self._incidents.pop(incident_id)
+            if (
+                context.state == IncidentState.RESOLVED
+                and not context.metadata.get(CASE_RESOLUTION)
+            ):
+                # Its case stays open in core: nothing retries it from here.
+                logger.warning(
+                    "respond_case_resolve_abandoned", incident_id=incident_id,
+                    case_id=_case_id(context),
+                )
 
     async def get_state(self) -> dict:
         """Return cursors + active incidents (with terminal-state pruning).
@@ -1243,6 +1252,6 @@ class RespondModule:
             "incidents": {
                 inc_id: incident_context_to_dict(ctx)
                 for inc_id, ctx in self._incidents.items()
-                if self._kept(ctx)
+                if self._retained(ctx)
             },
         }

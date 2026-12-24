@@ -107,19 +107,25 @@ def render_binding_templates(
     return obj
 
 
-# The encoding each binding part takes, by its key path. Only the verify
-# query is PromQL: verify_after's description and prometheus_url are not, and
-# are rendered as they are [opensrm-dkhh]. A part not listed takes none (the
-# body is JSON, which quotes values itself).
-_ENCODERS: dict[tuple[str, ...], Callable[[str], str]] = {
+# The encoding each binding part takes, by its key path: a top-level key, or a
+# key and one key inside it (two levels, no deeper). Only the verify query is
+# PromQL: verify_after's description and prometheus_url are not, and are
+# rendered as they are [opensrm-dkhh]. A part not listed takes none (the body
+# is JSON, which quotes values itself).
+_ENCODERS: dict[tuple[str] | tuple[str, str], Callable[[str], str]] = {
     ("url",): url_component,
     ("verify_after", "query"): escape_promql_string,
 }
 
 
+def _has_nested_encoder(key: str) -> bool:
+    """True when _ENCODERS names a key inside the part ``key``."""
+    return any(len(path) == 2 and path[0] == key for path in _ENCODERS)
+
+
 def _render_part(key: str, value: Any, variables: dict[str, str]) -> Any:
     """Render one top-level binding part with the encodings _ENCODERS gives."""
-    if isinstance(value, dict) and any(path[:1] == (key,) and len(path) > 1 for path in _ENCODERS):
+    if isinstance(value, dict) and _has_nested_encoder(key):
         return {
             sub: render_binding_templates(sub_value, variables, _ENCODERS.get((key, sub)))
             for sub, sub_value in value.items()
