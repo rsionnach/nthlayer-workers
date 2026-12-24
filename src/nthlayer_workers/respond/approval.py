@@ -13,7 +13,8 @@ in core as a child of the remediation verdict:
   override: core counts every override as a reversal, so approvals would
   inflate the reversal-rate SLO.
 
-Only an operator approves (D2 rule 1, opensrm-95ni). Core refuses an
+Only an operator approves (D2 rule 1: rule 1 of nthlayer's
+``docs/superpowers/decisions/actuation-authority.md``, opensrm-95ni). Core refuses an
 ``approval`` record from a principal without the ``operator`` role (403,
 nthlayer-core 5.1.0, opensrm-mleh) and stamps every verdict it stores with
 ``recorded_by``, the authenticated principal, replacing any value the body

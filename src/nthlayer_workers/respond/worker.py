@@ -922,10 +922,12 @@ class RespondModule:
             return None
         read = read_decision(remediation_id, verdict.data, descendants.data)
         unstamped = list(read.unstamped)
-        if unstamped and context.metadata.get(APPROVAL_UNSTAMPED_SEEN) != unstamped:
+        if (read.decision == Decision.WAIT and unstamped
+                and context.metadata.get(APPROVAL_UNSTAMPED_SEEN) != unstamped):
             # Written before core stamped records, so no operator is known
-            # to have made it [opensrm-95ni]. Logged once per set of ids, as
-            # the incident is read every cycle.
+            # to have made it [opensrm-95ni]. Logged only while it is all
+            # the incident waits on (a stamped approval needs no re-approval),
+            # and once per set of ids, as the incident is read every cycle.
             context.metadata[APPROVAL_UNSTAMPED_SEEN] = unstamped
             logger.warning(
                 "respond_approval_unstamped", incident_id=context.id,
@@ -1057,6 +1059,7 @@ class RespondModule:
         # State first: if the verdict submission raises, the incident has
         # already left AWAITING_APPROVAL and the action cannot run again.
         self._leave_approval(context, IncidentState.RESOLVED)
+        # Defensive: an APPROVE read always carries core's stamp.
         who = read.approved_by or "unknown approver"
         await self._emit_approval_verdict(
             context, judgment_action="approve", confidence=1.0,

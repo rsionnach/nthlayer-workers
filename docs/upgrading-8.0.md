@@ -40,7 +40,8 @@ execution record) is that stamp; it used to be the approval's
 | approval in core | 7.x | 8.0 |
 |---|---|---|
 | stamped `recorded_by` (core 5.1.0+, operator) | runs, by `producer.system` | runs, by `recorded_by` |
-| no `recorded_by` (stored before core stamped records) | runs | does not count; the incident keeps waiting and respond logs `respond_approval_unstamped` |
+| stamped by a core older than 5.1.0, or in `open` / `insecure-no-auth` mode | runs, by `producer.system` | runs, by `recorded_by`, which proves no operator (see below) |
+| no `recorded_by` (stored before core stamped records) | runs | does not count; the incident keeps waiting and respond logs `respond_approval_unstamped` (once per set, and only while no stamped approval exists) |
 
 **What to do:**
 

@@ -547,6 +547,21 @@ async def test_unstamped_approvals_run_nothing_and_are_logged_once_per_set():
     assert APPROVAL_EXECUTION not in context.metadata
 
 
+async def test_an_unstamped_approval_beside_a_stamped_one_is_not_logged():
+    # The stamped approval runs; nothing needs approving again.
+    core = _Core()
+    module, handler = _module(core)
+    _waiting(core, module)
+    core.approve(REM, approval_id="vrd-approval-old", recorded_by=None,
+                 created_at="2026-12-14T10:00:00+00:00")
+    core.approve(REM, approval_id="vrd-approval-new", recorded_by="operator-1",
+                 created_at="2026-12-14T10:00:01+00:00")
+    with capture_logs() as logs:
+        await module.process_cycle()
+    assert [e for e in logs if e["event"] == "respond_approval_unstamped"] == []
+    assert handler.calls == [TARGET]
+
+
 def _raise_on_first_submit(core: _Core) -> None:
     """The first verdict submission raises, as an httpx.ReadError escapes
     CoreAPIClient._request (it catches connect errors and timeouts only)."""
