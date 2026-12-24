@@ -129,6 +129,19 @@ def test_an_slo_without_an_indicator_query_gives_no_item():
     assert resolve_context(_manifest(slos=slos), _breaches("availability")) == []
 
 
+def test_an_slo_name_declared_twice_uses_the_first_query():
+    # Nothing in common's parsers refuses a repeated SLO name, so the rule
+    # is fixed here: the first declaration wins, run after run.
+    slos = [
+        {"name": "availability", "target": 99.9, "slo_type": "availability",
+         "window": "30d", "indicator_query": AVAILABILITY_QUERY},
+        {"name": "availability", "target": 99.0, "slo_type": "availability",
+         "window": "7d", "indicator_query": LATENCY_QUERY},
+    ]
+    items = resolve_context(_manifest(slos=slos), _breaches("availability"))
+    assert [i["ref"] for i in items] == [AVAILABILITY_QUERY]
+
+
 def test_a_breached_slo_the_manifest_does_not_declare_gives_no_item():
     assert resolve_context(_manifest(), _breaches("freshness")) == []
 
@@ -312,10 +325,16 @@ async def test_a_failure_in_context_never_fails_the_snapshot(monkeypatch):
     manifest = _manifest(ownership={"runbook": RUNBOOK})
     client = _slo_status_client(APIResult(ok=True, status_code=200, data=manifest),
                                 datetime.now(UTC) - timedelta(minutes=5))
-    await CorrelateSessionModule(client=client).process_cycle()
+    before = _metric()
+    with capture_logs() as logs:
+        await CorrelateSessionModule(client=client).process_cycle()
 
     client.submit_assessment.assert_awaited_once()
     assert _snapshot_data(client)["context"] == []
+    # Counted and logged, so a bug in context shows instead of passing quietly.
+    assert _metric() == before + 1
+    (event,) = [e for e in logs if e["event"] == "correlate_context_failed"]
+    assert event["error_class"] == "RuntimeError"
 
 
 def test_sitrep_event_type_reused_is_metric_breach():
