@@ -8,8 +8,6 @@ slo_status assessments read through correlate's ``snapshot_breaches``.
 """
 from __future__ import annotations
 
-import copy
-
 import pytest
 from nthlayer_common.verdicts import MemoryStore
 
@@ -18,11 +16,7 @@ from nthlayer_workers.correlate.context import snapshot_context
 from nthlayer_workers.correlate.worker import assessment_to_event
 from nthlayer_workers.observe.assessment import to_dict
 from nthlayer_workers.observe.slo.collector import SLOResult, results_to_assessments
-from nthlayer_workers.respond.agents.context_lines import (
-    CONTEXT_HEADING,
-    MAX_CONTEXT_SHOWN,
-    context_lines,
-)
+from nthlayer_workers.respond.agents.context_lines import CONTEXT_HEADING, context_lines
 from nthlayer_workers.respond.agents.investigation import InvestigationAgent
 from nthlayer_workers.respond.agents.triage import TriageAgent
 from nthlayer_workers.respond.config import RespondConfig
@@ -31,6 +25,40 @@ from nthlayer_workers.respond.worker_helpers import open_from_snapshot
 RUNBOOK = "https://runbooks.example.com/checkout"
 DOCS = "https://docs.example.com/checkout"
 AVAILABILITY_QUERY = 'sum(rate(http_requests_total{service="checkout",code!~"5.."}[5m]))'
+
+# The user prompts each agent built for ``_snapshot()`` at e64e7dd, before
+# this change: a snapshot without context must still give exactly these.
+BASE_PROMPTS = {
+    'triage': (
+        'You have pre-correlated context from nthlayer-correlate. The following correlation verdicts informed this incident:\n'
+        '\n'
+        'Service context:\n'
+        '- Service: checkout\n'
+        '- Type: service (traditional service)\n'
+        '- Breached SLO: availability (INFRASTRUCTURE SLO — measures infrastructure reliability)\n'
+        '- Current value: 82.0 (target: 99.9)\n'
+        '- Status: EXHAUSTED\n'
+        '- This is an infrastructure/availability issue.\n'
+        '- Appropriate remediation: rollback, scale_up, restart, feature flag disable\n'
+        '\n'
+        'Topology: {"services": [{"name": "checkout", "tier": "standard"}]}'
+    ),
+    'investigation': (
+        '\n'
+        'nthlayer-correlate correlation verdicts:\n'
+        '\n'
+        'Service context:\n'
+        '- Service: checkout\n'
+        '- Type: service (traditional service)\n'
+        '- Breached SLO: availability (INFRASTRUCTURE SLO — measures infrastructure reliability)\n'
+        '- Current value: 82.0 (target: 99.9)\n'
+        '- Status: EXHAUSTED\n'
+        '- This is an infrastructure/availability issue.\n'
+        '- Appropriate remediation: rollback, scale_up, restart, feature flag disable\n'
+        '\n'
+        'Topology: {"services": [{"name": "checkout", "tier": "standard"}]}'
+    ),
+}
 
 
 def _manifest(ownership=None) -> dict:
@@ -122,14 +150,15 @@ def test_a_service_with_pointers_puts_its_lines_in_the_prompt(agent_name, reques
 
 
 @pytest.mark.parametrize(
-    "context", [..., [], None, "junk", [{"kind": "runbook"}], [{"title": "Runbook", "ref": "  "}]],
-    ids=["absent", "empty", "null", "not-a-list", "no-ref", "blank-ref"],
+    "context",
+    [..., [], None, "junk", [{"kind": "runbook"}], [{"title": "Runbook", "ref": "  "}],
+     [{"ref": RUNBOOK}], [{"title": 7, "ref": RUNBOOK}], ["junk", 3]],
+    ids=["absent", "empty", "null", "not-a-list", "no-ref", "blank-ref", "no-title",
+         "non-str-title", "non-dict-items"],
 )
-def test_a_snapshot_with_no_usable_context_gives_an_unchanged_prompt(context, triage, investigation):
-    agents = [triage, investigation]
-    without = _prompts(agents, _snapshot())
-    assert _prompts(agents, _snapshot(context=context)) == without
-    assert all(CONTEXT_HEADING not in user for user in without)
+def test_a_snapshot_with_no_usable_context_gives_the_prompt_of_before(context, triage, investigation):
+    prompts = _prompts([triage, investigation], _snapshot(context=context))
+    assert prompts == [BASE_PROMPTS["triage"], BASE_PROMPTS["investigation"]]
 
 
 def test_the_context_follows_the_service_context_in_both_prompts(triage, investigation):
@@ -154,14 +183,27 @@ def test_a_long_ref_is_cut_to_its_bound():
     assert line == "- SLO query: a (checkout): " + "q" * 500
 
 
+def test_a_long_title_is_cut_to_its_bound():
+    # 100 is the bound, written out so a changed constant fails here.
+    [_, line] = context_lines({"context": [{"title": "t" * 130, "ref": RUNBOOK}]})
+    assert line == "- " + "t" * 100 + f": {RUNBOOK}"
+
+
+def test_non_dict_items_are_skipped_beside_usable_ones():
+    items = ["junk", None, {"title": "Runbook", "ref": RUNBOOK}]
+    assert context_lines({"context": items}) == [CONTEXT_HEADING, f"- Runbook: {RUNBOOK}"]
+
+
 def test_an_item_without_a_service_has_no_service_suffix():
     assert context_lines({"context": [{"title": "Runbook", "ref": RUNBOOK}]}) == [
         CONTEXT_HEADING, f"- Runbook: {RUNBOOK}",
     ]
 
 
-def test_more_items_than_shown_are_counted():
-    item = {"title": "SLO query: s", "ref": "q", "applies_to": {"service": "checkout"}}
-    lines = context_lines({"context": [copy.deepcopy(item) for _ in range(MAX_CONTEXT_SHOWN + 3)]})
-    assert len(lines) == MAX_CONTEXT_SHOWN + 2
-    assert lines[-1] == "  (3 more not shown)"
+def test_the_first_twenty_items_are_shown_and_the_rest_counted():
+    items = [{"title": f"SLO query: s{n}", "ref": f"q{n}", "applies_to": {"service": "checkout"}}
+             for n in range(23)]
+    lines = context_lines({"context": items})
+    assert lines[0] == CONTEXT_HEADING
+    assert lines[1:21] == [f"- SLO query: s{n} (checkout): q{n}" for n in range(20)]
+    assert lines[21:] == ["  (3 more not shown)"]
