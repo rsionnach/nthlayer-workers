@@ -1,3 +1,5 @@
+# Still named Test after the move from test.yml: the main ruleset requires
+# the test (3.x) checks, and the file name does not change them.
 name: Test
 
 # Security note (per the GitHub Actions injection guide): this workflow
@@ -11,6 +13,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -88,12 +93,7 @@ jobs:
         with:
           path: nthlayer-workers
 
-      # nthlayer-common at the tag the floor declares, not floating main, so a
-      # common release changes nothing here until the floor moves; the
-      # common-main canary tests main [opensrm-nzs2.3; nthlayer
-      # docs/superpowers/decisions/dependency-pinning-and-release-cadence.md].
-      # Assigned first, so a refused floor fails the step under bash -e;
-      # `echo "ref=$(...)"` would swallow the exit code and check out main.
+      # The floor tag, as in the test job.
       - name: Read the nthlayer-common floor
         id: floor
         run: |

@@ -53,10 +53,10 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v7
 
-      - name: Set up Python
+      - name: Set up Python ${{ matrix.python-version }}
         run: uv python install ${{ matrix.python-version }}
 
-      - name: Install dependencies
+      - name: Sync dependencies (with dev extras)
         working-directory: nthlayer-workers
         run: uv sync --extra dev --python ${{ matrix.python-version }}
 
