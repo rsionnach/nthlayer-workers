@@ -11,27 +11,33 @@ from __future__ import annotations
 
 from typing import Any
 
-# Manifest text renders as one line per item, whitespace collapsed and cut to
-# a bound, so a pointer cannot add prompt lines of its own.
-TITLE_MAX_CHARS = 100
+# Manifest text renders as one line per item. Collapsing its whitespace is what
+# keeps a pointer from adding prompt lines of its own; the bounds keep one long
+# value from crowding the prompt, and a cut value ends in TRUNCATED so the agent
+# never takes, say, a cut query for the whole of it.
+LABEL_MAX_CHARS = 100  # a title or a service name
 REF_MAX_CHARS = 500
+TRUNCATED = "…"
 MAX_CONTEXT_SHOWN = 20
 
 CONTEXT_HEADING = "Context from the service manifest:"
 
 
 def _one_line(value: Any, limit: int) -> str:
-    return " ".join(str(value).split())[:limit]
+    text = " ".join(str(value).split())
+    return text if len(text) <= limit else text[:limit] + TRUNCATED
 
 
 def _item_line(item: dict) -> str | None:
+    # ``kind`` and ``applies_to.slo`` are not rendered: correlate's title
+    # already names both ("Runbook", "SLO query: <slo>").
     ref, title = item.get("ref"), item.get("title")
     if not isinstance(ref, str) or not ref.strip() or not isinstance(title, str):
         return None
     applies = item.get("applies_to")
     service = applies.get("service") if isinstance(applies, dict) else None
-    where = f" ({_one_line(service, TITLE_MAX_CHARS)})" if isinstance(service, str) and service else ""
-    return f"- {_one_line(title, TITLE_MAX_CHARS)}{where}: {_one_line(ref, REF_MAX_CHARS)}"
+    where = f" ({_one_line(service, LABEL_MAX_CHARS)})" if isinstance(service, str) and service else ""
+    return f"- {_one_line(title, LABEL_MAX_CHARS)}{where}: {_one_line(ref, REF_MAX_CHARS)}"
 
 
 def context_lines(metadata: dict) -> list[str]:

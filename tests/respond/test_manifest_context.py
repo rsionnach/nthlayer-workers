@@ -180,13 +180,18 @@ def test_a_long_ref_is_cut_to_its_bound():
     items = [{"title": "SLO query: a", "ref": "q" * 550,
               "applies_to": {"service": "checkout", "slo": "a"}}]
     [_, line] = context_lines({"context": items})
-    assert line == "- SLO query: a (checkout): " + "q" * 500
+    assert line == "- SLO query: a (checkout): " + "q" * 500 + "…"
 
 
 def test_a_long_title_is_cut_to_its_bound():
     # 100 is the bound, written out so a changed constant fails here.
     [_, line] = context_lines({"context": [{"title": "t" * 130, "ref": RUNBOOK}]})
-    assert line == "- " + "t" * 100 + f": {RUNBOOK}"
+    assert line == "- " + "t" * 100 + f"…: {RUNBOOK}"
+
+
+def test_a_value_at_its_bound_is_not_marked():
+    [_, line] = context_lines({"context": [{"title": "t" * 100, "ref": "q" * 500}]})
+    assert line == "- " + "t" * 100 + ": " + "q" * 500
 
 
 def test_non_dict_items_are_skipped_beside_usable_ones():

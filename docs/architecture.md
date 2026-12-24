@@ -1060,8 +1060,9 @@ Per-agent subclasses (`triage.py`, `investigation.py`,
   opensrm-tko8.5): `open_from_snapshot` copies the snapshot's `context`
   (opensrm-tko8.4) to `metadata["context"]`, and the triage and
   investigation prompts render it after the service context, one line per
-  item (`- <title> (<service>): <ref>`, whitespace collapsed, ref cut to 500
-  chars, at most 20 shown). A snapshot without usable context leaves both
+  item (`- <title> (<service>): <ref>`, whitespace collapsed, title and
+  service cut to 100 chars and ref to 500, a cut value ending in `…`, at most
+  20 shown). A snapshot without usable context leaves both
   prompts byte-identical.
 - **CommunicationAgent**: `role=COMMUNICATION`, `default_timeout=20`,
   `response_model=CommunicationResponse` (P3-E.2). Two-phase: Phase 1
