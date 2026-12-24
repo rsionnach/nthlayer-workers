@@ -82,6 +82,10 @@ def open_from_snapshot(
     for key in ("change_candidates", "change_lookup"):
         if key in data:
             metadata[key] = data[key]
+    # The manifest's runbook, documentation and breached SLO queries, resolved
+    # by correlate (opensrm-tko8.4). Absent from snapshots older than that.
+    if "context" in data:
+        metadata["context"] = data["context"]
 
     tiers = tiers or {}
     # The breached SLO, for the agents' prompts (opensrm-pf17.1). Snapshots
