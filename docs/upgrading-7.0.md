@@ -53,7 +53,16 @@ the reason, and the execution record says `unverified`.
 - **Retries:** `retry.attempts` still defaults to 1. Ask for more only when
   the endpoint honours `Idempotency-Key`.
 
-Not changed here: who may approve (rule 1, the authentication epic). The
-standalone `respond` CLI's coordinator path gets rules 3 to 5 (it calls the
-same dispatcher, with no idempotency key) but still counts a run as done on
-the call alone (opensrm-hhyd).
+Not changed here: who may approve (rule 1, the authentication epic).
+
+## Later in 7.x: the standalone `respond` coordinator
+
+The standalone `respond` CLI and server now apply rule 2 as well
+(opensrm-hhyd). An approved action (`coordinator.approve`) and an action the
+remediation agent runs on its own (`requires_human_approval: false`) count as
+done only when the call succeeded and its verify check passed. Anything else
+escalates the incident with the reason (`Action failed: ...` or `Action ran,
+not verified: ...`), and `remediation.executed` stays false. The packaged
+actions are stubs with no verify check, so outside `respond replay` (whose
+scenarios simulate an action that works) a run of one now escalates. The
+standalone path still sends no idempotency key.

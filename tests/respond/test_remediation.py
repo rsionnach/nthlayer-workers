@@ -343,7 +343,7 @@ async def test_post_execute_runs_safe_action(agent, context):
         reasoning="Safe to auto-execute.",
     )
 
-    mock_exec = AsyncMock(return_value={"success": True, "detail": "scaled up", "timestamp": "2026-03-19T10:10:00Z"})
+    mock_exec = AsyncMock(return_value={"success": True, "detail": "scaled up", "verified": True, "verification_detail": "Verified: replicas up", "timestamp": "2026-03-19T10:10:00Z"})
     agent._registry.execute = mock_exec
 
     await agent._post_execute(context, result)
@@ -736,3 +736,68 @@ async def test_post_execute_no_registry_skips_execution(agent_no_registry, conte
     assert getattr(result, "executed", None) in (None, False)
     # Context returned unchanged (no autonomy_reduction either).
     assert out_context is context
+
+
+# opensrm-hhyd: an auto-executed run counts as executed only when verified;
+# otherwise the incident is flagged for the coordinator's escalation gate.
+# registry.execute's result shape: SafeActionRegistry.execute's docstring.
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("exec_result", "recorded"),
+    [
+        ({"success": True, "detail": "scaled up", "verified": None,
+          "verification_detail": None, "timestamp": "t"},
+         "Action ran, not verified: no verify check result"),
+        ({"success": True, "detail": "scaled up", "verified": False,
+          "verification_detail": "Not verified: replicas unchanged", "timestamp": "t"},
+         "Action ran, not verified: Not verified: replicas unchanged"),
+        ({"success": False, "detail": "HTTP 503", "verified": None,
+          "verification_detail": None, "timestamp": "t"},
+         "Action failed: HTTP 503"),
+    ],
+    ids=["no-check", "check-failed", "call-failed"],
+)
+async def test_post_execute_does_not_count_an_unverified_run(agent, context, exec_result, recorded):
+    result = RemediationResult(
+        proposed_action="scale_up", target="payment-api",
+        requires_human_approval=False, reasoning="Safe to auto-execute.",
+    )
+    agent._registry.execute = AsyncMock(return_value=exec_result)
+
+    await agent._post_execute(context, result)
+
+    assert result.executed is False
+    assert result.execution_result == recorded
+    assert context.metadata.get("escalation_pending") is True
+
+
+@pytest.mark.asyncio
+async def test_post_execute_raising_run_is_not_executed_and_escalates(agent, context):
+    result = RemediationResult(
+        proposed_action="scale_up", target="payment-api",
+        requires_human_approval=False, reasoning="Safe to auto-execute.",
+    )
+    agent._registry.execute = AsyncMock(side_effect=RuntimeError("cooldown active"))
+
+    await agent._post_execute(context, result)
+
+    assert result.executed is False
+    assert result.execution_result == "Action failed: cooldown active"
+    assert context.metadata.get("escalation_pending") is True
+
+
+@pytest.mark.asyncio
+async def test_post_execute_verified_run_does_not_escalate(agent, context):
+    result = RemediationResult(
+        proposed_action="scale_up", target="payment-api",
+        requires_human_approval=False, reasoning="Safe to auto-execute.",
+    )
+    agent._registry.execute = AsyncMock(return_value={
+        "success": True, "detail": "scaled up", "verified": True,
+        "verification_detail": "Verified: replicas up", "timestamp": "t",
+    })
+
+    await agent._post_execute(context, result)
+
+    assert result.executed is True
+    assert "escalation_pending" not in context.metadata

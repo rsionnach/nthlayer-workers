@@ -10,7 +10,7 @@ from nthlayer_common.prompts import extract_confidence, load_prompt, render_user
 from nthlayer_workers.data import PROMPTS_DIR
 from nthlayer_workers.respond.agents.base import AgentBase
 from nthlayer_workers.respond.agents.response_models import RemediationResponse
-from nthlayer_workers.respond.safe_actions.registry import SafeActionRegistry
+from nthlayer_workers.respond.safe_actions.registry import SafeActionRegistry, run_failure
 from nthlayer_workers.respond.types import (
     AgentRole,
     IncidentContext,
@@ -237,11 +237,20 @@ class RemediationAgent(AgentBase):
                 exec_result = await self._registry.execute(
                     result.proposed_action, result.target, context
                 )
-                result.executed = True
-                result.execution_result = exec_result.get("detail")
             except Exception as exc:  # noqa: BLE001
-                result.executed = False
-                result.execution_result = str(exc)
+                failure = f"Action failed: {exc}"
+            else:
+                failure = run_failure(exec_result)
+            # Executed means done: the call succeeded and its verify check
+            # passed. Anything else is not counted, and the coordinator's
+            # escalation gate takes the incident to an operator
+            # [opensrm-hhyd, actuation decision rule 2, opensrm-7vt9].
+            result.executed = failure is None
+            if failure is None:
+                result.execution_result = exec_result.get("detail")
+            else:
+                result.execution_result = failure
+                context.metadata["escalation_pending"] = True
 
         # Step 2: Autonomy reduction (if recommended by model). Reported, not
         # applied: respond has no reduction path, so autonomy_reduced stays

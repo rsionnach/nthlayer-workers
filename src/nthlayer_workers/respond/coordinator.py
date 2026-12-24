@@ -13,6 +13,7 @@ from typing import Any
 
 import structlog
 
+from nthlayer_workers.respond.safe_actions.registry import run_failure
 from nthlayer_workers.respond.types import (
     TERMINAL_STATES,
     AgentRole,
@@ -164,9 +165,15 @@ class Coordinator:
 
         try:
             exec_result = await registry.execute(action, target, context)
-            remediation.executed = True
-            remediation.execution_result = exec_result.get("detail", "")
+        except Exception as exc:  # noqa: BLE001
+            logger.error("approve_execution_failed", error=str(exc))
+            failure = f"Approved action failed: {exc}"
+        else:
+            failure = run_failure(exec_result)
+            remediation.execution_result = str(exec_result.get("detail", ""))
 
+        if failure is None:
+            remediation.executed = True
             v = verdict_create(
                 subject={
                     "type": "remediation",
@@ -196,34 +203,33 @@ class Coordinator:
             self._context_store.save(context)
             return context
 
-        except Exception as exc:  # noqa: BLE001
-            logger.error("approve_execution_failed", error=str(exc))
+        # Not done: the call failed, or it ran and its verify check did not
+        # pass [opensrm-hhyd, as the worker's approval path, opensrm-7vt9].
+        v = verdict_create(
+            subject={
+                "type": "remediation",
+                "ref": context.id,
+                "summary": f"approval failed: {action} on {target}",
+                "service": context.service,
+            },
+            judgment={
+                "action": "escalate",
+                "confidence": 0.0,
+                "reasoning": failure,
+            },
+            producer={"system": "nthlayer-respond", "instance": "coordinator"},
+            metadata={"custom": approval_custom},
+        )
+        # See approval-success branch above for the rationale on
+        # remediation vs approval/denial typing.
+        v.verdict_type = "remediation"
+        v.service = context.service  # opensrm-dm33, as AgentBase._emit_verdict
+        self._verdict_store.put(v)
+        context.verdict_chain.append(v.id)
 
-            v = verdict_create(
-                subject={
-                    "type": "remediation",
-                    "ref": context.id,
-                    "summary": f"approval failed: {action} on {target}",
-                    "service": context.service,
-                },
-                judgment={
-                    "action": "escalate",
-                    "confidence": 0.0,
-                    "reasoning": f"Approved action failed: {exc}",
-                },
-                producer={"system": "nthlayer-respond", "instance": "coordinator"},
-                metadata={"custom": approval_custom},
-            )
-            # See approval-success branch above for the rationale on
-            # remediation vs approval/denial typing.
-            v.verdict_type = "remediation"
-            v.service = context.service  # opensrm-dm33, as AgentBase._emit_verdict
-            self._verdict_store.put(v)
-            context.verdict_chain.append(v.id)
-
-            context.state = IncidentState.ESCALATED
-            self._context_store.save(context)
-            return context
+        context.state = IncidentState.ESCALATED
+        self._context_store.save(context)
+        return context
 
     async def reject(
         self, incident_id: str, reason: str, rejected_by: str | None = None

@@ -203,3 +203,20 @@ class SafeActionRegistry:
             "verification_detail": result.get("verification_detail"),
             "timestamp": timestamp,
         }
+
+
+def run_failure(result: dict) -> str | None:
+    """Why an executed action does not count as done, or None when it does.
+
+    Done means the call succeeded AND its verify check passed (actuation
+    decision rule 2, opensrm-7vt9): a call that returned 200 and changed
+    nothing is the case the check exists for, and a handler with no check
+    (``verified`` None) is not verified [opensrm-hhyd].
+    """
+    detail = str(result.get("detail", ""))
+    if result.get("success") is not True:
+        return f"Action failed: {detail}" if detail else "Action failed"
+    if result.get("verified") is not True:
+        why = str(result.get("verification_detail") or "no verify check result")
+        return f"Action ran, not verified: {why}"
+    return None

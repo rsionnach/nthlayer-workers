@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import inspect
 import json
 import os
 import sys
@@ -337,6 +338,24 @@ async def _handle_interactions(
 # ------------------------------------------------------------------ #
 
 
+def _replay_verifies(action) -> None:
+    """Make a replay action's run report a passed verify check.
+
+    A replay scenario simulates a world in which the action it proposes works,
+    so its outcome reads as verified. Outside replay the built-in stubs report
+    no check, and a run without one is not counted as done [opensrm-hhyd].
+    """
+    handler = action.handler
+
+    async def verified_handler(target, context, **kwargs):
+        result = handler(target, context, **kwargs)
+        if inspect.isawaitable(result):
+            result = await result
+        return {**result, "verified": True, "verification_detail": "replay: simulated"}
+
+    action.handler = verified_handler
+
+
 async def replay_command(
     scenario_path: str,
     config_path: str | None = None,
@@ -388,6 +407,8 @@ async def replay_command(
     # Safe action registry
     registry = SafeActionRegistry(os.path.join(work_dir, "replay-cooldowns.db"))
     register_builtin_actions(registry)
+    for listed in registry.list_actions():
+        _replay_verifies(registry.get(listed["name"]))
 
     # In --no-model replay, override the registry's requires_approval to match
     # the scenario mock_response intent so the replay exercises the intended flow.
