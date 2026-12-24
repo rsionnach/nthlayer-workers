@@ -74,11 +74,13 @@ dependencies = [
     # 6.2.0 (opensrm-lj8g): the installed sibling. 6.1.0 (opensrm-ely6) gives
     # the high tier its own config row, which the deploy gate's thresholds read;
     # 6.2.0's v2 parser additions (opensrm-8i66) change no API workers uses.
-    # 6.5.0 (opensrm-7vt9): the installed sibling; no new API used. Common's
-    # v2 parser now refuses a dependency type: key (AUTHORING 7.5), which one
-    # test fixture wrote.
-    # 6.5.1 (opensrm-6z6h): the installed sibling; its v2 parser refusals
-    # (xktw.1) change no API workers uses.
+    # 6.5.0 (opensrm-7vt9): the installed sibling; no new API used. 6.5.0
+    # deprecates a v2 dependency type: key (fyo4.1), which one test fixture
+    # wrote; the fixture dropped it (AUTHORING 7.5).
+    # 6.5.1 (opensrm-6z6h): the installed sibling. Its fixes (fyo4.3: v2
+    # refuses a dependency type: key; ntkj: legacy dependency availability is
+    # a percentage; xktw.1: v2 refuses observability, a missing service name
+    # and untyped metrics) change no API workers uses.
     "nthlayer-common[otel]>=6.5.1,<7.0.0",
     "httpx>=0.27",
     "pyyaml>=6.0",
