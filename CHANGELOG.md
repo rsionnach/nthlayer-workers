@@ -6,6 +6,13 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [7.2.0](https://github.com/rsionnach/nthlayer-workers/compare/v7.1.0...v7.2.0) (2026-12-24)
+
+
+### Features
+
+* respond renders snapshot context in prompts · opensrm-tko8.5 ([e5befdc](https://github.com/rsionnach/nthlayer-workers/commit/e5befdc3a00666d9fe9e1fafa557b87118b86da5))
+
 ## [7.1.0](https://github.com/rsionnach/nthlayer-workers/compare/v7.0.3...v7.1.0) (2026-12-24)
 
 
