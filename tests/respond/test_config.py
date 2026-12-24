@@ -69,14 +69,14 @@ def test_load_config_partial_yaml(tmp_path):
     assert cfg.model == "claude-sonnet-4-20250514"  # default preserved
 
 
-def test_server_config_defaults():
-    """RespondConfig has server/approval/slack defaults."""
+def test_approval_and_slack_config_defaults():
+    """RespondConfig has approval/slack defaults, and no server settings:
+    the approval server was removed [opensrm-1knc.1]."""
     config = RespondConfig()
-    assert config.server_host == "0.0.0.0"
-    assert config.server_port == 8090
     assert config.approval_timeout_seconds == 900
-    assert config.slack_signing_secret == ""
     assert config.slack_bot_token == ""
+    for gone in ("server_host", "server_port", "slack_signing_secret"):
+        assert not hasattr(config, gone)
 
 
 def test_worker_mode_defaults():
@@ -127,8 +127,9 @@ def test_worker_mode_rejects_negative_terminal_retention():
         RespondConfig(terminal_retention_seconds=-1.0)
 
 
-def test_load_config_server_section(tmp_path):
-    """load_config reads server, approval, and slack sections."""
+def test_load_config_ignores_a_server_section(tmp_path):
+    """load_config reads approval and slack sections; a respond.yaml that
+    still has the removed server's section loads [opensrm-1knc.1]."""
     cfg_path = tmp_path / "respond.yaml"
     cfg_path.write_text("""
 server:
@@ -141,8 +142,5 @@ slack:
   bot_token: "xoxb-test-token"
 """)
     config = load_config(str(cfg_path))
-    assert config.server_host == "127.0.0.1"
-    assert config.server_port == 9090
     assert config.approval_timeout_seconds == 600
-    assert config.slack_signing_secret == "test-secret"
     assert config.slack_bot_token == "xoxb-test-token"

@@ -76,9 +76,6 @@ class TestCLIParserSRECommands:
         """Verify adding new commands doesn't break existing ones."""
         parser = build_parser()
 
-        serve = parser.parse_args(["serve"])
-        assert serve.command == "serve"
-
         replay = parser.parse_args(["replay", "--scenario", "test.yaml"])
         assert replay.command == "replay"
 

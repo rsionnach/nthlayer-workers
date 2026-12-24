@@ -2,20 +2,22 @@
 """Tests for CLI argument parsing."""
 from __future__ import annotations
 
+import importlib.util
+
+import pytest
+
 from nthlayer_workers.respond.cli import build_parser
 
 
-def test_parser_serve():
+def test_the_legacy_approval_server_is_gone():
+    # It took approvals unauthenticated on 0.0.0.0:8090, approved_by from
+    # the request body [opensrm-1knc.1]. Approvals are operator verdicts in
+    # core now (D2 rule 1).
     parser = build_parser()
-    args = parser.parse_args(["serve"])
-    assert args.command == "serve"
-
-
-def test_parser_serve_with_config():
-    parser = build_parser()
-    args = parser.parse_args(["serve", "--config", "custom.yaml"])
-    assert args.command == "serve"
-    assert args.config == "custom.yaml"
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(["serve"])
+    assert exc.value.code == 2
+    assert importlib.util.find_spec("nthlayer_workers.respond.server") is None
 
 
 def test_parser_replay():
