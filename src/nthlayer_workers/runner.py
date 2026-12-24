@@ -153,9 +153,12 @@ class ModuleRunner:
     _drain_timer: asyncio.TimerHandle | None = field(default=None, init=False)
     # Modules the final save must not save, with why.
     _unsaveable: dict[str, str] = field(default_factory=dict, init=False)
-    # Set when a restore_state raises, so the next tick sends a heartbeat
+    # Set when a module's status changes without a cycle running (today
+    # only a restore_state that raises), so the next tick sends a heartbeat
     # even if no module ran: otherwise a runner whose every module failed
-    # that way would never report why [opensrm-mxb5].
+    # that way would never report why [opensrm-mxb5]. After that one
+    # heartbeat a runner with nothing left to run sends none, and core
+    # marks it stale: the right signal for a worker doing no work.
     _status_changed: bool = field(default=False, init=False)
 
     def register(self, module: WorkerModule, interval_seconds: float) -> None:
@@ -302,8 +305,13 @@ class ModuleRunner:
             # tried again: a retry, even of {}, need not clear what the
             # failed call left behind. A restart gives it a fresh instance
             # [opensrm-mxb5].
-            logger.exception("state_restore_failed", module=name)
+            logger.exception(
+                "state_restore_failed", module=name,
+                remedy=f"fix the saved state, or PUT {{}} to /component-state/{name}, "
+                       "then restart the worker",
+            )
             reg.restore_failed = True
+            self._unsaveable[name] = "restore_failed"
             reg.record_failure()
             self._status_changed = True
             return False

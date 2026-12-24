@@ -13,6 +13,7 @@ from typing import Any
 from nthlayer_common.gate_models import GatePolicy, GateResult
 from nthlayer_common.tiers import TIER_CONFIGS, TIER_NAMES, normalize_tier
 
+from nthlayer_workers.gate_defaults import DEFAULT_MAX_EVIDENCE_AGE_SECONDS
 from nthlayer_workers.observe.assessment import Assessment
 from nthlayer_workers.observe.slo.collector import NOT_EVALUABLE_PREFIX
 from nthlayer_workers.observe.store import AssessmentFilter, AssessmentStore
@@ -48,16 +49,11 @@ class GateCheckResult:
     stale_slos: list[str] = field(default_factory=list)
 
 
-#: How old the newest reading may be before it stops counting as evidence:
-#: three default collect intervals (60 s) [opensrm-ju45, decisions/fail-closed.md].
-DEFAULT_MAX_EVIDENCE_AGE_SECONDS = 180.0
-
 #: What an operator checks first when the gate has no fresh reading.
 NO_EVIDENCE_HINT = (
     "Check that nthlayer-workers serve is running and collecting this "
     "service's SLOs, and that the service name matches its manifest"
 )
-
 
 
 class UnknownTierError(ValueError):
@@ -87,16 +83,13 @@ def resolve_tier(tier: str) -> str:
 
     Raises UnknownTierError for anything else, the known tiers named.
     """
+    unknown = f"Unknown tier {tier!r}; known tiers: {', '.join(TIER_NAMES)}"
     try:
         canonical = normalize_tier(tier)
     except (ValueError, AttributeError) as e:
-        raise UnknownTierError(
-            f"Unknown tier {tier!r}; known tiers: {', '.join(TIER_NAMES)}"
-        ) from e
+        raise UnknownTierError(unknown) from e
     if canonical not in THRESHOLDS:
-        raise UnknownTierError(
-            f"Unknown tier {tier!r}; known tiers: {', '.join(TIER_NAMES)}"
-        )
+        raise UnknownTierError(unknown)
     return canonical
 
 
@@ -153,12 +146,12 @@ def check_deploy(
         newest_by_slo.setdefault(a.data.get("slo_name", "unknown"), a)
 
     cutoff = now - timedelta(seconds=max_evidence_age)
-    latest_by_slo = {
+    fresh_by_slo = {
         name: a.data for name, a in newest_by_slo.items() if _as_utc(a.created_at) >= cutoff
     }
-    stale_slos = sorted(name for name in newest_by_slo if name not in latest_by_slo)
+    stale_slos = sorted(name for name in newest_by_slo if name not in fresh_by_slo)
 
-    if not latest_by_slo:
+    if not fresh_by_slo:
         reason = (
             f"No fresh SLO reading for {service}: the newest of "
             f"{len(stale_slos)} SLO{'s' if len(stale_slos) != 1 else ''} is older "
@@ -181,7 +174,7 @@ def check_deploy(
             stale_slos=stale_slos,
         )
 
-    result = _decide(service, tier, policy, latest_by_slo, warning_threshold, blocking_threshold)
+    result = _decide(service, tier, policy, fresh_by_slo, warning_threshold, blocking_threshold)
     result.stale_slos = stale_slos
     if stale_slos:
         stale_note = (
@@ -208,14 +201,14 @@ def _decide(
     service: str,
     tier: str,
     policy: GatePolicy | None,
-    latest_by_slo: dict[str, dict[str, Any]],
+    fresh_by_slo: dict[str, dict[str, Any]],
     warning_threshold: float,
     blocking_threshold: float | None,
 ) -> GateCheckResult:
     """The decision from fresh readings: the most-spent budget decides."""
     consumed = {
         name: d["percent_consumed"]
-        for name, d in latest_by_slo.items()
+        for name, d in fresh_by_slo.items()
         if d.get("percent_consumed") is not None
     }
 
@@ -224,11 +217,11 @@ def _decide(
         # NO_DATA, ERROR or not evaluable. That is not a healthy budget, so
         # it is not APPROVED; nor is it evidence of a spent one, so it does
         # not block [opensrm-9qa6].
-        count = len(latest_by_slo)
+        count = len(fresh_by_slo)
         # Loading generate's rules helps only where a budget could exist.
         # The collector marks an SLO that can never have one.
         budgetable = [
-            d for d in latest_by_slo.values()
+            d for d in fresh_by_slo.values()
             if not str(d.get("error") or "").startswith(NOT_EVALUABLE_PREFIX)
         ]
         recommendation = (
@@ -257,8 +250,8 @@ def _decide(
     result, message, recommendations = _evaluate_thresholds(
         budget_remaining_pct, warning_threshold, blocking_threshold, tier, policy
     )
-    if len(latest_by_slo) > 1:
-        message = f"{message} (SLO {worst_slo}, the most spent of {len(latest_by_slo)})"
+    if len(fresh_by_slo) > 1:
+        message = f"{message} (SLO {worst_slo}, the most spent of {len(fresh_by_slo)})"
 
     return GateCheckResult(
         service=service,
@@ -269,7 +262,7 @@ def _decide(
         blocking_threshold=blocking_threshold,
         message=message,
         recommendations=recommendations,
-        slo_count=len(latest_by_slo),
+        slo_count=len(fresh_by_slo),
         worst_slo=worst_slo,
     )
 

@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from nthlayer_common.gate_models import GatePolicy, GateResult
-from nthlayer_common.tiers import TIER_CONFIGS, VALID_TIERS
+from nthlayer_common.tiers import TIER_CONFIGS, TIER_NAMES, VALID_TIERS
 
 from nthlayer_workers.observe.assessment import create
 from nthlayer_workers.observe.gate.evaluator import (
@@ -360,8 +360,10 @@ class TestTier:
     @pytest.mark.parametrize("tier", ["gold", "", "tier-4", "tier1"])
     def test_an_unknown_tier_is_refused(self, tier):
         store = _store(_reading("availability", 5, percent_consumed=10.0))
-        with pytest.raises(UnknownTierError):
+        known = ", ".join(TIER_NAMES)
+        with pytest.raises(UnknownTierError) as exc:
             check_deploy("svc", tier, store, now=NOW)
+        assert str(exc.value) == f"Unknown tier {tier!r}; known tiers: {known}"
 
     def test_tier_case_is_folded_as_common_folds_it(self):
         store = _store(_reading("availability", 5, percent_consumed=10.0))

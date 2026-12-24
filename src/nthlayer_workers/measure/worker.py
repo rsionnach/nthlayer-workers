@@ -579,31 +579,11 @@ class MeasureModule:
         status = "healthy" if current_pct >= target else "breach"
         current_status[slo_key] = status
 
-        now = datetime.now(UTC)
-        assessment_id = f"jse-{service}-{slo_name}-{uuid.uuid4().hex[:8]}"
+        assessment_id = await self._submit_evaluation(
+            service, slo, current_value=round(current_pct, 6), status=status,
+        )
         evaluation_ids[slo_key] = assessment_id
         evaluation_ids[f"__val__{slo_key}"] = current_pct  # for severity classification (percentage)
-
-        assessment = {
-            "id": assessment_id,
-            "created_at": now.isoformat(),
-            "kind": "judgment_slo_evaluation",
-            "service": service,
-            "data": {
-                "slo_name": slo_name,
-                "slo_type": slo.get("judgment_type"),
-                "target": target,
-                "current_value": round(current_pct, 6),
-                "status": status,
-                "window": slo.get("window", "30d"),
-            },
-        }
-        result = await self.client.submit_assessment(
-            wrap_assessment(assessment, component="measure")
-        )
-        if not result.ok:
-            logger.warning("measure_assessment_submit_failed",
-                           service=service, slo=slo_name)
 
     async def _submit_no_data(self, service: str, slo: dict, *, reason: str) -> None:
         """Record that a judgment SLO could not be read this cycle.
@@ -615,21 +595,38 @@ class MeasureModule:
         no status in memory: the SLO keeps its last status (an open breach
         stays open and governed), as before, and nothing reaches the ratchet.
         """
+        await self._submit_evaluation(
+            service, slo, current_value=None, status="no_data", reason=reason,
+        )
+
+    async def _submit_evaluation(
+        self, service: str, slo: dict, *, current_value: float | None,
+        status: str, reason: str | None = None,
+    ) -> str:
+        """Submit one ``judgment_slo_evaluation`` and return its id.
+
+        The one envelope both a reading and a no-data cycle use; ``reason``
+        is set only for no data. A failed submit is logged, not raised.
+        """
         slo_name = slo.get("name", "unknown")
+        assessment_id = f"jse-{service}-{slo_name}-{uuid.uuid4().hex[:8]}"
+        data = {
+            "slo_name": slo_name,
+            "slo_type": slo.get("judgment_type"),
+            "target": slo["target"],
+            "current_value": current_value,
+            "status": status,
+        }
+        if reason is not None:
+            data["reason"] = reason
+        # After reason, so the envelope keeps the key order it had before.
+        data["window"] = slo.get("window", "30d")
         assessment = {
-            "id": f"jse-{service}-{slo_name}-{uuid.uuid4().hex[:8]}",
+            "id": assessment_id,
             "created_at": datetime.now(UTC).isoformat(),
             "kind": "judgment_slo_evaluation",
             "service": service,
-            "data": {
-                "slo_name": slo_name,
-                "slo_type": slo.get("judgment_type"),
-                "target": slo["target"],
-                "current_value": None,
-                "status": "no_data",
-                "reason": reason,
-                "window": slo.get("window", "30d"),
-            },
+            "data": data,
         }
         result = await self.client.submit_assessment(
             wrap_assessment(assessment, component="measure")
@@ -637,6 +634,7 @@ class MeasureModule:
         if not result.ok:
             logger.warning("measure_assessment_submit_failed",
                            service=service, slo=slo_name)
+        return assessment_id
 
     def _built_judgment_query(
         self, service: str, slo_name: str, slo: dict,

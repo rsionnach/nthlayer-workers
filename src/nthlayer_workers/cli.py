@@ -8,9 +8,17 @@ import sys
 from nthlayer_common.telemetry import init_telemetry
 
 from nthlayer_workers import TELEMETRY_SERVICE_NAME, __version__
+from nthlayer_workers.gate_defaults import (
+    DEFAULT_MAX_EVIDENCE_AGE_SECONDS,
+    GATE_ASSESSMENT_FETCH_LIMIT,
+)
 from nthlayer_workers.runner import ModuleRunner
 
+# The largest --change-lookback-seconds or --change-skew-seconds, and the
+# largest --max-evidence-age: 30 days each, which keeps datetime arithmetic
+# in range. Separate names, so either can change without moving the other.
 _MAX_CHANGE_WINDOW_SECONDS = 30 * 24 * 3600
+_MAX_EVIDENCE_AGE_SECONDS = 30 * 24 * 3600
 
 
 def _seconds(value: str) -> float:
@@ -30,9 +38,9 @@ def _evidence_age(value: str) -> float:
     datetime arithmetic in range.
     """
     seconds = float(value)
-    if not math.isfinite(seconds) or not 0 < seconds <= _MAX_CHANGE_WINDOW_SECONDS:
+    if not math.isfinite(seconds) or not 0 < seconds <= _MAX_EVIDENCE_AGE_SECONDS:
         raise argparse.ArgumentTypeError(
-            f"must be a number of seconds above 0, up to {_MAX_CHANGE_WINDOW_SECONDS}, "
+            f"must be a number of seconds above 0, up to {_MAX_EVIDENCE_AGE_SECONDS}, "
             f"got {value!r}"
         )
     return seconds
@@ -101,10 +109,11 @@ def build_parser() -> argparse.ArgumentParser:
     gate_parser.add_argument("--core-url", default="http://localhost:8000",
                              help="Core API URL (default: http://localhost:8000)")
     gate_parser.add_argument("--max-evidence-age", type=_evidence_age,
-                             default=None, metavar="SECONDS",
+                             default=DEFAULT_MAX_EVIDENCE_AGE_SECONDS, metavar="SECONDS",
                              help="A reading older than this is not evidence; with none "
                                   "newer, the gate cannot evaluate and exits 1 "
-                                  "(default: 180, three collect intervals)")
+                                  f"(default: {DEFAULT_MAX_EVIDENCE_AGE_SECONDS:g}, "
+                                  "three collect intervals)")
     gate_parser.add_argument("--allow-missing-evidence", action="store_true",
                              help="With no fresh reading, answer WARNING (exit 0) instead "
                                   "of exit 1; the JSON decision records that it was used")
@@ -236,7 +245,6 @@ async def _gate_async(args: argparse.Namespace) -> int:
 
     from nthlayer_workers.observe.assessment import create, from_dict, to_dict
     from nthlayer_workers.observe.gate.evaluator import (
-        DEFAULT_MAX_EVIDENCE_AGE_SECONDS,
         NO_EVIDENCE_HINT,
         EvidenceUnavailable,
         UnknownTierError,
@@ -265,7 +273,9 @@ async def _gate_async(args: argparse.Namespace) -> int:
 
         # 2. Fetch SLO assessments from core into a MemoryAssessmentStore
         #    Single fetch — used by both check_deploy and parent_ids extraction.
-        api_result = await client.get_assessments(service=args.service, kind="slo_status")
+        api_result = await client.get_assessments(
+            service=args.service, kind="slo_status", limit=GATE_ASSESSMENT_FETCH_LIMIT,
+        )
         if not api_result.ok:
             print(f"Error: could not fetch assessments: {api_result.error}", file=sys.stderr)
             return 1
@@ -281,10 +291,7 @@ async def _gate_async(args: argparse.Namespace) -> int:
         try:
             result = check_deploy(
                 args.service, tier, store,
-                max_evidence_age=(
-                    DEFAULT_MAX_EVIDENCE_AGE_SECONDS if args.max_evidence_age is None
-                    else args.max_evidence_age
-                ),
+                max_evidence_age=args.max_evidence_age,
                 allow_missing_evidence=args.allow_missing_evidence,
             )
         except UnknownTierError as e:

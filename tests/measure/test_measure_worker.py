@@ -129,6 +129,8 @@ class TestEvaluation:
         assert len(assessments) == 1
         assert assessments[0]["service"] == "fraud-detect"
         assert assessments[0]["data"]["status"] == "healthy"
+        # A reading carries no reason; only the no-data envelope does.
+        assert "reason" not in assessments[0]["data"]
 
     @patch("nthlayer_workers.measure.worker.PrometheusProvider")
     async def test_evaluation_breach(self, mock_prov_cls):
@@ -150,6 +152,7 @@ class TestEvaluation:
 
         assessments = [a for a in submitted if a.get("kind") == "judgment_slo_evaluation"]
         assert assessments[0]["data"]["status"] == "breach"
+        assert "reason" not in assessments[0]["data"]
 
     @patch("nthlayer_workers.measure.worker.PrometheusProvider")
     async def test_breach_verdict_names_this_cycles_evaluation_as_evidence(self, mock_prov_cls):

@@ -16,6 +16,11 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from nthlayer_common.api_client import APIResult
 
+from nthlayer_workers.gate_defaults import (
+    DEFAULT_MAX_EVIDENCE_AGE_SECONDS,
+    GATE_ASSESSMENT_FETCH_LIMIT,
+)
+
 
 @pytest.fixture
 def gate_args():
@@ -25,7 +30,7 @@ def gate_args():
         tier="critical",
         commit_sha="abc1234",
         core_url="http://core:8000",
-        max_evidence_age=None,
+        max_evidence_age=DEFAULT_MAX_EVIDENCE_AGE_SECONDS,   # the parser's default
         allow_missing_evidence=False,
     )
 
@@ -88,6 +93,12 @@ class TestGateCLISubmitsAssessment:
             exit_code = await _gate_async(gate_args)
 
         assert exit_code == 0
+        # Core's page cap (LIMIT_CAP, published as maximum: 1000 in core's
+        # docs/api/openapi.json), not the client's default of 100 [opensrm-bx71].
+        client.get_assessments.assert_awaited_once_with(
+            service="fraud-detect", kind="slo_status", limit=GATE_ASSESSMENT_FETCH_LIMIT,
+        )
+        assert GATE_ASSESSMENT_FETCH_LIMIT == 1000
         assert client.submit_assessment.await_count == 1
         envelope = submitted[0]
         # Pull the inner assessment data out of the CloudEvents envelope.
@@ -336,7 +347,7 @@ class TestGateFlags:
         from nthlayer_workers.cli import build_parser
 
         args = build_parser().parse_args(["gate", "--service", "s"])
-        assert (args.max_evidence_age, args.allow_missing_evidence) == (None, False)
+        assert (args.max_evidence_age, args.allow_missing_evidence) == (180.0, False)
 
     def test_values_parse(self):
         from nthlayer_workers.cli import build_parser
@@ -346,6 +357,33 @@ class TestGateFlags:
             "--allow-missing-evidence",
         ])
         assert (args.max_evidence_age, args.allow_missing_evidence) == (300.0, True)
+
+    def test_thirty_days_is_the_largest_age_accepted(self):
+        """The bound is inclusive: 30 days parses, a second more is refused."""
+        from nthlayer_workers.cli import build_parser
+
+        bound = 30 * 24 * 3600
+        args = build_parser().parse_args(
+            ["gate", "--service", "s", "--max-evidence-age", str(bound)]
+        )
+        assert args.max_evidence_age == float(bound)
+        with pytest.raises(SystemExit):
+            build_parser().parse_args(
+                ["gate", "--service", "s", "--max-evidence-age", str(bound + 1)]
+            )
+
+    def test_the_help_names_the_default_the_parser_uses(self):
+        import argparse
+
+        from nthlayer_workers.cli import build_parser
+        from nthlayer_workers.gate_defaults import DEFAULT_MAX_EVIDENCE_AGE_SECONDS
+
+        gate = next(
+            a for a in build_parser()._actions if isinstance(a, argparse._SubParsersAction)
+        ).choices["gate"]
+        action = next(a for a in gate._actions if "--max-evidence-age" in a.option_strings)
+        assert action.default == DEFAULT_MAX_EVIDENCE_AGE_SECONDS
+        assert f"(default: {DEFAULT_MAX_EVIDENCE_AGE_SECONDS:g}," in action.help
 
     @pytest.mark.parametrize("value", ["0", "-5", "nan", "inf", "x", str(31 * 24 * 3600)])
     def test_an_unusable_age_is_refused(self, value):
