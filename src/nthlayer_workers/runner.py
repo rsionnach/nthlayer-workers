@@ -225,8 +225,9 @@ class ModuleRunner:
 
         - 401 or 403: core refused the token (``NTHLAYER_CORE_TOKEN``): logged
           as an error and raised as ``CoreAuthRefused``.
-        - A token core admits without a write role: the same, since every
-          write would come back 403.
+        - An admitted caller without a write role: the same, since every write
+          would come back 403. (Core's open modes give their anonymous caller
+          every role, so in practice this is a reader token.)
         - Admitted: the principal, roles and auth mode are logged once.
         - Anything else (core unreachable, a core older than /whoami, an
           unexpected answer) is logged and the runner goes on: restore already
@@ -257,7 +258,9 @@ class ModuleRunner:
             )
             return
         whoami = result.data
-        if whoami.authenticated and not whoami.roles & CORE_WRITE_ROLES:
+        # Mode is not consulted: an open core answers its anonymous caller
+        # with every role, so only a token without a write role is refused.
+        if not whoami.roles & CORE_WRITE_ROLES:
             logger.error(
                 "core_auth_refused", status_code=result.status_code, error="no_write_role",
                 principal=whoami.principal, roles=sorted(whoami.roles),

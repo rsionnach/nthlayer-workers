@@ -2,7 +2,9 @@
 
 Core's answers are the bodies its own handlers write: ``GET /whoami``
 returns ``{"principal", "roles", "auth"}`` (nthlayer-core ``server.whoami``,
-roles sorted, ``auth`` one of token/open/insecure-no-auth); a refused token
+roles sorted, ``auth`` one of token/open/insecure-no-auth, and the
+anonymous caller of an open or insecure-no-auth core holding every role:
+``auth.ANONYMOUS_PRINCIPAL``); a refused token
 gets 401 ``{"error": "unauthorized"}`` with ``WWW-Authenticate`` and a role
 refusal 403 ``{"error": "forbidden", "detail": {"required_roles": [...]}}``
 (``auth._unauthorized`` / ``auth.forbidden_response``); a core older than
@@ -31,8 +33,11 @@ def _whoami(principal="workers", roles=("writer",), auth="token"):
 UNAUTHORIZED = httpx.Response(
     401, json={"error": "unauthorized"}, headers={"WWW-Authenticate": 'Bearer realm="nthlayer-core"'},
 )
+# Core admits any role to a GET and refuses a token with no roles at load, so
+# it never 403s GET /whoami; this is the body it would send (a GET needs any
+# role), for a proxy or a future core. The branch is defensive.
 FORBIDDEN = httpx.Response(
-    403, json={"error": "forbidden", "detail": {"required_roles": ["operator", "writer"]}},
+    403, json={"error": "forbidden", "detail": {"required_roles": ["operator", "reader", "writer"]}},
 )
 OLD_CORE = httpx.Response(404, text="Not Found")
 
@@ -120,8 +125,8 @@ async def test_no_token_sent_is_reported_as_such(core):
     assert event["token_sent"] is False
 
 
-@pytest.mark.parametrize("roles", [("reader",), ()], ids=["reader", "no-roles"])
-async def test_a_token_that_cannot_write_stops_the_runner(roles, core):
+async def test_a_reader_token_stops_the_runner(core):
+    roles = ("reader",)
     seen: list = []
     runner, module = _runner(core(_whoami(roles=roles), seen=seen))
     with capture_logs() as logs, pytest.raises(CoreAuthRefused, match="needs writer"):
@@ -141,10 +146,11 @@ async def test_a_token_that_cannot_write_stops_the_runner(roles, core):
         # An open core admits the anonymous caller with every role.
         (_whoami(principal="anonymous", roles=("operator", "reader", "writer"), auth="open"),
          ("anonymous", ["operator", "reader", "writer"], "open")),
-        (_whoami(principal="anonymous", roles=(), auth="insecure-no-auth"),
-         ("anonymous", [], "insecure-no-auth")),
+        (_whoami(principal="anonymous", roles=("operator", "reader", "writer"),
+                 auth="insecure-no-auth"),
+         ("anonymous", ["operator", "reader", "writer"], "insecure-no-auth")),
     ],
-    ids=["writer", "operator", "open", "insecure-no-auth-no-roles"],
+    ids=["writer", "operator", "open", "insecure-no-auth"],
 )
 async def test_an_admitted_worker_logs_who_it_is_and_goes_on(answer, expected, core):
     runner, _ = _runner(core(answer))
