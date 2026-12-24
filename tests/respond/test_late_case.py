@@ -23,8 +23,8 @@ from nthlayer_workers.respond.types import AgentRole, IncidentContext, IncidentS
 from nthlayer_workers.respond.worker import CASE_PENDING, CASE_RESOLUTION, RespondModule
 
 
-def _result(status: int, data=None) -> APIResult:
-    ok = 200 <= status < 300
+def _result(status: int | None, data=None) -> APIResult:
+    ok = status is not None and 200 <= status < 300
     return APIResult(
         ok=ok, status_code=status, data=data if ok else None,
         error=None if ok else "refused", detail=None,
@@ -190,7 +190,7 @@ async def test_a_triage_failure_still_opens_the_case_on_its_degraded_verdict(cli
     assert CASE_PENDING not in ctx.metadata
 
 
-@pytest.mark.parametrize("status", [503, 500, 429, 422])
+@pytest.mark.parametrize("status", [None, 503, 500, 429, 408])
 async def test_a_refused_create_is_tried_again_next_cycle(client, config, status):
     module = _module(client, config)
     client.create_case = AsyncMock(return_value=_result(status))
@@ -245,7 +245,7 @@ async def test_an_incident_that_ended_with_no_verdict_gives_up_and_says_so(clien
         await module._create_pending_cases()
     client.create_case.assert_not_awaited()
     assert CASE_PENDING not in module._incidents["INC-1"].metadata
-    (event,) = [e for e in logs if e["event"] == "respond_case_create_skipped_no_anchor"]
+    (event,) = [e for e in logs if e["event"] == "respond_case_create_abandoned_no_verdict"]
     assert event["incident_id"] == "INC-1"
     assert event["state"] == state.value
 
@@ -285,3 +285,57 @@ async def test_a_resolved_incident_resolves_its_late_case_once_created(client, c
     client.resolve_case.assert_awaited_once()
     assert client.resolve_case.await_args.args == (f"case-{ctx.id}", ctx.verdict_chain[-1])
     assert ctx.metadata[CASE_RESOLUTION] == "resolved"
+
+
+def _pending_incident(incident_id: str, *, state=IncidentState.ESCALATED, chain=None,
+                      updated_at: str | None = None) -> IncidentContext:
+    now = datetime.now(UTC).isoformat()
+    return IncidentContext(
+        id=incident_id, state=state, created_at=now, updated_at=updated_at or now,
+        trigger_source="nthlayer-correlate", trigger_verdict_ids=["asm-x"], topology={},
+        verdict_chain=list(chain or []),
+        metadata={CASE_PENDING: {"service": "s", "environment": "e", "briefing": "b"}},
+    )
+
+
+@pytest.mark.parametrize("status", [400, 404, 422])
+async def test_a_case_core_refuses_outright_is_given_up_and_holds_nothing_back(
+    client, config, status,
+):
+    """A 4xx other than 408/409/429 refuses the case itself: retrying cannot
+    help, and stopping the sweep there would hide every later incident."""
+    module = _module(client, config)
+    module._incidents["INC-1"] = _pending_incident("INC-1", chain=["vrd-1"])
+    module._incidents["INC-2"] = _pending_incident("INC-2", chain=["vrd-2"])
+    client.create_case = AsyncMock(side_effect=[_result(status), _result(201, {"id": "x"})])
+    with capture_logs() as logs:
+        await module._create_pending_cases()
+    assert [c.args[0]["underlying_verdict"] for c in client.create_case.await_args_list] == [
+        "vrd-1", "vrd-2",
+    ]
+    assert all(CASE_PENDING not in c.metadata for c in module._incidents.values())
+    (event,) = [e for e in logs if e["event"] == "respond_case_create_refused"]
+    assert (event["incident_id"], event["status_code"]) == ("INC-1", status)
+
+
+async def test_a_late_409_is_not_logged_as_a_failure(client, config):
+    module = _module(client, config)
+    module._incidents["INC-1"] = _pending_incident("INC-1", chain=["vrd-1"])
+    client.create_case = AsyncMock(return_value=_result(409))
+    with capture_logs() as logs:
+        await module._create_pending_cases()
+    events = [e["event"] for e in logs]
+    assert "respond_case_create_failed" not in events
+    assert "respond_case_created_late" in events
+
+
+async def test_pruning_an_incident_whose_case_was_never_created_says_so(client, config):
+    module = _module(client, config)
+    module._incidents["INC-1"] = _pending_incident(
+        "INC-1", chain=["vrd-1"], updated_at="2026-01-01T00:00:00+00:00",
+    )
+    with capture_logs() as logs:
+        module._prune_terminal_incidents()
+    assert module._incidents == {}
+    (event,) = [e for e in logs if e["event"] == "respond_case_create_abandoned"]
+    assert (event["incident_id"], event["case_id"]) == ("INC-1", "case-INC-1")

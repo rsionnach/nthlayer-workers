@@ -16,7 +16,7 @@ import math
 import os
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypedDict
 
 import structlog
 from nthlayer_common.api_client import APIResult, CoreAPIClient
@@ -84,6 +84,22 @@ CASE_NO_VERDICT = "no_verdict"
 # {"service", "environment", "briefing"} [opensrm-czlx]. See
 # docs/superpowers/decisions/eager-case-creation.md, "Addendum 2026-12-16".
 CASE_PENDING = "case_pending"
+
+
+class _PendingCase(TypedDict):
+    """What ``metadata[CASE_PENDING]`` holds: the case's fields known at
+    ingest, kept until there is a verdict to anchor it on."""
+
+    service: str
+    environment: str
+    briefing: str
+
+
+def _create_retryable(status_code: int | None) -> bool:
+    """True if a refused ``POST /cases`` may succeed when tried again: no
+    answer, a timeout, rate limiting or a server error. Any other 4xx refuses
+    the case itself, every time."""
+    return not status_code or status_code in (408, 429) or status_code >= 500
 # Core's answers to PUT /cases/{id}/resolve that settle the matter. Any
 # other status (another 4xx, a 5xx) or no answer at all is tried again.
 _CASE_RESOLUTION_BY_STATUS = {
@@ -625,15 +641,16 @@ class RespondModule:
         # lineage walk resolves. A snapshot with no parent_ids (an
         # infrastructure SLO breach: correlate sets them from QUALITY_SCORE
         # events only) has none, so its case waits for respond's first
-        # verdict (_create_pending_cases), never the snapshot, an assessment.
+        # verdict (_create_pending_cases), never the snapshot (an
+        # assessment, not a verdict).
         # See docs/superpowers/decisions/eager-case-creation.md
         breach_ids = data.get("parent_ids") or []
         if not breach_ids:
-            ctx.metadata[CASE_PENDING] = {
-                "service": service,
-                "environment": environment,
-                "briefing": briefing,
-            }
+            ctx.metadata[CASE_PENDING] = _PendingCase(
+                service=service,
+                environment=environment,
+                briefing=briefing,
+            )
             logger.info(
                 "respond_case_create_deferred",
                 incident_id=ctx.id,
@@ -711,11 +728,13 @@ class RespondModule:
         environment: str,
         briefing: str,
     ) -> APIResult:
-        """Eagerly POST a case to core when an incident opens.
+        """POST an incident's case to core.
 
         Design choice — eager (not lazy): cases are created as soon as
         respond knows about an incident, not after triage produces a
-        verdict. Operators want incidents in the bench queue immediately
+        verdict. The one exception is an incident with no breach verdict to
+        anchor on: its case waits for respond's first verdict
+        (``metadata[CASE_PENDING]``, ``_create_pending_cases``). Operators want incidents in the bench queue immediately
         so they can see what the system is working on; richer briefing
         content arrives later when the brief logic walks descendants of
         ``case.underlying_verdict``.
@@ -723,7 +742,8 @@ class RespondModule:
         Failure is non-fatal: if core rejects or is unreachable the cycle
         continues and the incident proceeds through the agent pipeline.
         Operators may not see this incident in the bench queue, but the
-        verdict chain is still correct.
+        verdict chain is still correct. A 409 is not a failure: core already
+        holds the case (case ids derive from incident ids).
         """
         case = {
             "id": _case_id(ctx),
@@ -736,7 +756,7 @@ class RespondModule:
             "briefing": briefing,
         }
         result = await self.client.create_case(case)
-        if not result.ok:
+        if not result.ok and result.status_code != 409:
             logger.warning(
                 "respond_case_create_failed",
                 incident_id=ctx.id,
@@ -755,20 +775,26 @@ class RespondModule:
         its place, so a triage failure still opens the case.
 
         Runs after the drive, so the case opens in the cycle triage ran in. A
-        created case, or one core already holds (409), settles it. Any other
-        answer is tried again next cycle while the incident is kept; the sweep
-        stops at the first, as the case resolution sweep does. An incident
-        that ended with no verdict at all (core refused every write) has
-        nothing to anchor on: logged, and given up.
+        created case, or one core already holds (409), settles it. A refusal
+        that may pass when tried again (no answer, 408, 429, 5xx) is retried
+        next cycle while the incident is kept, and the sweep stops at the
+        first, as the case resolution sweep does; any other 4xx refuses the
+        case itself, so it is logged and given up, and never holds the
+        incidents behind it.
+
+        An incident that ended with no verdict at all has nothing to anchor
+        on: logged, and given up. That happens when core refused every write,
+        or when a step timeout (``step_timeout_seconds``) cancelled triage
+        before it wrote its degraded verdict.
         """
         for context in list(self._incidents.values()):
-            pending = context.metadata.get(CASE_PENDING)
+            pending: _PendingCase | None = context.metadata.get(CASE_PENDING)
             if not pending:
                 continue
             if not context.verdict_chain:
                 if context.state in TERMINAL_STATES:
                     logger.warning(
-                        "respond_case_create_skipped_no_anchor",
+                        "respond_case_create_abandoned_no_verdict",
                         incident_id=context.id,
                         state=context.state.value,
                     )
@@ -783,7 +809,16 @@ class RespondModule:
                 briefing=pending["briefing"],
             )
             if not (result.ok or result.status_code == 409):
-                return
+                if _create_retryable(result.status_code):
+                    return
+                logger.warning(
+                    "respond_case_create_refused",
+                    incident_id=context.id,
+                    status_code=result.status_code,
+                    error=result.error,
+                )
+                del context.metadata[CASE_PENDING]
+                continue
             del context.metadata[CASE_PENDING]
             logger.info(
                 "respond_case_created_late",
@@ -1204,9 +1239,8 @@ class RespondModule:
         (``metadata[CASE_RESOLUTION]``): resolved here, already resolved by
         someone else (409), or no case to resolve (404: its creation failed).
         An incident whose case is still pending (``metadata[CASE_PENDING]``)
-        waits for it. Any
-        other answer is a failure, tried again next cycle for as long as the
-        incident is kept; the sweep stops at the first one, so a core that
+        waits for it. Any other answer is a failure, tried again next cycle
+        for as long as the incident is kept; the sweep stops at the first one, so a core that
         is down costs one call and one warning a cycle, not one per incident.
         """
         for context in list(self._incidents.values()):
@@ -1304,6 +1338,12 @@ class RespondModule:
                 # Its case stays open in core: nothing retries it from here.
                 logger.warning(
                     "respond_case_resolve_abandoned", incident_id=incident_id,
+                    case_id=_case_id(context),
+                )
+            if context.metadata.get(CASE_PENDING):
+                # Its late case was never created [opensrm-czlx].
+                logger.warning(
+                    "respond_case_create_abandoned", incident_id=incident_id,
                     case_id=_case_id(context),
                 )
 
