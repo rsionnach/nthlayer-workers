@@ -54,8 +54,9 @@ class DecisionRead:
     approval_id: str | None = None
     # Who approved: the approval's core-stamped ``recorded_by``.
     approved_by: str | None = None
-    # Approvals of this verdict without core's stamp, which do not count.
-    unstamped: int = 0
+    # The ids of approvals of this verdict without core's stamp, sorted:
+    # they do not count.
+    unstamped: tuple[str, ...] = ()
     # The outcome status in effect, when the decision is SETTLED.
     outcome_status: str | None = None
 
@@ -118,7 +119,7 @@ def read_decision(remediation_id: str, verdict: dict, descendants: list) -> Deci
         )
     approvals = [c for c in descendants if _is_approval_of(c, remediation_id)]
     stamped = [c for c in approvals if _str(c.get("recorded_by")) is not None]
-    unstamped = len(approvals) - len(stamped)
+    unstamped = tuple(sorted(c["id"] for c in approvals if c not in stamped))
     if not stamped:
         return DecisionRead(Decision.WAIT, unstamped=unstamped)
     approval = min(stamped, key=_approval_order)

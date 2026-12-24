@@ -128,6 +128,8 @@ EXECUTION_UNVERIFIED = "unverified"
 APPROVAL_DECISION = "approval_decision"
 # The approval seen while RESPOND_APPROVED_ACTIONS was off, logged once.
 APPROVAL_SEEN_DISABLED = "approval_seen_while_disabled"
+# The unstamped approval ids last logged, so each set is logged once.
+APPROVAL_UNSTAMPED_SEEN = "approval_unstamped_seen"
 # The remediation verdict's outcome after a successful run, written through
 # POST /verdicts/{id}/outcome: written, pending (try again next cycle), or
 # target_missing (core no longer holds the verdict).
@@ -919,12 +921,15 @@ class RespondModule:
             )
             return None
         read = read_decision(remediation_id, verdict.data, descendants.data)
-        if read.unstamped:
+        unstamped = list(read.unstamped)
+        if unstamped and context.metadata.get(APPROVAL_UNSTAMPED_SEEN) != unstamped:
             # Written before core stamped records, so no operator is known
-            # to have made it [opensrm-95ni].
+            # to have made it [opensrm-95ni]. Logged once per set of ids, as
+            # the incident is read every cycle.
+            context.metadata[APPROVAL_UNSTAMPED_SEEN] = unstamped
             logger.warning(
                 "respond_approval_unstamped", incident_id=context.id,
-                verdict_id=remediation_id, count=read.unstamped,
+                verdict_id=remediation_id, count=len(unstamped), approval_ids=unstamped,
                 remedy="approve again in the Bench, as an operator",
             )
         return read

@@ -357,7 +357,7 @@ async def test_read_approval_records_its_stamp_and_takes_the_earliest():
     verdict = (await core.get_verdict(REM)).data
     read = read_decision(REM, verdict, (await core.get_descendants(REM)).data)
     assert (read.decision, read.approval_id, read.approved_by, read.unstamped) == (
-        Decision.APPROVE, "vrd-approval-early", "operator-1", 0,
+        Decision.APPROVE, "vrd-approval-early", "operator-1", (),
     )
 
 
@@ -380,7 +380,9 @@ async def test_read_an_approval_without_core_stamp_does_not_count(recorded_by):
         core.verdicts["vrd-approval-1"]["recorded_by"] = recorded_by
     verdict = (await core.get_verdict(REM)).data
     read = read_decision(REM, verdict, (await core.get_descendants(REM)).data)
-    assert (read.decision, read.approval_id, read.unstamped) == (Decision.WAIT, None, 1)
+    assert (read.decision, read.approval_id, read.unstamped) == (
+        Decision.WAIT, None, ("vrd-approval-1",),
+    )
 
 
 async def test_read_an_earlier_unstamped_approval_gives_way_to_a_stamped_one():
@@ -393,7 +395,7 @@ async def test_read_an_earlier_unstamped_approval_gives_way_to_a_stamped_one():
     verdict = (await core.get_verdict(REM)).data
     read = read_decision(REM, verdict, (await core.get_descendants(REM)).data)
     assert (read.decision, read.approval_id, read.approved_by, read.unstamped) == (
-        Decision.APPROVE, "vrd-approval-new", "operator-1", 1,
+        Decision.APPROVE, "vrd-approval-new", "operator-1", ("vrd-approval-old",),
     )
 
 
@@ -520,17 +522,26 @@ async def test_approved_action_runs_once_and_confirms_the_outcome():
     assert TARGET in (await module.get_state())["cooldowns"][ACTION]
 
 
-async def test_an_unstamped_approval_runs_nothing_and_is_logged():
+async def test_unstamped_approvals_run_nothing_and_are_logged_once_per_set():
     # Stored before core stamped records: no operator is known to have made
-    # it, so the incident keeps waiting [opensrm-95ni].
+    # them, so the incident keeps waiting [opensrm-95ni]. The incident is
+    # read every cycle; each set of unstamped ids is logged once.
     core = _Core()
     module, handler = _module(core)
     context = _waiting(core, module)
-    core.approve(REM, approval_id="vrd-approval-1", recorded_by=None)
+    core.approve(REM, approval_id="vrd-approval-b", recorded_by=None)
+    core.approve(REM, approval_id="vrd-approval-a", recorded_by=None)
     with capture_logs() as logs:
         await module.process_cycle()
-    (event,) = [e for e in logs if e["event"] == "respond_approval_unstamped"]
-    assert (event["verdict_id"], event["count"]) == (REM, 1)
+        await module.process_cycle()
+        core.approve(REM, approval_id="vrd-approval-c", recorded_by=None)
+        await module.process_cycle()
+        await module.process_cycle()
+    events = [e for e in logs if e["event"] == "respond_approval_unstamped"]
+    assert [(e["verdict_id"], e["count"], e["approval_ids"]) for e in events] == [
+        (REM, 2, ["vrd-approval-a", "vrd-approval-b"]),
+        (REM, 3, ["vrd-approval-a", "vrd-approval-b", "vrd-approval-c"]),
+    ]
     assert context.state == IncidentState.AWAITING_APPROVAL
     assert handler.calls == []
     assert APPROVAL_EXECUTION not in context.metadata
