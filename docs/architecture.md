@@ -886,7 +886,10 @@ consistent with core lineage, avoids dangling `parent_ids`).
 `_settle_approvals` (opensrm-zcup) reads, for each AWAITING_APPROVAL
 incident, the decision under its remediation verdict (`approval.py`
 `read_decision`: `derived.reversed` → reject, an `approval` child with
-`judgment.action` `approve` → approve, reject wins, an outcome other than
+`judgment.action` `approve` and core's `recorded_by` stamp → approve, by
+that principal (core admits an approval only from an operator; an
+unstamped one does not count and logs `respond_approval_unstamped`,
+opensrm-95ni), reject wins, an outcome other than
 pending → escalate). Reject escalates and writes nothing. Approve runs the
 action only with `RESPOND_APPROVED_ACTIONS` on: refused (escalate) for no
 action, an unknown action, a `stub` binding or a running cooldown; else

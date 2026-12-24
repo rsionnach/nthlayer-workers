@@ -13,6 +13,15 @@ in core as a child of the remediation verdict:
   override: core counts every override as a reversal, so approvals would
   inflate the reversal-rate SLO.
 
+Only an operator approves (D2 rule 1, opensrm-95ni). Core refuses an
+``approval`` record from a principal without the ``operator`` role (403,
+nthlayer-core 5.1.0, opensrm-mleh) and stamps every verdict it stores with
+``recorded_by``, the authenticated principal, replacing any value the body
+sent. So an approval counts only when it carries that stamp, and the
+approver is the stamp, never a field the sender wrote (``producer``
+included). An approval without one was stored before core stamped records,
+and is not counted.
+
 ``read_decision`` is the pure half: given the remediation verdict and its
 descendants as core returns them, what has been decided. Reject wins over
 approve: if both exist, the action does not run.
@@ -43,9 +52,10 @@ class DecisionRead:
     decision: Decision
     # The approval child, when the decision is APPROVE.
     approval_id: str | None = None
-    # Who wrote the approval: its producer.system (any producer is accepted
-    # and recorded; core has no auth, so checking it would add no security).
+    # Who approved: the approval's core-stamped ``recorded_by``.
     approved_by: str | None = None
+    # Approvals of this verdict without core's stamp, which do not count.
+    unstamped: int = 0
     # The outcome status in effect, when the decision is SETTLED.
     outcome_status: str | None = None
 
@@ -95,8 +105,8 @@ def read_decision(remediation_id: str, verdict: dict, descendants: list) -> Deci
 
     ``verdict`` is that verdict as core reads it (``GET /verdicts/{id}``,
     with its derived outcome); ``descendants`` is ``GET
-    /verdicts/{id}/descendants``. The earliest approval child is the one
-    acted on.
+    /verdicts/{id}/descendants``. The earliest approval child core stamped
+    with ``recorded_by`` is the one acted on.
     """
     derived = verdict.get("derived")
     if isinstance(derived, dict) and derived.get("reversed") is True:
@@ -107,11 +117,12 @@ def read_decision(remediation_id: str, verdict: dict, descendants: list) -> Deci
             Decision.SETTLED, outcome_status=status if isinstance(status, str) else None,
         )
     approvals = [c for c in descendants if _is_approval_of(c, remediation_id)]
-    if not approvals:
-        return DecisionRead(Decision.WAIT)
-    approval = min(approvals, key=_approval_order)
-    producer = approval.get("producer")
-    approved_by = _str(producer.get("system")) if isinstance(producer, dict) else None
+    stamped = [c for c in approvals if _str(c.get("recorded_by")) is not None]
+    unstamped = len(approvals) - len(stamped)
+    if not stamped:
+        return DecisionRead(Decision.WAIT, unstamped=unstamped)
+    approval = min(stamped, key=_approval_order)
     return DecisionRead(
-        Decision.APPROVE, approval_id=approval["id"], approved_by=approved_by,
+        Decision.APPROVE, approval_id=approval["id"],
+        approved_by=approval["recorded_by"], unstamped=unstamped,
     )

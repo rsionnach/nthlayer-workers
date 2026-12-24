@@ -107,9 +107,14 @@ class _Core:
         })
 
     def approve(self, verdict_id: str, *, approval_id: str = "vrd-approval-1",
-                producer: str = "nthlayer-bench", created_at: str | None = None) -> None:
+                producer: str = "nthlayer-bench", recorded_by: str | None = "operator-1",
+                created_at: str | None = None) -> None:
         """The approval child (design.md option A), built as any writer
-        builds a verdict: common's create + to_dict."""
+        builds a verdict: common's create + to_dict. Core admits it only from
+        an operator principal and stores it with ``recorded_by``, that
+        principal's name, replacing any the body sent (``server._stamped``,
+        opensrm-mleh). ``recorded_by=None`` is a row stored before core
+        stamped records."""
         verdict = _wire(
             approval_id, "approval",
             subject={"type": "custom", "ref": verdict_id, "summary": "approved"},
@@ -119,6 +124,9 @@ class _Core:
         )
         if created_at is not None:
             verdict["created_at"] = created_at
+        verdict.pop("recorded_by", None)
+        if recorded_by is not None:
+            verdict["recorded_by"] = recorded_by
         self.add(verdict)
 
     # -- reads ---------------------------------------------------------------
@@ -339,27 +347,54 @@ async def test_read_reject_wins_over_approve():
     assert read_decision(REM, verdict, (await core.get_descendants(REM)).data).decision == Decision.REJECT
 
 
-async def test_read_approval_records_its_producer_and_takes_the_earliest():
+async def test_read_approval_records_its_stamp_and_takes_the_earliest():
     core = _Core()
     core.add(_remediation_verdict())
-    core.approve(REM, approval_id="vrd-approval-late", producer="someone-else",
+    core.approve(REM, approval_id="vrd-approval-late", recorded_by="operator-2",
                  created_at="2026-12-14T10:00:01+00:00")
-    core.approve(REM, approval_id="vrd-approval-early", producer="nthlayer-bench",
+    core.approve(REM, approval_id="vrd-approval-early", recorded_by="operator-1",
                  created_at="2026-12-14T10:00:00+00:00")
     verdict = (await core.get_verdict(REM)).data
     read = read_decision(REM, verdict, (await core.get_descendants(REM)).data)
-    assert (read.decision, read.approval_id, read.approved_by) == (
-        Decision.APPROVE, "vrd-approval-early", "nthlayer-bench",
+    assert (read.decision, read.approval_id, read.approved_by, read.unstamped) == (
+        Decision.APPROVE, "vrd-approval-early", "operator-1", 0,
     )
 
 
-async def test_read_any_producer_is_accepted():
+async def test_read_the_approver_is_core_stamp_not_the_producer():
+    # D2 rule 1 [opensrm-95ni]: the producer is the sender's own word.
     core = _Core()
     core.add(_remediation_verdict())
-    core.approve(REM, producer="a-script")
+    core.approve(REM, producer="operator-1", recorded_by="bench-svc")
     verdict = (await core.get_verdict(REM)).data
     read = read_decision(REM, verdict, (await core.get_descendants(REM)).data)
-    assert (read.decision, read.approved_by) == (Decision.APPROVE, "a-script")
+    assert (read.decision, read.approved_by) == (Decision.APPROVE, "bench-svc")
+
+
+@pytest.mark.parametrize("recorded_by", [None, "", 7], ids=["absent", "empty", "not-a-string"])
+async def test_read_an_approval_without_core_stamp_does_not_count(recorded_by):
+    core = _Core()
+    core.add(_remediation_verdict())
+    core.approve(REM, recorded_by=None)
+    if recorded_by is not None:
+        core.verdicts["vrd-approval-1"]["recorded_by"] = recorded_by
+    verdict = (await core.get_verdict(REM)).data
+    read = read_decision(REM, verdict, (await core.get_descendants(REM)).data)
+    assert (read.decision, read.approval_id, read.unstamped) == (Decision.WAIT, None, 1)
+
+
+async def test_read_an_earlier_unstamped_approval_gives_way_to_a_stamped_one():
+    core = _Core()
+    core.add(_remediation_verdict())
+    core.approve(REM, approval_id="vrd-approval-old", recorded_by=None,
+                 created_at="2026-12-14T10:00:00+00:00")
+    core.approve(REM, approval_id="vrd-approval-new", recorded_by="operator-1",
+                 created_at="2026-12-14T10:00:01+00:00")
+    verdict = (await core.get_verdict(REM)).data
+    read = read_decision(REM, verdict, (await core.get_descendants(REM)).data)
+    assert (read.decision, read.approval_id, read.approved_by, read.unstamped) == (
+        Decision.APPROVE, "vrd-approval-new", "operator-1", 1,
+    )
 
 
 @pytest.mark.parametrize("change", [
@@ -458,7 +493,7 @@ async def test_approved_action_runs_once_and_confirms_the_outcome():
     core = _Core()
     module, handler = _module(core)
     context = _waiting(core, module)
-    core.approve(REM, approval_id="vrd-approval-1", producer="nthlayer-bench")
+    core.approve(REM, approval_id="vrd-approval-1", recorded_by="operator-1")
 
     await module.process_cycle()
     await module.process_cycle()
@@ -480,9 +515,25 @@ async def test_approved_action_runs_once_and_confirms_the_outcome():
     assert run["parent_ids"] == ["vrd-approval-1"]
     assert run["judgment"]["action"] == "approve"
     assert "proposed_action" not in run["metadata"]["custom"]
-    assert run["metadata"]["custom"]["approved_by"] == "nthlayer-bench"
+    assert run["metadata"]["custom"]["approved_by"] == "operator-1"
     # The cooldown is in the state core will hold.
     assert TARGET in (await module.get_state())["cooldowns"][ACTION]
+
+
+async def test_an_unstamped_approval_runs_nothing_and_is_logged():
+    # Stored before core stamped records: no operator is known to have made
+    # it, so the incident keeps waiting [opensrm-95ni].
+    core = _Core()
+    module, handler = _module(core)
+    context = _waiting(core, module)
+    core.approve(REM, approval_id="vrd-approval-1", recorded_by=None)
+    with capture_logs() as logs:
+        await module.process_cycle()
+    (event,) = [e for e in logs if e["event"] == "respond_approval_unstamped"]
+    assert (event["verdict_id"], event["count"]) == (REM, 1)
+    assert context.state == IncidentState.AWAITING_APPROVAL
+    assert handler.calls == []
+    assert APPROVAL_EXECUTION not in context.metadata
 
 
 def _raise_on_first_submit(core: _Core) -> None:

@@ -105,7 +105,9 @@ verdict chain, or make module composition impossible.
     actions run in `RespondModule._settle_approvals` over the worker's own
     registry, only with `RESPOND_APPROVED_ACTIONS` on (default off), never
     for a `binding: stub` action, and never twice (an execution-started
-    marker reaches core before the handler is called) [opensrm-zcup]. A run
+    marker reaches core before the handler is called) [opensrm-zcup]. An
+    approval counts only with core's `recorded_by` stamp (core admits an
+    approval only from an operator), never a body field [opensrm-95ni]. A run
     counts as done only when its call succeeded and its verify check passed;
     otherwise the incident escalates [opensrm-7vt9].
 

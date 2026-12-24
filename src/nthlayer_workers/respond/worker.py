@@ -918,7 +918,16 @@ class RespondModule:
                 error=descendants.error,
             )
             return None
-        return read_decision(remediation_id, verdict.data, descendants.data)
+        read = read_decision(remediation_id, verdict.data, descendants.data)
+        if read.unstamped:
+            # Written before core stamped records, so no operator is known
+            # to have made it [opensrm-95ni].
+            logger.warning(
+                "respond_approval_unstamped", incident_id=context.id,
+                verdict_id=remediation_id, count=read.unstamped,
+                remedy="approve again in the Bench, as an operator",
+            )
+        return read
 
     async def _act_on_decision(
         self, context: IncidentContext, remediation_id: str, read: DecisionRead
@@ -1043,7 +1052,7 @@ class RespondModule:
         # State first: if the verdict submission raises, the incident has
         # already left AWAITING_APPROVAL and the action cannot run again.
         self._leave_approval(context, IncidentState.RESOLVED)
-        who = read.approved_by or "unknown producer"
+        who = read.approved_by or "unknown approver"
         await self._emit_approval_verdict(
             context, judgment_action="approve", confidence=1.0,
             summary=f"executed: {action} on {target}",
@@ -1103,7 +1112,7 @@ class RespondModule:
             "outcome_status": "confirmed",
             "resolution": f"executed {execution['action']} on {execution['target']}",
             "reasoning": (
-                f"approved by {execution.get('approved_by') or 'unknown producer'}"
+                f"approved by {execution.get('approved_by') or 'unknown approver'}"
                 f" in {execution.get('approval_id')}: {execution.get('detail', '')}"
             ),
         })
