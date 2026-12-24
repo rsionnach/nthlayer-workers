@@ -29,6 +29,17 @@ does; a second call stops it at once, skipping the final save.
 
 `run()`:
 
+0. `_check_core_identity` [opensrm-u9wc] — `GET /whoami` before anything
+   runs. The client sends `NTHLAYER_CORE_TOKEN` as a bearer token
+   (nthlayer-common's `CoreAPIClient`). A 401 or 403, or a token core admits
+   with neither `writer` nor `operator`, logs `core_auth_refused` at error and
+   raises `CoreAuthRefused`, so no module is restored or run; `serve` exits 1
+   with the reason on stderr. An admitted worker logs `core_identity`
+   (principal, roles, auth mode). An unreachable core, a core older than
+   /whoami (404) or an unexpected answer logs `core_identity_unchecked` and
+   the runner goes on, its restore waiting as below. A restore that gets a
+   401 or 403 stops the runner the same way, so a worker that started before
+   core still exits once core refuses its token.
 1. `restore_all_state` — calls each module's `restore_state` with
    prior persisted state, or None when core answers 404 `not_found`
    (nothing saved yet). Any other failure (core unreachable, a 5xx, a 404
@@ -1410,6 +1421,7 @@ Test layout broadly mirrors `src/` per-module:
 ```
 tests/
   test_runner.py                 # ModuleRunner tests
+  test_core_identity.py          # opensrm-u9wc startup /whoami check
   test_runner_shutdown.py        # SIGTERM drain / final-save bounds [opensrm-c07l]
   release-smoke/                 # Walks every module via pkgutil,
                                  # asserts every __all__ resolves;

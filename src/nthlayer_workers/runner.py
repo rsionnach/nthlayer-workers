@@ -25,9 +25,22 @@ from datetime import UTC, datetime
 from typing import Any, Protocol, runtime_checkable
 
 import structlog
-from nthlayer_common.api_client import APIResult, CoreAPIClient
+from nthlayer_common.api_client import CORE_TOKEN_ENV, APIResult, CoreAPIClient, Whoami
 
 logger = structlog.get_logger()
+
+# Roles that may write to core (core's auth.WRITE_ROLES): every module writes
+# assessments, verdicts or component_state, so a token with neither is refused.
+CORE_WRITE_ROLES = frozenset({"writer", "operator"})
+
+
+class CoreAuthRefused(RuntimeError):
+    """Core refused the worker's credentials at startup [opensrm-u9wc].
+
+    Raised before any module is restored or run: a worker whose token core
+    refuses, or whose token cannot write, would fail every call it makes, so it
+    stops at once with the reason instead of retrying in the background.
+    """
 
 
 @runtime_checkable
@@ -170,9 +183,14 @@ class ModuleRunner:
         logger.info("module_registered", module=module.name, interval=interval_seconds)
 
     async def run(self) -> None:
-        """Run the module loop until SIGTERM."""
+        """Run the module loop until SIGTERM.
+
+        Raises ``CoreAuthRefused`` before running anything when core refuses
+        the worker's token (see ``_check_core_identity``).
+        """
         if self.client is None:
             self.client = CoreAPIClient(base_url=self.core_url)
+        await self._check_core_identity()
         self._unsaveable = {reg.module.name: "not_restored" for reg in self._modules}
         self._install_signal_handlers()
         try:
@@ -201,6 +219,74 @@ class ModuleRunner:
             if self._drain_timer is not None:
                 self._drain_timer.cancel()
             self._remove_signal_handlers()
+
+    async def _check_core_identity(self) -> None:
+        """Ask core who this worker is (GET /whoami) before anything runs.
+
+        - 401 or 403: core refused the token (``NTHLAYER_CORE_TOKEN``): logged
+          as an error and raised as ``CoreAuthRefused``.
+        - An admitted caller without a write role: the same, since every write
+          would come back 403. (Core's open modes give their anonymous caller
+          every role, so in practice this is a reader token.)
+        - Admitted: the principal, roles and auth mode are logged once.
+        - Anything else (core unreachable, a core older than /whoami, an
+          unexpected answer) is logged and the runner goes on: restore already
+          waits for a core it cannot read (``run()`` step 1, opensrm-zlkj), and
+          a 401 or 403 there stops the runner the same way (see
+          ``_refuse_on_auth``), so a token core refuses once it is up still
+          ends in ``CoreAuthRefused``.
+        """
+        token_sent = bool(getattr(self.client, "token", None))
+        try:
+            result = await self.client.whoami()
+        except Exception as exc:  # noqa: BLE001 - never stop startup on the check itself
+            logger.warning("core_identity_unchecked", error=str(exc), error_class=type(exc).__name__)
+            return
+        if not isinstance(result, APIResult):
+            logger.warning("core_identity_unchecked", error="unexpected_result")
+            return
+        self._refuse_on_auth(result)
+        if not isinstance(result.data, Whoami):  # a failed call carries none
+            logger.warning(
+                "core_identity_unchecked", status_code=result.status_code, error=result.error,
+            )
+            return
+        whoami = result.data
+        # Mode is not consulted: an open core answers its anonymous caller
+        # with every role, so only a token without a write role is refused.
+        if not whoami.roles & CORE_WRITE_ROLES:
+            logger.error(
+                "core_auth_refused", status_code=result.status_code, error="no_write_role",
+                principal=whoami.principal, roles=sorted(whoami.roles),
+                token_sent=token_sent, token_env=CORE_TOKEN_ENV,
+            )
+            raise CoreAuthRefused(
+                f"core admits this worker as {whoami.principal!r} with roles "
+                f"{sorted(whoami.roles)}, none of which can write; it needs writer or operator"
+            )
+        logger.info(
+            "core_identity", principal=whoami.principal, roles=sorted(whoami.roles),
+            auth=whoami.auth, token_sent=token_sent,
+        )
+
+    def _refuse_on_auth(self, result: APIResult) -> None:
+        """Raise ``CoreAuthRefused`` when core answered 401 or 403.
+
+        Used by the startup check and by each restore: a worker that starts
+        before core never gets an answer from /whoami, so the first restore
+        is where a refused token shows.
+        """
+        if not (result.unauthorized or result.forbidden):
+            return
+        token_sent = bool(getattr(self.client, "token", None))
+        logger.error(
+            "core_auth_refused", status_code=result.status_code, error=result.error,
+            token_sent=token_sent, token_env=CORE_TOKEN_ENV,
+        )
+        raise CoreAuthRefused(
+            f"core refused this worker's credentials ({result.status_code} "
+            f"{result.error}); {'check' if token_sent else 'set'} {CORE_TOKEN_ENV}"
+        )
 
     def request_shutdown(self) -> None:
         """Stop the runner: drain, save, exit. A second request stops it now."""
@@ -295,6 +381,9 @@ class ModuleRunner:
         elif result.status_code == 404 and result.error == "not_found":
             state = None
         else:
+            # A refused token is not a core that cannot be read: waiting
+            # would idle the worker for good [opensrm-u9wc].
+            self._refuse_on_auth(result)
             return self._defer_restore(reg, status_code=result.status_code, error=result.error)
         try:
             await reg.module.restore_state(state)

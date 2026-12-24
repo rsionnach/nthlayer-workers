@@ -145,6 +145,9 @@ docker run --rm -e NTHLAYER_LLM_STUB=canned nthlayer-workers \
 - Everything after the image name is `serve`'s flags. The image sets no
   defaults for them, because serve's own defaults point at `localhost`, which
   inside a container is the container itself.
+- A core that requires tokens needs one with the `writer` role, passed as
+  `-e NTHLAYER_CORE_TOKEN=...`. The worker checks it against core's `/whoami`
+  at startup and exits with the reason if core refuses it or it cannot write.
 - Workers listen on no port and keep no local state (state lives in core,
   under `component_state`), so the image exposes nothing and has no volume.
   A worker container can be restarted or replaced at any time.
