@@ -71,8 +71,8 @@ def core(monkeypatch):
     real = httpx.AsyncClient
     monkeypatch.delenv("NTHLAYER_CORE_TOKEN", raising=False)
 
-    def build(answer, *, token="tkn", seen=None) -> CoreAPIClient:
-        handler = _handler(answer, seen)
+    def build(answer, *, token="tkn", seen=None, state_answer=None) -> CoreAPIClient:
+        handler = _handler(answer, seen, state_answer)
         monkeypatch.setattr(
             httpx, "AsyncClient",
             lambda **kw: real(transport=httpx.MockTransport(handler), **kw),
@@ -82,7 +82,7 @@ def core(monkeypatch):
     return build
 
 
-def _handler(answer, seen):
+def _handler(answer, seen, state_answer=None):
     def handler(request: httpx.Request) -> httpx.Response:
         if seen is not None:
             seen.append((request.url.path, request.headers.get("authorization")))
@@ -90,6 +90,8 @@ def _handler(answer, seen):
             if isinstance(answer, Exception):
                 raise answer
             return answer
+        if state_answer is not None and request.url.path.startswith("/component-state/"):
+            return state_answer
         return httpx.Response(404, json={"error": "not_found"})
 
     return handler
@@ -172,6 +174,26 @@ async def test_an_unanswered_check_is_logged_and_the_runner_goes_on(answer, core
     with capture_logs() as logs:
         await runner._check_core_identity()
     assert [e["event"] for e in logs if e["event"].startswith("core_")] == ["core_identity_unchecked"]
+
+
+@pytest.mark.parametrize("state_answer,status", [(UNAUTHORIZED, 401), (FORBIDDEN, 403)],
+                         ids=["unauthorized", "forbidden"])
+async def test_a_worker_that_started_before_core_still_stops_on_a_refused_token(
+    state_answer, status, core,
+):
+    # /whoami got no answer (core was not up); the first restore is refused.
+    seen: list = []
+    client = core(httpx.ConnectError("refused"), seen=seen, state_answer=state_answer)
+    client.initial_backoff = 0.0  # the client's real retries, without the waits
+    runner, module = _runner(client)
+    with capture_logs() as logs, pytest.raises(CoreAuthRefused, match="check NTHLAYER_CORE_TOKEN"):
+        await asyncio.wait_for(runner.run(), RUN_TIMEOUT)
+
+    assert ("/component-state/probe", "Bearer tkn") in seen
+    assert module.restored is False
+    (event,) = [e for e in logs if e["event"] == "core_auth_refused"]
+    assert event["status_code"] == status
+    assert not [e for e in logs if e["event"] == "state_restore_deferred"]
 
 
 async def test_a_check_that_raises_does_not_stop_startup():

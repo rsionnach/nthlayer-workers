@@ -37,7 +37,9 @@ does; a second call stops it at once, skipping the final save.
    with the reason on stderr. An admitted worker logs `core_identity`
    (principal, roles, auth mode). An unreachable core, a core older than
    /whoami (404) or an unexpected answer logs `core_identity_unchecked` and
-   the runner goes on, its restore waiting as below.
+   the runner goes on, its restore waiting as below. A restore that gets a
+   401 or 403 stops the runner the same way, so a worker that started before
+   core still exits once core refuses its token.
 1. `restore_all_state` — calls each module's `restore_state` with
    prior persisted state, or None when core answers 404 `not_found`
    (nothing saved yet). Any other failure (core unreachable, a 5xx, a 404
