@@ -27,7 +27,7 @@ remediation verdict, ``judgment.action`` ``approve``) is the design ruled on
 from __future__ import annotations
 
 import copy
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 import structlog
@@ -640,9 +640,44 @@ async def test_a_pending_outcome_write_survives_terminal_retention():
     await module.process_cycle()
     assert context.state == IncidentState.RESOLVED
     assert "INC-1" in (await module.get_state())["incidents"]
+    assert "INC-1" in module._incidents
     core.refuse_outcome_with = None
     await module.process_cycle()
     assert "INC-1" not in (await module.get_state())["incidents"]
+    assert "INC-1" not in module._incidents  # opensrm-jpw1
+
+
+def _incident(incident_id: str, state: IncidentState, updated_at: str) -> IncidentContext:
+    return IncidentContext(
+        id=incident_id, state=state, created_at=updated_at, updated_at=updated_at,
+        trigger_source="nthlayer-correlate", trigger_verdict_ids=[f"vrd-breach-{incident_id}"],
+        topology={}, verdict_chain=[], service=TARGET,
+    )
+
+
+async def test_a_cycle_drops_terminal_incidents_past_retention_from_memory():
+    """opensrm-jpw1: get_state() left aged terminal incidents out of what it
+    persisted but kept them in memory, so a long-running worker grew without
+    bound. A cycle now drops them, so memory matches what a restart restores.
+    Terminal states and the 3600 s retention: respond/worker.py TERMINAL_STATES
+    and _module's RespondConfig."""
+    core = _Core()
+    module, _ = _module(core)
+    aged = (datetime.now(UTC) - timedelta(seconds=7200)).isoformat()
+    fresh = datetime.now(UTC).isoformat()
+    for incident_id, state, at in [
+        ("INC-RESOLVED-OLD", IncidentState.RESOLVED, aged),
+        ("INC-ESCALATED-OLD", IncidentState.ESCALATED, aged),
+        ("INC-FAILED-OLD", IncidentState.FAILED, aged),
+        ("INC-RESOLVED-NEW", IncidentState.RESOLVED, fresh),
+        ("INC-WAITING-OLD", IncidentState.AWAITING_APPROVAL, aged),
+    ]:
+        module._incidents[incident_id] = _incident(incident_id, state, at)
+
+    await module.process_cycle()
+
+    assert set(module._incidents) == {"INC-RESOLVED-NEW", "INC-WAITING-OLD"}
+    assert set((await module.get_state())["incidents"]) == set(module._incidents)
 
 
 async def test_marker_write_raising_runs_nothing():
