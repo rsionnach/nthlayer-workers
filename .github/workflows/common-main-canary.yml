@@ -1,0 +1,67 @@
+# Canary: workers against nthlayer-common's main [opensrm-nzs2.3].
+#
+# Required CI (ci.yml) tests the common tag workers' floor declares, so a
+# common release never turns workers red. This job keeps the early warning
+# that the old floating checkout gave: it runs the suite against common main,
+# so a seam break shows up before workers raises its floor onto it. It is not
+# a required check and never runs on a pull request; a red run means file a
+# bead or raise the floor. The front door's canary-watch reads this workflow
+# by its file name. Decisions: nthlayer docs/superpowers/decisions/
+# dependency-pinning-and-release-cadence.md and canary-alerting-and-floor-script.md.
+#
+# The one test deselected is the floor-equality guard: against main it fails
+# by design whenever common has released past the floor. Every other test,
+# the declared-range guard included, is the signal.
+name: common-main canary
+
+on:
+  schedule:
+    - cron: "37 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  canary:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - name: Checkout nthlayer-workers
+        uses: actions/checkout@v7
+        with:
+          path: nthlayer-workers
+
+      - name: Checkout nthlayer-common (sibling, main)
+        uses: actions/checkout@v7
+        with:
+          repository: rsionnach/nthlayer-common
+          path: nthlayer-common
+          ref: main
+
+      # The served-shape test reads the spec's examples from ../opensrm, as in
+      # ci.yml's test job.
+      - name: Checkout opensrm (sibling, for spec examples)
+        uses: actions/checkout@v7
+        with:
+          repository: rsionnach/opensrm
+          path: opensrm
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Sync dependencies (with dev extras)
+        working-directory: nthlayer-workers
+        run: uv sync --extra dev --python ${{ matrix.python-version }}
+
+      - name: Run tests against common main
+        working-directory: nthlayer-workers
+        run: >-
+          uv run pytest tests/ --tb=short
+          --deselect tests/test_dependency_declarations.py::test_declared_floor_is_the_version_under_test

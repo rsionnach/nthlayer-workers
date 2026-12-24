@@ -149,12 +149,16 @@ verdict chain, or make module composition impossible.
     reads `pyproject.toml` and fails locally;
     `tests/release-smoke/test_resolved_dependencies.py` reads the built
     wheel's own metadata against `EXPECTED_MAJORS` and is decisive in the
-    release container, where dependencies resolve from PyPI. Consequences:
-    raise the floor on every `nthlayer-common` release, a patch included
-    (the floor guard is red until you do); change `EXPECTED_MAJORS` with a
-    major upgrade; and never derive the expected major from the declared
-    range, which would make the test agree with a wrong one. A commit that
-    only raises the floor (and relocks) is typed `chore(deps):`, not `fix:`.
+    release container, where dependencies resolve from PyPI. CI checks
+    nthlayer-common out at the floor's tag (`ci.yml`,
+    `scripts/common_floor_tag.py`, core's script copied byte for byte), so
+    raise the floor when workers needs a newer common, not after every common
+    release; the common-main canary (`common-main-canary.yml`, nightly, never
+    on a pull request) shows what a raise would meet [opensrm-nzs2.3]. Change
+    `EXPECTED_MAJORS` with a major upgrade, and never derive the expected
+    major from the declared range, which would make the test agree with a
+    wrong one. A commit that only raises the floor (and relocks) is typed
+    `chore(deps):`, not `fix:`.
     `chore` is hidden in `release-please-config.json`, so the bump alone cuts
     no release and ships with this repo's next real change; a `fix:` bump
     cuts a release that changes nothing for anyone [opensrm-nkve]. This rule

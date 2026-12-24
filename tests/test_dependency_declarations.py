@@ -167,13 +167,12 @@ def test_declared_floor_is_the_version_under_test(name):
     relax it to a major-or-minor comparison: `>=2.1.0` while 2.1.2 is tested is
     the same hole as `>=1.5.0`, one coordinate smaller.
 
-    Where the red actually appears, which is not where you would guess:
-    .github/workflows/test.yml checks out rsionnach/nthlayer-common with no `ref`,
-    so CI builds against that repo's floating main. This test therefore goes red
-    when common's version-bump commit lands on ITS main — before any PyPI
-    release, triggered by a commit in another repository. If you are debugging
-    that failure from inside nthlayer-workers, the change you are looking for
-    is not here.
+    Where it runs: .github/workflows/ci.yml checks nthlayer-common out at the
+    tag the floor names (scripts/common_floor_tag.py), so in CI this holds by
+    construction and a common release cannot turn it red; it is red locally
+    when the sibling checkout has moved past the floor. The common-main canary
+    deselects it, since against main it fails whenever common has released
+    past the floor [opensrm-nzs2.3].
     """
     specifier = _siblings()[name].specifier
     installed = version(name)

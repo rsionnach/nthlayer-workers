@@ -62,20 +62,31 @@ Ecosystem testing conventions: [../nthlayer/docs/testing.md](../nthlayer/docs/te
 
 ## CI
 
-- `.github/workflows/test.yml` triggers on push/PR to `main`.
-- Matrix: Python 3.11 / 3.12 / 3.13. `fail-fast: false` (full signal
-  across all versions on failure).
-- Steps:
-  1. Checkout `nthlayer-workers` + `nthlayer-common` as siblings
-     (`path: nthlayer-workers` / `path: nthlayer-common`) — required
-     because `pyproject.toml` declares
+- `.github/workflows/ci.yml` triggers on push/PR to `main`. Two jobs:
+  `test` (matrix Python 3.11 / 3.12 / 3.13, `fail-fast: false`, full
+  signal across all versions on failure) and `lint` (3.12).
+- Steps, per job:
+  1. Checkout `nthlayer-workers`.
+  2. Read the nthlayer-common floor:
+     `scripts/common_floor_tag.py pyproject.toml` prints `v<floor>`
+     (core's script, copied byte for byte and checked by the front
+     door's canary-watch; tests in `tests/test_common_floor_tag.py`).
+  3. Checkout `nthlayer-common` at that tag as a sibling
+     (`path: nthlayer-common`), because `pyproject.toml` declares
      `nthlayer-common = { path = "../nthlayer-common", editable =
      true }` and the relative path must resolve the same way locally
-     and in CI.
-  2. Install uv via `astral-sh/setup-uv@v7`.
-  3. `uv sync --extra dev --python ${{ matrix.python-version }}`.
-  4. `uv run ruff check src/ tests/`.
-  5. `uv run pytest -q`.
+     and in CI. A common release therefore changes nothing here until
+     the floor is raised [opensrm-nzs2.3]. `test` also checks out
+     `opensrm` for the spec examples.
+  4. Install uv via `astral-sh/setup-uv@v7`.
+  5. `uv sync --extra dev --python <version>`.
+  6. `test`: `uv run ruff check src/ tests/` then `uv run pytest -q`;
+     `lint`: `uv run ruff check src/ tests/`. Ruff runs in `test` as well
+     because the main ruleset requires only the `test (3.x)` checks.
+- `.github/workflows/common-main-canary.yml` runs the suite against
+  nthlayer-common's `main` nightly and on `workflow_dispatch`, never on
+  a pull request, deselecting only the floor-equality guard. A red run
+  means file a bead or raise the floor. Not a required check.
 - First-run baseline: green, ~44s.
 
 ## Release
