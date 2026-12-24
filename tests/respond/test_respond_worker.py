@@ -1107,12 +1107,14 @@ async def test_case_create_failure_does_not_crash_cycle(fake_client, config):
     assert len(module._incidents) == 1
 
 
-async def test_snapshot_with_no_parent_ids_skips_case_creation(fake_client, config):
-    """If a snapshot has no triggering breach verdict (cold start, post-restart,
-    or future snapshot kind without QUALITY_SCORE events), the incident still
-    opens but no case is created. case.underlying_verdict must anchor on a
-    verdict id so bench's lineage walk resolves; using the snapshot's
-    assessment id would 404 on GET /verdicts/{id}/ancestors."""
+async def test_snapshot_with_no_parent_ids_defers_case_creation(fake_client, config):
+    """A snapshot with no triggering breach verdict (an infrastructure SLO
+    breach) opens the incident but no case yet: the case waits for respond's
+    first verdict [opensrm-czlx, tests/respond/test_late_case.py]. Anchoring
+    on the snapshot's assessment id would leave bench's verdict-only lineage
+    walk with nothing to start from."""
+    from nthlayer_workers.respond.worker import CASE_PENDING
+
     snap = _snapshot(parent_ids=[])  # No triggering breach
     fake_client.get_assessments = AsyncMock(return_value=_ok_result([snap]))
     fake_client.get_verdicts = AsyncMock(return_value=_ok_result([]))
@@ -1126,8 +1128,10 @@ async def test_snapshot_with_no_parent_ids_skips_case_creation(fake_client, conf
 
     # Incident is opened …
     assert len(module._incidents) == 1
-    # … but no case was created (no verdict to anchor on).
+    # … but no case was created yet (no verdict to anchor on).
     fake_client.create_case.assert_not_awaited()
+    (ctx,) = module._incidents.values()
+    assert CASE_PENDING in ctx.metadata
 
 
 async def test_case_id_derived_from_incident_id(fake_client, config):
