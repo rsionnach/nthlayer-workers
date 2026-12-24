@@ -6,6 +6,15 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [7.0.2](https://github.com/rsionnach/nthlayer-workers/compare/v7.0.1...v7.0.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* respond drops terminal incidents past retention from memory · opensrm-jpw1 ([314b45a](https://github.com/rsionnach/nthlayer-workers/commit/314b45af526b5d921b60ac9212ef33e74a3965e8))
+* standalone respond counts a run done only when verified · opensrm-hhyd ([3de7527](https://github.com/rsionnach/nthlayer-workers/commit/3de7527242bef895fa4e65250f1965a30b6fe081))
+* webhook escapes only the verify query; refusals list inputs · opensrm-dkhh ([4f276ab](https://github.com/rsionnach/nthlayer-workers/commit/4f276ab4b7d9e058f9f6ee36f816359b379312bd))
+
 ## [7.0.1](https://github.com/rsionnach/nthlayer-workers/compare/v7.0.0...v7.0.1) (2026-12-24)
 
 
