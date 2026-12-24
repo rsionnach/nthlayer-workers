@@ -19,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import structlog
-from nthlayer_common.api_client import CoreAPIClient
+from nthlayer_common.api_client import APIResult, CoreAPIClient
 
 from nthlayer_workers.respond import measure_verdict
 from nthlayer_workers.respond.approval import (
@@ -79,6 +79,11 @@ CASE_RESOLVED = "resolved"
 CASE_ALREADY_RESOLVED = "already_resolved"
 CASE_NO_CASE = "no_case"
 CASE_NO_VERDICT = "no_verdict"
+# IncidentContext.metadata key: the case of an incident whose snapshot had no
+# breach verdict to anchor on, waiting for respond's first verdict
+# {"service", "environment", "briefing"} [opensrm-czlx]. See
+# docs/superpowers/decisions/eager-case-creation.md, "Addendum 2026-12-16".
+CASE_PENDING = "case_pending"
 # Core's answers to PUT /cases/{id}/resolve that settle the matter. Any
 # other status (another 4xx, a 5xx) or no answer at all is tried again.
 _CASE_RESOLUTION_BY_STATUS = {
@@ -314,13 +319,15 @@ class RespondModule:
                 )
 
     async def process_cycle(self) -> None:
-        """One cycle: detect new triggers → drive active incidents → resolve
-        the cases of incidents that have resolved.
+        """One cycle: detect new triggers → drive active incidents → create
+        the cases that waited for a first verdict → settle approvals →
+        resolve the cases of incidents that have resolved.
 
         State is persisted by the runner via get_state() after this returns.
         """
         await self._ingest_triggers()
         await self._drive_active_incidents()
+        await self._create_pending_cases()
         await self._settle_approvals()
         await self._resolve_cases_of_resolved_incidents()
         self._prune_terminal_incidents()
@@ -607,18 +614,6 @@ class RespondModule:
         ctx = open_from_snapshot(snap, self.config, tiers=tiers)
         self._incidents[ctx.id] = ctx
 
-        # Eager case creation: anchor on the breach verdict id so bench's
-        # lineage walk resolves; skip silently when the snapshot has no
-        # parent_ids (logged for operator visibility).
-        # See docs/superpowers/decisions/eager-case-creation.md
-        breach_ids = data.get("parent_ids") or []
-        if not breach_ids:
-            logger.warning(
-                "respond_case_create_skipped_no_anchor",
-                incident_id=ctx.id,
-                snapshot_id=snap.get("id"),
-            )
-            return ctx.id
         service = ctx.service
         environment = data.get("domain", {}).get("environment") or "production"
         briefing = (
@@ -626,6 +621,25 @@ class RespondModule:
             if isinstance(data.get("nl_summary"), dict)
             else None
         ) or f"Correlation snapshot: {data.get('event_count', 0)} event(s) on {service}"
+        # Eager case creation: anchor on the breach verdict id so bench's
+        # lineage walk resolves. A snapshot with no parent_ids (an
+        # infrastructure SLO breach: correlate sets them from QUALITY_SCORE
+        # events only) has none, so its case waits for respond's first
+        # verdict (_create_pending_cases), never the snapshot, an assessment.
+        # See docs/superpowers/decisions/eager-case-creation.md
+        breach_ids = data.get("parent_ids") or []
+        if not breach_ids:
+            ctx.metadata[CASE_PENDING] = {
+                "service": service,
+                "environment": environment,
+                "briefing": briefing,
+            }
+            logger.info(
+                "respond_case_create_deferred",
+                incident_id=ctx.id,
+                snapshot_id=snap.get("id"),
+            )
+            return ctx.id
         await self._create_case_for_incident(
             ctx,
             underlying_verdict=breach_ids[0],
@@ -696,7 +710,7 @@ class RespondModule:
         service: str,
         environment: str,
         briefing: str,
-    ) -> None:
+    ) -> APIResult:
         """Eagerly POST a case to core when an incident opens.
 
         Design choice — eager (not lazy): cases are created as soon as
@@ -728,6 +742,54 @@ class RespondModule:
                 incident_id=ctx.id,
                 status_code=result.status_code,
                 error=result.error,
+            )
+        return result
+
+    async def _create_pending_cases(self) -> None:
+        """Create the case of each incident whose case waits for an anchor.
+
+        Late creation, for a snapshot with no breach verdict
+        (``metadata[CASE_PENDING]``, opensrm-czlx): the anchor is the first
+        verdict respond wrote for the incident, ``verdict_chain[0]``. That is
+        triage's, or, when triage failed, the degraded escalation it writes in
+        its place, so a triage failure still opens the case.
+
+        Runs after the drive, so the case opens in the cycle triage ran in. A
+        created case, or one core already holds (409), settles it. Any other
+        answer is tried again next cycle while the incident is kept; the sweep
+        stops at the first, as the case resolution sweep does. An incident
+        that ended with no verdict at all (core refused every write) has
+        nothing to anchor on: logged, and given up.
+        """
+        for context in list(self._incidents.values()):
+            pending = context.metadata.get(CASE_PENDING)
+            if not pending:
+                continue
+            if not context.verdict_chain:
+                if context.state in TERMINAL_STATES:
+                    logger.warning(
+                        "respond_case_create_skipped_no_anchor",
+                        incident_id=context.id,
+                        state=context.state.value,
+                    )
+                    del context.metadata[CASE_PENDING]
+                continue
+            anchor = context.verdict_chain[0]
+            result = await self._create_case_for_incident(
+                context,
+                underlying_verdict=anchor,
+                service=pending["service"],
+                environment=pending["environment"],
+                briefing=pending["briefing"],
+            )
+            if not (result.ok or result.status_code == 409):
+                return
+            del context.metadata[CASE_PENDING]
+            logger.info(
+                "respond_case_created_late",
+                incident_id=context.id,
+                underlying_verdict=anchor,
+                status_code=result.status_code,
             )
 
     # ------------------------------------------------------------------ #
@@ -1140,8 +1202,9 @@ class RespondModule:
 
         Each incident is settled once, and how is kept on the context
         (``metadata[CASE_RESOLUTION]``): resolved here, already resolved by
-        someone else (409), or no case to resolve (404: none was created, as
-        for a snapshot with no breach verdict, or its creation failed). Any
+        someone else (409), or no case to resolve (404: its creation failed).
+        An incident whose case is still pending (``metadata[CASE_PENDING]``)
+        waits for it. Any
         other answer is a failure, tried again next cycle for as long as the
         incident is kept; the sweep stops at the first one, so a core that
         is down costs one call and one warning a cycle, not one per incident.
@@ -1150,6 +1213,11 @@ class RespondModule:
             if context.state != IncidentState.RESOLVED:
                 continue
             if context.metadata.get(CASE_RESOLUTION):
+                continue
+            if context.metadata.get(CASE_PENDING):
+                # Its case is not created yet: resolving now would read 404
+                # as "no case" and settle it, and the case created next cycle
+                # would stay open [opensrm-czlx].
                 continue
             if not context.verdict_chain:
                 # Nothing to name as the resolution. Not expected: an
