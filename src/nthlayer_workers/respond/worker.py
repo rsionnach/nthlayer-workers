@@ -186,7 +186,7 @@ def _is_terminal_and_aged(context: IncidentContext, retention_seconds: float) ->
 
     Terminal states (RESOLVED/ESCALATED/FAILED) are kept for retention_seconds
     so operators can inspect closed incidents; older terminal incidents are
-    pruned on the next get_state() call.
+    pruned from memory at the end of the next cycle and from get_state().
     """
     if context.state not in TERMINAL_STATES:
         return False
@@ -323,6 +323,7 @@ class RespondModule:
         await self._drive_active_incidents()
         await self._settle_approvals()
         await self._resolve_cases_of_resolved_incidents()
+        self._prune_terminal_incidents()
 
     # ------------------------------------------------------------------ #
     # Pipeline drive                                                        #
@@ -401,7 +402,7 @@ class RespondModule:
         entirely. Resumption (poll for approval verdict) is P3-E.3.
 
         Incidents in TERMINAL_STATES are skipped (they only need terminal
-        retention pruning, handled in get_state()).
+        retention pruning, at the end of process_cycle and in get_state()).
         """
         # Snapshot the incident IDs to avoid mutation-during-iteration if
         # _ingest_triggers were ever extended to run concurrently with this.
@@ -1216,6 +1217,28 @@ class RespondModule:
                 tiers[svc] = "standard"
         return tiers
 
+    def _retained(self, context: IncidentContext) -> bool:
+        """True while an incident is persisted and kept in memory: it is
+        active, terminal within retention, or has an outcome write pending."""
+        retention = self.config.terminal_retention_seconds
+        return not _is_terminal_and_aged(context, retention) or _outcome_write_pending(context)
+
+    def _prune_terminal_incidents(self) -> None:
+        """Drop terminal incidents past retention from memory, as get_state
+        drops them from what is persisted, so a long-running worker holds
+        what a restarted one would [opensrm-jpw1]."""
+        for incident_id in [i for i, ctx in self._incidents.items() if not self._retained(ctx)]:
+            context = self._incidents.pop(incident_id)
+            if (
+                context.state == IncidentState.RESOLVED
+                and not context.metadata.get(CASE_RESOLUTION)
+            ):
+                # Its case stays open in core: nothing retries it from here.
+                logger.warning(
+                    "respond_case_resolve_abandoned", incident_id=incident_id,
+                    case_id=_case_id(context),
+                )
+
     async def get_state(self) -> dict:
         """Return cursors + active incidents (with terminal-state pruning).
 
@@ -1223,13 +1246,12 @@ class RespondModule:
         than config.terminal_retention_seconds are dropped. Active incidents
         are never pruned regardless of age.
         """
-        retention = self.config.terminal_retention_seconds
         return {
             "cursors": self._cursors.to_dict(),
             "cooldowns": {name: dict(targets) for name, targets in self._cooldowns.items()},
             "incidents": {
                 inc_id: incident_context_to_dict(ctx)
                 for inc_id, ctx in self._incidents.items()
-                if not _is_terminal_and_aged(ctx, retention) or _outcome_write_pending(ctx)
+                if self._retained(ctx)
             },
         }

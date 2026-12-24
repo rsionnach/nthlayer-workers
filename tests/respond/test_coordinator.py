@@ -460,7 +460,7 @@ async def test_approve_executes_safe_action(
     )
     mock_registry = AsyncMock()
     mock_registry.execute = AsyncMock(
-        return_value={"success": True, "detail": "rolled back"}
+        return_value={"success": True, "detail": "rolled back", "verified": True, "verification_detail": "Verified: error rate back under target"}
     )
 
     coord = make_coordinator(
@@ -591,7 +591,7 @@ async def test_approve_records_approved_by(
     )
     mock_registry = AsyncMock()
     mock_registry.execute = AsyncMock(
-        return_value={"success": True, "detail": "rolled back"}
+        return_value={"success": True, "detail": "rolled back", "verified": True, "verification_detail": "Verified: error rate back under target"}
     )
 
     coord = make_coordinator(
@@ -638,7 +638,7 @@ async def test_approve_success_emits_proposed_action_and_target(
     )
     mock_registry = AsyncMock()
     mock_registry.execute = AsyncMock(
-        return_value={"success": True, "detail": "rolled back"}
+        return_value={"success": True, "detail": "rolled back", "verified": True, "verification_detail": "Verified: error rate back under target"}
     )
 
     coord = make_coordinator(
@@ -681,7 +681,7 @@ async def test_approve_without_approved_by_defaults_to_human(
     )
     mock_registry = AsyncMock()
     mock_registry.execute = AsyncMock(
-        return_value={"success": True, "detail": "rolled back"}
+        return_value={"success": True, "detail": "rolled back", "verified": True, "verification_detail": "Verified: error rate back under target"}
     )
 
     coord = make_coordinator(
@@ -1000,7 +1000,7 @@ async def test_approve_success_verdict_carries_the_incident_service(
     make_coordinator, context_store, verdict_store, triggered_context
 ):
     registry = AsyncMock()
-    registry.execute = AsyncMock(return_value={"success": True, "detail": "rolled back"})
+    registry.execute = AsyncMock(return_value={"success": True, "detail": "rolled back", "verified": True, "verification_detail": "Verified: error rate back under target"})
     coord = await _await_approval(make_coordinator, triggered_context, registry)
 
     result = await coord.approve(triggered_context.id, approved_by="rob@nthlayer.com")
@@ -1024,3 +1024,102 @@ async def test_approve_failure_verdict_carries_the_incident_service(
     v = verdict_store.get(result.verdict_chain[-1])
     assert v.service == "payment-api"
     assert v.subject.service == "payment-api"
+
+
+# --------------------------------------------------------------------- #
+# opensrm-hhyd: an approved run counts as done only when it is verified  #
+# --------------------------------------------------------------------- #
+# registry.execute returns {"success", "detail", "verified",
+# "verification_detail", "timestamp"} (SafeActionRegistry.execute's
+# docstring); "verified" is None for a handler with no check, False for a
+# check that ran and did not pass (webhook.py VerifyResult).
+
+
+async def _awaiting_approval(make_coordinator, triggered_context, exec_result):
+    async def remediation_needs_approval(ctx):
+        ctx.remediation = RemediationResult(
+            proposed_action="rollback",
+            target="payment-api",
+            requires_human_approval=True,
+            reasoning="needs approval",
+        )
+        ctx.verdict_chain.append("vrd-remediation")
+        return ctx
+
+    agent = make_mock_agent(AgentRole.REMEDIATION, side_effect=remediation_needs_approval)
+    registry = AsyncMock()
+    registry.execute = AsyncMock(return_value=exec_result)
+    coord = make_coordinator({AgentRole.REMEDIATION: agent}, safe_action_registry=registry)
+    await coord.run(triggered_context)
+    return coord
+
+
+@pytest.mark.parametrize(
+    ("exec_result", "reasoning"),
+    [
+        (
+            {"success": True, "detail": "rolled back", "verified": None,
+             "verification_detail": None},
+            "Action ran, not verified: no verify check result",
+        ),
+        (
+            {"success": True, "detail": "rolled back", "verified": False,
+             "verification_detail": "Not verified: error rate still high"},
+            "Action ran, not verified: Not verified: error rate still high",
+        ),
+        (
+            {"success": False, "detail": "HTTP 500", "verified": None,
+             "verification_detail": None},
+            "Action failed: HTTP 500",
+        ),
+    ],
+    ids=["no-check", "check-failed", "call-failed"],
+)
+async def test_approve_escalates_a_run_that_is_not_verified(
+    make_coordinator, context_store, verdict_store, triggered_context, exec_result, reasoning
+):
+    coord = await _awaiting_approval(make_coordinator, triggered_context, exec_result)
+
+    result = await coord.approve("INC-2026-0001")
+
+    assert result.state == IncidentState.ESCALATED
+    assert result.remediation.executed is False
+    assert result.remediation.execution_result == reasoning
+    last = verdict_store.get(result.verdict_chain[-1])
+    assert last.judgment.action == "escalate"
+    assert last.judgment.reasoning == reasoning
+
+
+async def test_approve_escalates_a_raising_run_as_failed(
+    make_coordinator, context_store, verdict_store, triggered_context
+):
+    coord = await _awaiting_approval(make_coordinator, triggered_context, None)
+    coord._registry.execute = AsyncMock(side_effect=RuntimeError("cooldown active"))
+
+    result = await coord.approve("INC-2026-0001")
+
+    assert result.state == IncidentState.ESCALATED
+    assert verdict_store.get(result.verdict_chain[-1]).judgment.reasoning == (
+        "Action failed: cooldown active")
+
+
+async def test_approve_resolves_a_verified_run(
+    make_coordinator, context_store, verdict_store, triggered_context
+):
+    coord = await _awaiting_approval(
+        make_coordinator, triggered_context,
+        {"success": True, "detail": "rolled back", "verified": True,
+         "verification_detail": "Verified: error rate back under target"},
+    )
+
+    result = await coord.approve("INC-2026-0001")
+
+    assert result.state == IncidentState.RESOLVED
+    assert result.remediation.executed is True
+    assert verdict_store.get(result.verdict_chain[-1]).judgment.action == "approve"
+
+
+def test_a_missing_detail_is_not_rendered_as_none():
+    from nthlayer_workers.respond.safe_actions.registry import run_failure
+
+    assert run_failure({"success": False, "detail": None, "verified": None}) == "Action failed"

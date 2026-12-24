@@ -107,6 +107,32 @@ def render_binding_templates(
     return obj
 
 
+# The encoding each binding part takes, by its key path: a top-level key, or a
+# key and one key inside it (two levels, no deeper). Only the verify query is
+# PromQL: verify_after's description and prometheus_url are not, and are
+# rendered as they are [opensrm-dkhh]. A part not listed takes none (the body
+# is JSON, which quotes values itself).
+_ENCODERS: dict[tuple[str] | tuple[str, str], Callable[[str], str]] = {
+    ("url",): url_component,
+    ("verify_after", "query"): escape_promql_string,
+}
+
+
+def _has_nested_encoder(key: str) -> bool:
+    """True when _ENCODERS names a key inside the part ``key``."""
+    return any(len(path) == 2 and path[0] == key for path in _ENCODERS)
+
+
+def _render_part(key: str, value: Any, variables: dict[str, str]) -> Any:
+    """Render one top-level binding part with the encodings _ENCODERS gives."""
+    if isinstance(value, dict) and _has_nested_encoder(key):
+        return {
+            sub: render_binding_templates(sub_value, variables, _ENCODERS.get((key, sub)))
+            for sub, sub_value in value.items()
+        }
+    return render_binding_templates(value, variables, _ENCODERS.get((key,)))
+
+
 def unrendered_variables(obj: Any) -> set[str]:
     """Names of every ``{{...}}`` placeholder left in the structure, any
     name (not only one rendering could have filled)."""
@@ -265,13 +291,7 @@ class WebhookDispatcher:
         # its context needs. Any residual ``${...}`` in the output is left
         # as a literal — never re-resolved.
         rendered = {
-            key: render_binding_templates(
-                value, variables,
-                url_component if key == "url"
-                else escape_promql_string if key == "verify_after"
-                else None,
-            )
-            for key, value in resolved.items()
+            key: _render_part(key, value, variables) for key, value in resolved.items()
         }
 
         # A placeholder nothing filled (a missing variable, or a misspelt
@@ -280,7 +300,10 @@ class WebhookDispatcher:
         if missing:
             return ExecutionResult(
                 success=False,
-                detail=f"unrendered template variable(s): {', '.join(sorted(missing))}",
+                detail=(
+                    f"unrendered template variable(s): {', '.join(sorted(missing))}; "
+                    f"supplied: {', '.join(sorted(variables)) or 'none'}"
+                ),
             )
 
         url = rendered.get("url", "")
@@ -419,8 +442,8 @@ class WebhookDispatcher:
         try:
             numbers = [float(v) for v in values]
         except (TypeError, ValueError):
-            numbers = [float("nan")]
-        if any(n not in (0.0, 1.0) for n in numbers):
+            numbers = None  # a sample that is not a number is not boolean
+        if numbers is None or any(n not in (0.0, 1.0) for n in numbers):
             return ExecutionResult(
                 success=True, verified=False,
                 verification_detail=(

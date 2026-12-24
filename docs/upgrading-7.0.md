@@ -16,7 +16,7 @@ to resolve its incident may now escalate it, on purpose.
 | the call succeeded, the binding has no `verify_after` | resolved, outcome confirmed | escalated (`verification_failed`): nothing showed it worked |
 | a `{{variable}}` nothing fills (in the URL, headers, body or verify query) | sent literally | refused before the call, escalated (`execution_failed`) |
 | a variable rendered into the URL | as is | percent-encoded (`/`, `?`, `#` cannot change the path) |
-| a variable rendered into the verify query | as is | escaped as a PromQL string (`"` and `\\` cannot close the label value) |
+| a variable rendered into the verify query | as is | escaped as a PromQL string (`"` and `\` cannot close the label value) |
 | verify answer | passed only when the first sample read 1.0 | passes when every sample is 1; any 0 fails; any other value fails as not boolean; none is no data |
 | the call | no idempotency key | `Idempotency-Key: <approval id>` |
 | the packaged `rollback` | an ArgoCD webhook posting `{{previous_revision}}` literally | `binding: stub` (an approved rollback escalates `stub_binding`) |
@@ -53,7 +53,16 @@ the reason, and the execution record says `unverified`.
 - **Retries:** `retry.attempts` still defaults to 1. Ask for more only when
   the endpoint honours `Idempotency-Key`.
 
-Not changed here: who may approve (rule 1, the authentication epic). The
-standalone `respond` CLI's coordinator path gets rules 3 to 5 (it calls the
-same dispatcher, with no idempotency key) but still counts a run as done on
-the call alone (opensrm-hhyd).
+Not changed here: who may approve (rule 1, the authentication epic).
+
+## Later in 7.x: the standalone `respond` coordinator
+
+The standalone `respond` CLI and server now apply rule 2 as well
+(opensrm-hhyd). An approved action (`coordinator.approve`) and an action the
+remediation agent runs on its own (`requires_human_approval: false`) count as
+done only when the call succeeded and its verify check passed. Anything else
+escalates the incident with the reason (`Action failed: ...` or `Action ran,
+not verified: ...`), and `remediation.executed` stays false. The packaged
+actions are stubs with no verify check, so outside `respond replay` (whose
+scenarios simulate an action that works) a run of one now escalates. The
+standalone path still sends no idempotency key.
