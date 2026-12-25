@@ -6,6 +6,19 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [8.0.0](https://github.com/rsionnach/nthlayer-workers/compare/v7.3.0...v8.0.0) (2026-12-25)
+
+
+### ⚠ BREAKING CHANGES
+
+* an approval without core's recorded_by stamp no longer runs an action, and approved_by is the stamp, not producer.system.
+* nthlayer-respond serve and nthlayer_workers.respond.server are removed, with RespondConfig.server_host, server_port and slack_signing_secret. Approve or reject in the Bench instead.
+
+### Features
+
+* count an approval only with core's stamp · opensrm-95ni ([bb244ba](https://github.com/rsionnach/nthlayer-workers/commit/bb244bac9d3092bdc8f0bcb06501f88af78e1c5d))
+* remove the legacy respond approval server · opensrm-1knc.1 ([e5b80bc](https://github.com/rsionnach/nthlayer-workers/commit/e5b80bc4063c93b808f9e013b0b033a324815446))
+
 ## [7.3.0](https://github.com/rsionnach/nthlayer-workers/compare/v7.2.0...v7.3.0) (2026-12-24)
 
 
