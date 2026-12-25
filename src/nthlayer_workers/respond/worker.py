@@ -128,6 +128,8 @@ EXECUTION_UNVERIFIED = "unverified"
 APPROVAL_DECISION = "approval_decision"
 # The approval seen while RESPOND_APPROVED_ACTIONS was off, logged once.
 APPROVAL_SEEN_DISABLED = "approval_seen_while_disabled"
+# The unstamped approval ids last logged, so each set is logged once.
+APPROVAL_UNSTAMPED_SEEN = "approval_unstamped_seen"
 # The remediation verdict's outcome after a successful run, written through
 # POST /verdicts/{id}/outcome: written, pending (try again next cycle), or
 # target_missing (core no longer holds the verdict).
@@ -918,7 +920,21 @@ class RespondModule:
                 error=descendants.error,
             )
             return None
-        return read_decision(remediation_id, verdict.data, descendants.data)
+        read = read_decision(remediation_id, verdict.data, descendants.data)
+        unstamped = list(read.unstamped)
+        if (read.decision == Decision.WAIT and unstamped
+                and context.metadata.get(APPROVAL_UNSTAMPED_SEEN) != unstamped):
+            # Written before core stamped records, so no operator is known
+            # to have made it [opensrm-95ni]. Logged only while it is all
+            # the incident waits on (a stamped approval needs no re-approval),
+            # and once per set of ids, as the incident is read every cycle.
+            context.metadata[APPROVAL_UNSTAMPED_SEEN] = unstamped
+            logger.warning(
+                "respond_approval_unstamped", incident_id=context.id,
+                verdict_id=remediation_id, count=len(unstamped), approval_ids=unstamped,
+                remedy="approve again in the Bench, as an operator",
+            )
+        return read
 
     async def _act_on_decision(
         self, context: IncidentContext, remediation_id: str, read: DecisionRead
@@ -1043,7 +1059,8 @@ class RespondModule:
         # State first: if the verdict submission raises, the incident has
         # already left AWAITING_APPROVAL and the action cannot run again.
         self._leave_approval(context, IncidentState.RESOLVED)
-        who = read.approved_by or "unknown producer"
+        # Defensive: an APPROVE read always carries core's stamp.
+        who = read.approved_by or "unknown approver"
         await self._emit_approval_verdict(
             context, judgment_action="approve", confidence=1.0,
             summary=f"executed: {action} on {target}",
@@ -1103,7 +1120,7 @@ class RespondModule:
             "outcome_status": "confirmed",
             "resolution": f"executed {execution['action']} on {execution['target']}",
             "reasoning": (
-                f"approved by {execution.get('approved_by') or 'unknown producer'}"
+                f"approved by {execution.get('approved_by') or 'unknown approver'}"
                 f" in {execution.get('approval_id')}: {execution.get('detail', '')}"
             ),
         })

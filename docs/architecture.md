@@ -805,8 +805,7 @@ hot-path `CorrelateSessionModule` which already used
 
 ## `respond/` — LLM-powered incident response
 
-`cli.py` — `nthlayer-respond` CLI. Subcommands: `serve`
-(`ApprovalServer`), `status`, `replay` (`--scenario`, `--config`,
+`cli.py` — `nthlayer-respond` CLI. Subcommands: `status`, `replay` (`--scenario`, `--config`,
 `--no-model`), `approve <incident_id> [--approved-by]`, `reject
 <incident_id> --reason [--rejected-by]`, `resume <incident_id>`,
 `respond --trigger-verdict --specs-dir --verdict-store [--notify]
@@ -864,7 +863,10 @@ corrupt blobs raise ValueError so `restore_state` can skip
 gracefully. `verdict_chain` preserved across roundtrip (load-bearing
 for lineage continuity post-restart).
 
-`server.py` — `ApprovalServer` (Prometheus metrics on `:8090`).
+The legacy `serve` subcommand and its `ApprovalServer` (unauthenticated,
+on `0.0.0.0:8090`, taking `approved_by` from the request body) were removed
+in 8.0.0 [opensrm-1knc.1]: an approval is an operator's verdict in core
+(`approval.py`), and `docs/upgrading-8.0.md` says what to do instead.
 
 `verdict_submission.py` — P3-E.1:
 `submit_verdict_to_core(client, verdict, *, deployment_id) -> bool`.
@@ -884,7 +886,10 @@ consistent with core lineage, avoids dangling `parent_ids`).
 `_settle_approvals` (opensrm-zcup) reads, for each AWAITING_APPROVAL
 incident, the decision under its remediation verdict (`approval.py`
 `read_decision`: `derived.reversed` → reject, an `approval` child with
-`judgment.action` `approve` → approve, reject wins, an outcome other than
+`judgment.action` `approve` and core's `recorded_by` stamp → approve, by
+that principal (core admits an approval only from an operator; an
+unstamped one does not count and logs `respond_approval_unstamped`,
+opensrm-95ni), reject wins, an outcome other than
 pending → escalate). Reject escalates and writes nothing. Approve runs the
 action only with `RESPOND_APPROVED_ACTIONS` on: refused (escalate) for no
 action, an unknown action, a `stub` binding or a running cooldown; else
@@ -1495,13 +1500,6 @@ tests/
 - `structlog>=24.1.0` — structured logging.
 - `scipy>=1.11`, `numpy>=1.24` — statistical analysis
   (measure / correlate).
-- `starlette>=0.40`, `uvicorn>=0.30` — ASGI server (respond
-  `ApprovalServer`).
-- `python-multipart>=0.0.18` — required by `ApprovalServer`'s Slack
-  interaction endpoint (`respond/server.py` — `await request.form()`
-  hard-imports `python-multipart` via Starlette). **Production dep**
-  (not dev-only) because operators running with
-  `slack_signing_secret` set need it at runtime.
 
 Dev: `pytest>=8.2`, `pytest-asyncio>=0.23`
 (`asyncio_mode = "auto"`), `respx>=0.21` (HTTP mocking), `ruff>=0.8`.

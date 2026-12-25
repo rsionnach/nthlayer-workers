@@ -1,5 +1,5 @@
 # src/nthlayer_respond/cli.py
-"""Mayday CLI — replay, status, approve/reject, serve."""
+"""Mayday CLI — replay, status, approve/reject."""
 from __future__ import annotations
 
 import argparse
@@ -62,12 +62,6 @@ def build_parser() -> argparse.ArgumentParser:
         description="Mayday -- multi-agent incident response",
     )
     sub = parser.add_subparsers(dest="command")
-
-    # serve
-    serve = sub.add_parser("serve", help="Start approval server")
-    serve.add_argument("--config", default="respond.yaml", help="Config file path")
-    serve.add_argument("--host", default=None, help="Override server host")
-    serve.add_argument("--port", type=int, default=None, help="Override server port")
 
     # status
     status = sub.add_parser("status", help="Show active incidents")
@@ -548,33 +542,6 @@ def _status_command(config_path: str) -> None:
         store.close()
 
 
-def _serve_command(config_path: str, host: str | None = None, port: int | None = None) -> None:
-    """Start the approval server."""
-    import uvicorn
-
-    config = load_config(config_path)
-    if host:
-        config.server_host = host
-    if port:
-        config.server_port = port
-
-    coordinator, ctx_store = _make_coordinator(config)
-
-    from nthlayer_workers.respond.server import ApprovalServer
-
-    verdict_store = SQLiteVerdictStore(config.verdict_store_path)
-    server = ApprovalServer(coordinator, ctx_store, config, verdict_store=verdict_store)
-    app = server.build_app()
-
-    print(f"[nthlayer-respond serve] Starting on {config.server_host}:{config.server_port}")
-    uvicorn.run(
-        app,
-        host=config.server_host,
-        port=config.server_port,
-        log_level="info",
-    )
-
-
 # ------------------------------------------------------------------ #
 # Entry point                                                          #
 # ------------------------------------------------------------------ #
@@ -590,10 +557,7 @@ def main() -> None:
         parser.print_help()
         sys.exit(1)
 
-    if args.command == "serve":
-        _serve_command(args.config, host=args.host, port=args.port)
-
-    elif args.command == "status":
+    if args.command == "status":
         _status_command(args.config)
 
     elif args.command == "replay":
