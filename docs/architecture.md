@@ -652,9 +652,14 @@ column when opened [opensrm-ffpk].
   (`quality_breach`, `autonomy_change`) + GET /assessments
   (`slo_status`, `drift_signal`) → `verdict_to_event` /
   `assessment_to_event` → `SessionWindowManager.ingest` →
-  `close_ready` → `_emit_snapshot`. Cursor tracks the most recent event
-  timestamp by instant (parsed, not compared as text; never moves back),
-  stored as the event's own string (a datetime as its isoformat). An
+  `close_ready` → `_emit_snapshot`. The cursor stays `late_seconds` (180)
+  behind the latest event, by instant (parsed, not compared as text; never
+  moves back): producers stamp `created_at` before they post and run at the
+  same time as this module, so a verdict being retried lands behind events
+  already polled. `seen` (`{event id: timestamp}`, in the state blob) keeps
+  the events ingested since the cursor from being ingested twice. It leaves
+  out those whose snapshot core did not take, and, when saved, those in an
+  open window: both are read again [opensrm-xko6]. An
   unparseable timestamp is passed over and logged as
   `correlate_cursor_timestamps_unparseable` [opensrm-4epo]. v1.5 limitation: assessments API has no `created_after`
   filter — client-side filter, misses beyond page boundary (tracked
@@ -1482,7 +1487,7 @@ tests/
     test_correlate_worker.py     # incl. snapshot change fields, breaches, serve flags
     test_breaches.py             # opensrm-pf17.1 breach entries
     test_timestamps.py           # opensrm-c6sf parse_aware + mixed-form cursor
-    test_poll_cursor.py          # opensrm-4epo cursor advances by instant
+    test_poll_cursor.py          # opensrm-4epo cursor advances by instant; opensrm-xko6 late events
     test_timestamp_sites.py      # opensrm-o7kk temporal, dedup, window restore
     test_text_order_sites.py     # opensrm-ma17 summary samples, first/last seen
     test_store_instants.py       # opensrm-ffpk store ts_utc windows + migration

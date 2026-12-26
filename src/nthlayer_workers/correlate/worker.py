@@ -48,23 +48,37 @@ class CorrelateSessionModule:
     # those in [first breach - lookback, first breach + skew].
     change_lookback_seconds: float = 1800.0
     change_skew_seconds: float = 60.0
+    # How late an event may reach core and still be ingested. Producers stamp
+    # created_at before they post, and run while this module polls, so a
+    # verdict being retried lands behind events already polled. Longer than
+    # CoreAPIClient's retries can take (about 127s) [opensrm-xko6].
+    late_seconds: float = 180.0
 
     def __post_init__(self):
         self._manager = SessionWindowManager(
             gap_seconds=self.gap_seconds,
             max_duration_seconds=self.max_duration_seconds,
         )
+        # Polls read from here on: late_seconds before the latest event.
         self._cursor: str | None = None
+        # Events ingested since the cursor, id to timestamp, so that reading
+        # that stretch again ingests only what was not there before.
+        self._seen: dict[str, str] = {}
 
     @property
     def name(self) -> str:
         return "correlate"
 
     async def restore_state(self, state: dict | None) -> None:
-        """Restore cursor and open window metadata from component_state."""
+        """Restore cursor, ingested ids and open window metadata from
+        component_state. A state with no ids (saved before 8.1) has the latest
+        event as its cursor, so nothing before it is read again."""
         if not state:
             return
         self._cursor = state.get("cursor")
+        seen = state.get("seen")
+        if isinstance(seen, dict):
+            self._seen = {eid: ts for eid, ts in seen.items() if parse_aware(ts) is not None}
         windows = state.get("windows", {})
         for key, metadata in windows.items():
             parts = key.split(":", 1)
@@ -77,34 +91,44 @@ class CorrelateSessionModule:
         """One correlation cycle."""
         # 1. Poll core for new events
         events = await self._poll_events()
-        if not events:
-            # Still check for windows to close (gap timeout)
-            closed = self._manager.close_ready()
-            for window in closed:
-                await self._emit_snapshot(window)
-            return
 
         # 2. Ingest into session windows
         for event in events:
             self._manager.ingest(event)
 
-        # 3. Close ready windows
+        # 3. Close ready windows (with no new event too: gap timeout)
         closed = self._manager.close_ready()
 
-        # 4. Emit snapshots for closed windows
-        for window in closed:
-            await self._emit_snapshot(window)
+        # 4. Emit snapshots for closed windows. The events of one core did not
+        # take, or that a shutdown cut off, count as not ingested, so the next
+        # poll reads them again.
+        unsent = {event.id for window in closed for event in window.events}
+        try:
+            for window in closed:
+                if await self._emit_snapshot(window):
+                    unsent -= {event.id for event in window.events}
+        finally:
+            for event_id in unsent:
+                self._seen.pop(event_id, None)
 
     async def get_state(self) -> dict:
-        """Return cursor + open window metadata for persistence."""
+        """Return cursor, ingested ids and open window metadata for persistence."""
         state: dict[str, Any] = {}
         if self._cursor:
             state["cursor"] = self._cursor
+        # Not those in an open window: it is saved without its events, which
+        # are read again after a restart.
+        in_open_window = {
+            event.id for window in self._manager.open_windows.values() for event in window.events
+        }
+        seen = {eid: ts for eid, ts in self._seen.items() if eid not in in_open_window}
+        if seen:
+            state["seen"] = seen
         state["windows"] = self._manager.to_state()
         return state
 
     async def _poll_events(self) -> list[SitRepEvent]:
-        """Poll core API for new verdicts and assessments since cursor."""
+        """Poll core API for verdicts and assessments not ingested yet."""
         events: list[SitRepEvent] = []
 
         # Poll verdicts (quality_breach, autonomy_change)
@@ -133,14 +157,17 @@ class CorrelateSessionModule:
                             continue
                     events.append(assessment_to_event(a))
 
-        # Advance the cursor to the latest event by instant, not by text:
-        # producers write Z, +00:00 and other offsets, which sort wrongly as
-        # strings [opensrm-4epo]. A timestamp that does not parse cannot be
-        # placed, so it is passed over, and the cursor never moves back.
-        candidates = [(e.timestamp, parse_aware(e.timestamp)) for e in events]
-        candidates.append((self._cursor, cursor_dt))
-        dated = [(ts, at) for ts, at in candidates if at is not None]
-        unparseable = sum(1 for ts, at in candidates if ts is not None and at is None)
+        events = [e for e in events if e.id not in self._seen]
+
+        # Advance the cursor to late_seconds before the latest event, by
+        # instant, not by text: producers write Z, +00:00 and other offsets,
+        # which sort wrongly as strings [opensrm-4epo]. A timestamp that does
+        # not parse cannot be placed, so it is passed over, and the cursor
+        # never moves back.
+        dated = {e.id: at for e in events if (at := parse_aware(e.timestamp)) is not None}
+        unparseable = sum(1 for e in events if parse_aware(e.timestamp) is None)
+        if self._cursor is not None and cursor_dt is None:
+            unparseable += 1
         if unparseable:
             logger.warning(
                 "correlate_cursor_timestamps_unparseable",
@@ -148,17 +175,23 @@ class CorrelateSessionModule:
                 cursor_unparseable=self._cursor is not None and cursor_dt is None,
             )
         if dated:
-            latest, _ = max(dated, key=lambda pair: pair[1])
-            self._cursor = latest.isoformat() if isinstance(latest, datetime) else latest
+            settled = max(dated.values()) - timedelta(seconds=self.late_seconds)
+            if cursor_dt is None or settled > cursor_dt:
+                self._cursor, cursor_dt = settled.isoformat(), settled
+            self._seen.update((eid, at.isoformat()) for eid, at in dated.items())
+            self._seen = {
+                eid: ts for eid, ts in self._seen.items() if parse_aware(ts) >= cursor_dt
+            }
 
         return events
 
-    async def _emit_snapshot(self, window: SessionWindow) -> None:
-        """Build and submit a correlation_snapshot assessment for a closed window."""
+    async def _emit_snapshot(self, window: SessionWindow) -> bool:
+        """Build and submit a correlation_snapshot assessment for a closed
+        window. False when core did not take it."""
         if not window.events:
             # Orphaned window from crash recovery with no re-fetched events.
             # Skip rather than producing a phantom empty snapshot.
-            return
+            return True
         now = datetime.now(UTC)
         reason = window.close_reason(now, self.gap_seconds, self.max_duration_seconds)
 
@@ -248,6 +281,7 @@ class CorrelateSessionModule:
                 event_count=len(window.events),
                 close_reason=reason,
             )
+        return bool(result.ok)
 
 
 # ---------------------------------------------------------------------------
