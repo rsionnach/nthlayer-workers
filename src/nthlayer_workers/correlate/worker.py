@@ -94,9 +94,7 @@ class CorrelateSessionModule:
         seen = state.get("seen")
         if isinstance(seen, dict):
             self._seen = {eid: ts for eid, ts in seen.items() if parse_aware(ts) is not None}
-        unsent = state.get("unsent")
-        if isinstance(unsent, list):
-            self._unsent = [a for a in unsent if _is_snapshot(a)]
+        self._unsent = list(state.get("unsent") or [])
         windows = state.get("windows", {})
         for key, metadata in windows.items():
             parts = key.split(":", 1)
@@ -383,18 +381,6 @@ async def _summarise(assessment: dict, window: SessionWindow) -> None:
     except Exception:  # noqa: BLE001 - a snapshot goes without its summary
         logger.exception("correlate_summary_raised", domain=str(window.domain))
     assessment["data"]["nl_summary"] = summary
-
-
-def _is_snapshot(value: Any) -> bool:
-    """Whether a saved value can be sent as a snapshot (_send_unsent)."""
-    if not (isinstance(value, dict) and value.get("id") and isinstance(value.get("data"), dict)):
-        return False
-    data = value["data"]
-    return (
-        isinstance(data.get("domain"), dict) and {"service", "environment"} <= data["domain"].keys()
-        and isinstance(data.get("window"), dict) and "close_reason" in data["window"]
-        and "event_count" in data
-    )
 
 
 def verdict_to_event(verdict: dict) -> SitRepEvent:

@@ -73,9 +73,8 @@ class Cursors:
 
     @classmethod
     def from_dict(cls, data: dict) -> Cursors:
-        read = data.get("breaches_read")
         return cls(
-            breaches_read=dict(read) if isinstance(read, dict) else {},
+            breaches_read=dict(data.get("breaches_read") or {}),
             snapshot_after=data.get("snapshot_after"),
             breach_after=data.get("breach_after"),
         )

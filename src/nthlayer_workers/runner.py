@@ -84,7 +84,7 @@ class RegisteredModule:
     # _restore_module clears in the same step it sets this.
     restored: bool = False
     # time.monotonic() before which a failed restore is not tried again.
-    restore_retry_at: float | None = None
+    restore_retry_at: float = 0.0
     # Whether restore_state raised. The instance may then hold part of the
     # bad state, which no later restore_state call is bound to clear (a
     # module may skip an empty one, or only add to what it holds), so it is
@@ -386,7 +386,7 @@ class ModuleRunner:
         it. One restored late has never run, so it is due at once."""
         now = time.monotonic()
         if not reg.restored:
-            return reg.restore_retry_at is None or now >= reg.restore_retry_at
+            return now >= reg.restore_retry_at
         return reg.last_run is None or now - reg.last_run >= reg.interval_seconds
 
     def _state_client(self, reg: RegisteredModule) -> CoreAPIClient:

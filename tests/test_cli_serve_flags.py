@@ -125,6 +125,14 @@ def test_a_selected_module_keeps_its_interval():
     assert runner.intervals == {"correlate": 7, "respond": 11}
 
 
+def test_the_tempo_endpoint_gives_topology_its_traces():
+    from nthlayer_workers.correlate.traces.tempo import TempoTraceBackend
+
+    assert _serve().modules["correlate.topology"].trace_backend is None
+    runner = _serve("--tempo-endpoint", "http://tempo:3200")
+    assert isinstance(runner.modules["correlate.topology"].trace_backend, TempoTraceBackend)
+
+
 def test_each_module_has_its_own_core_client():
     """CoreAPIClient closes its connections when a call cannot connect, which
     fails every other call in flight on the same client. Modules now run at

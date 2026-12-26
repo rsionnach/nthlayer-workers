@@ -413,6 +413,16 @@ async def test_ingest_snapshot_of_breaches_already_triggered(fake_client, config
     assert module._cursors.snapshot_after == snap["created_at"]
 
 
+@pytest.mark.parametrize("data", [None, {}], ids=["null", "empty"])
+async def test_ingest_snapshot_with_no_data_opens_its_incident(fake_client, config, data):
+    snap = {**_snapshot(snap_id="asm-bare"), "data": data}
+    fake_client.get_assessments = AsyncMock(return_value=_ok_result([snap]))
+    module = RespondModule(client=fake_client, config=config)
+    await module._ingest_snapshots()
+    (incident,) = module._incidents.values()
+    assert incident.trigger_verdict_ids == ["asm-bare"]
+
+
 async def test_a_breach_that_lands_behind_the_fallback_s_cursor_opens_its_incident(fake_client, config):
     """measure posts while respond polls, so a retried breach lands late
     [opensrm-xko6]. Core filters created_at >= created_after."""
@@ -456,6 +466,20 @@ async def test_a_breach_read_again_after_its_incident_was_pruned_opens_no_other(
     rows.append(_breach(breach_id="vrd-new", created_at="2026-04-25T12:00:00+00:00"))
     await after._ingest_triggers()
     assert list(after._cursors.breaches_read) == ["vrd-new"]
+
+
+@pytest.mark.parametrize("created_at", ["2026-04-25T11:00:00", "not a time"])
+async def test_a_breach_time_core_keeps_as_it_came_is_read_once(fake_client, config, created_at):
+    # Core stores a time with no zone, or one that does not parse, unchanged.
+    fake_client.get_assessments = AsyncMock(return_value=_ok_result([]))
+    fake_client.get_verdicts = AsyncMock(
+        return_value=_ok_result([_breach(breach_id="vrd-1", created_at=created_at)]))
+    module = RespondModule(client=fake_client, config=config)
+    await module._ingest_triggers()
+    module._incidents.clear()  # pruned
+    await module._ingest_triggers()
+    assert module._incidents == {}
+    assert module._cursors.breaches_read == {"vrd-1": created_at}
 
 
 async def test_a_state_saved_before_8_1_reopens_nothing_before_its_cursor(fake_client, config):

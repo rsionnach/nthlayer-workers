@@ -166,6 +166,28 @@ class TestASlowModuleHoldsNoOther:
         assert module.most_at_once == 1
 
 
+class TestAModuleIsWaitedForWhenItIsStopped:
+    async def test_its_clean_up_ends_before_the_run_does(self):
+        cleaned = False
+
+        async def cycle() -> None:
+            nonlocal cleaned
+            try:
+                await _hang()
+            finally:
+                await asyncio.sleep(0.05)
+                cleaned = True
+
+        async def refused() -> None:
+            await asyncio.sleep(0.02)
+            raise asyncio.CancelledError  # a stray one: the runner's crash path
+
+        runner = _runner(_Core(), _Module("a", cycle), _Module("b", refused))
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(runner.run(), BOUND)
+        assert cleaned
+
+
 class TestStateCallsUseTheModulesOwnClient:
     """CoreAPIClient closes its connections when a call cannot connect, so a
     client shared by modules saving at the same time loses their saves."""
@@ -356,6 +378,15 @@ class TestHeartbeat:
         await _run_until(_runner(core, module, interval=3600, heartbeat_interval=0.03),
                          lambda: len(core.heartbeats) >= 4)
         assert module.finished == 1
+
+    async def test_the_keep_alive_waits_its_interval_each_time(self):
+        core = _Core()
+        runner = _runner(core, _Module("a"), interval=3600, heartbeat_interval=0.1)
+        task = asyncio.create_task(runner.run())
+        await asyncio.sleep(0.55)  # some 55 ticks
+        assert 2 <= len(core.heartbeats) <= 8
+        runner.request_shutdown()
+        await asyncio.wait_for(task, BOUND)
 
     async def test_the_default_keep_alive_fits_core_s_silence_limit(self):
         assert ModuleRunner().heartbeat_interval * 2 < 30

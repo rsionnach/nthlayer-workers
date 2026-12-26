@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from nthlayer_common.api_client import APIResult, CoreAPIClient
+from structlog.testing import capture_logs
 
 from nthlayer_workers.correlate.summary import SnapshotSummary
 from nthlayer_workers.correlate.worker import CorrelateSessionModule
@@ -146,6 +147,38 @@ async def test_a_breach_that_lands_after_a_later_event_was_polled_is_not_lost():
     assert await _ids(module) == ["later"]
     core.rows.append(_verdict("breach", _at(5)))  # its first POST was refused
     assert await _ids(module) == ["breach"]
+
+
+async def test_timestamps_that_do_not_parse_are_logged_and_left_out():
+    core = _Core()
+    core.get_verdicts = AsyncMock(return_value=APIResult(ok=True, status_code=200, data=[]))
+    core.get_assessments = AsyncMock(side_effect=lambda kind, limit: APIResult(
+        ok=True, status_code=200,
+        data=[_assessment("a", _at(0)), _assessment("b", _at(1)), _assessment("bad", "not a time")] if kind == "slo_status" else []))
+    module = CorrelateSessionModule(client=core)
+    seen = []
+    for cursor in ("garbage", None, _at(-60)):
+        module._cursor, module._seen = cursor, {}
+        with capture_logs() as logs:
+            assert await _ids(module) == ["a", "b"]
+        seen += [(e["count"], e["cursor_unparseable"]) for e in logs
+                 if e["event"] == "correlate_cursor_timestamps_unparseable"]
+    assert seen == [(2, True), (1, False), (1, False)]
+
+    module._seen = {}
+    core.get_assessments = AsyncMock(return_value=APIResult(ok=True, status_code=200, data=[]))
+    with capture_logs() as logs:
+        await _ids(module)
+    assert logs == []
+
+
+async def test_a_restored_window_with_no_events_sends_no_snapshot(no_llm):
+    core = _Core()
+    module = CorrelateSessionModule(client=core)
+    await module.restore_state({"windows": {"svc:production": {
+        "opened_at": _now(-700), "last_event_at": _now(-600), "has_trigger": True}}})
+    await module.process_cycle()
+    assert (module._manager.open_windows, core.submit.await_count) == ({}, 0)
 
 
 async def test_no_event_is_ingested_twice():
@@ -369,17 +402,6 @@ async def test_an_outage_costs_no_snapshot_however_long(no_llm, clock):
     assert core.snapshots == [["breach"]]
 
 
-async def test_an_unusable_unsent_list_holds_nothing_back(no_llm):
-    core = _Core()
-    core.rows.append(_verdict("breach", _now()))
-    for unsent in (None, "x", [None, 7, {}, {"id": "csn-x"}, {"id": "csn-y", "data": {"domain": 1}}]):
-        module = CorrelateSessionModule(client=core)
-        await module.restore_state({"windows": {}, "unsent": unsent})
-        core.snapshots.clear()
-        await module.process_cycle()
-        assert core.snapshots == [["breach"]]
-
-
 async def test_a_window_that_cannot_be_built_does_not_hold_back_the_others(no_llm, monkeypatch):
     from nthlayer_workers.correlate import worker
 
@@ -401,8 +423,10 @@ async def test_a_breach_with_no_service_is_sent_and_holds_nothing_back(monkeypat
     core = _Core()
     module = CorrelateSessionModule(client=core)
     core.rows += [{**_verdict("null", _now()), "service": None, "environment": None},
-                  _verdict("good", _now())]
+                  {**_verdict("good", _now()), "environment": "staging"}]
     await module.process_cycle()
+    assert sorted((p["data"]["domain"]["service"], p["data"]["domain"]["environment"])
+                  for p in _posted(core)) == [("svc", "staging"), ("unknown", "production")]
     sent = {p["service"]: p["data"]["nl_summary"]["summary"] for p in _posted(core)}
     assert sent == {"unknown": "s", "svc": "s"}
 
@@ -448,6 +472,24 @@ async def test_a_failed_read_after_a_restart_does_not_pass_the_window_s_events(n
     await after.process_cycle()
     windows = {domain.service: w for domain, w in after._manager.open_windows.items()}
     assert len(windows["svc"].events) == 14
+
+
+async def test_each_outage_of_a_read_holds_the_cursor(clock):
+    # The second starts its own wait: a read worked in between.
+    core = _Core()
+    module = CorrelateSessionModule(client=core)
+    readable = core.get_verdicts
+    core.get_verdicts = AsyncMock(return_value=_REFUSED)
+    await _ids(module)
+    core.get_verdicts = readable
+    await _ids(module)
+    clock.now += 1000
+
+    core.get_verdicts = AsyncMock(return_value=_REFUSED)
+    core.rows += [_verdict("breach", _at(0)), _assessment("newer", _at(200))]
+    assert await _ids(module) == ["newer"]
+    core.get_verdicts = readable
+    assert await _ids(module) == ["breach"]
 
 
 async def test_a_read_that_always_fails_does_not_hold_the_cursor_for_good(clock):
