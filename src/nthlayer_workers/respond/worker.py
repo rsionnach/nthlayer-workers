@@ -40,10 +40,13 @@ from nthlayer_workers.respond.types import (
     IncidentState,
 )
 from nthlayer_workers.respond.worker_helpers import (
+    FALLBACK_TRIGGER,
+    add_snapshot,
     breach_ids_with_snapshots,
     filter_after,
     open_from_breach,
     open_from_snapshot,
+    read_again_from,
 )
 
 if TYPE_CHECKING:
@@ -519,6 +522,10 @@ class RespondModule:
                         # trying to send the snapshot, or correlate sent it
                         # twice [opensrm-xko6].
                         logger.info("respond_snapshot_already_covered", snap_id=snap_id)
+                        for ctx in self._incidents.values():
+                            if (ctx.trigger_source == FALLBACK_TRIGGER
+                                    and breach_ids.intersection(ctx.trigger_verdict_ids)):
+                                add_snapshot(ctx, snap)
                     else:
                         incident_id = await self._open_incident_from_snapshot(snap)
                         triggered.update(self._incidents[incident_id].trigger_verdict_ids)
@@ -561,12 +568,14 @@ class RespondModule:
         # Guard against created_after > created_before, which is undefined at
         # the core API level. Can happen with clock skew, a stalled worker
         # whose cursor advanced past now-cutoff, or a manual cursor injection.
-        if self._cursors.breach_after and self._cursors.breach_after >= cutoff_iso:
+        # A breach read again is known by its incident or its snapshot.
+        read_from = read_again_from(self._cursors.breach_after)
+        if read_from and read_from >= cutoff_iso:
             return
         result = await self.client.get_verdicts(
             verdict_type="quality_breach",
             created_before=cutoff_iso,
-            created_after=self._cursors.breach_after,
+            created_after=read_from,
         )
         if not result.ok:
             logger.warning(

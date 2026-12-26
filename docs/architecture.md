@@ -16,6 +16,8 @@ src/nthlayer_workers/
                     #   measure CLIs [opensrm-fxln, opensrm-j9wq]
   data.py           # PACKAGE_DIR / PROMPTS_DIR / REGISTRY_DIR: where the
                     #   package-data files live [opensrm-tpxk]
+  late_events.py    # LATE_SECONDS: how far back pollers read again
+                    #   for records that land late [opensrm-xko6]
   runner.py         # ModuleRunner orchestrator (see below)
 ```
 
@@ -652,18 +654,23 @@ column when opened [opensrm-ffpk].
   (`quality_breach`, `autonomy_change`) + GET /assessments
   (`slo_status`, `drift_signal`) → `verdict_to_event` /
   `assessment_to_event` → `SessionWindowManager.ingest` →
-  `close_ready` → `_emit_snapshot`. The cursor stays `late_seconds` (180)
-  behind the latest event, by instant (parsed, not compared as text; never
-  moves back): producers stamp `created_at` before they post and run at the
-  same time as this module, so a verdict being retried lands behind events
-  already polled. `seen` (`{event id: timestamp}`, in the state blob) keeps
-  the events ingested since the cursor from being ingested twice. It leaves
-  out those whose snapshot core did not take, and, when saved, those in an
-  open window: both are read again [opensrm-xko6]. An
+  `close_ready` → `_build_snapshots` → `_send_unsent`. The cursor stays
+  `late_seconds` (`late_events.LATE_SECONDS`, 180) behind the latest event,
+  by instant (parsed, not compared as text; never moves back): producers
+  stamp `created_at` before they post and run at the same time as this
+  module, so a verdict being retried lands behind events already polled. It
+  also stays behind the oldest event of an open window, which is saved
+  without its events and reads them again after a restart. `seen`
+  (`{event id: timestamp}`) keeps the events since the cursor from being
+  ingested twice. A snapshot core did not take is kept in `unsent` and sent
+  again, unchanged, before any new one (core answers a repeat as taken), or
+  dropped when core will never take it (400, 409, 413, 422). Snapshots are
+  summarised 20 at a time, those with a breach first, so that a burst
+  reaches respond before its 60-second fallback [opensrm-xko6]. An
   unparseable timestamp is passed over and logged as
   `correlate_cursor_timestamps_unparseable` [opensrm-4epo]. v1.5 limitation: assessments API has no `created_after`
   filter — client-side filter, misses beyond page boundary (tracked
-  constraint). `_emit_snapshot`: builds `correlation_snapshot`
+  constraint). `_build_snapshot`: builds `correlation_snapshot`
   assessment `{domain, window metadata, event_count, event_types,
   peak_severity, affected_services, environment_source="default",
   nl_summary=await generate_summary(snapshot_data, window.events)`
@@ -973,7 +980,10 @@ beyond page boundary not matched, tracked for v2).
 `_incidents_triggered_from()` union of `trigger_verdict_ids` across
 active incidents (cursor-hiccup dedup). A snapshot whose breaches
 (`parent_ids`) all have an active incident opens no other
-(`respond_snapshot_already_covered`) [opensrm-xko6]. Incident opening delegates to
+(`respond_snapshot_already_covered`); an incident the fallback opened takes
+the snapshot's context (`add_snapshot`) for the agents still to run. The
+fallback reads `LATE_SECONDS` before `breach_after`, so a breach that landed
+late is not missed [opensrm-xko6]. Incident opening delegates to
 `worker_helpers.open_from_snapshot` / `open_from_breach`.
 
 State blob: `component_state("respond") = {cursors: {snapshot_after,

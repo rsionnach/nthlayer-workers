@@ -9,8 +9,9 @@ into the open helpers as the ``tiers`` mapping.
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
+from nthlayer_workers.late_events import LATE_SECONDS
 from nthlayer_workers.respond import measure_verdict
 from nthlayer_workers.respond.config import RespondConfig
 from nthlayer_workers.respond.types import (
@@ -31,6 +32,10 @@ def _make_incident_id(service: str) -> str:
     safe_svc = service.upper().replace("/", "-")
     suffix = uuid.uuid4().hex[:8]
     return f"INC-{safe_svc}-{stamp}-{suffix}"
+
+
+# trigger_source of an incident opened from a breach with no snapshot.
+FALLBACK_TRIGGER = "nthlayer-measure-fallback"
 
 
 def open_from_snapshot(
@@ -67,34 +72,13 @@ def open_from_snapshot(
     trigger_ids = [snap["id"], *parent_ids]
     now = datetime.now(UTC).isoformat()
 
-    metadata: dict = {
-        "blast_radius": data.get("blast_radius", []),
-        "correlation_summary": data.get("nl_summary"),
-        "peak_severity": data.get("peak_severity"),
-        "event_count": data.get("event_count"),
-        "affected_services": data.get("affected_services", []),
+    tiers = tiers or {}
+    metadata = {
+        **snapshot_metadata(data, service, tiers.get(service)),
         # Capture-at-write-time: store threshold so escalation gate doesn't need
         # config back-reference to make decisions
         "escalation_threshold": config.escalation_threshold,
     }
-    # Deploy and config changes before the breach, ranked by correlate
-    # (opensrm-l6qh.3). Absent from snapshots older than that.
-    for key in ("change_candidates", "change_lookup"):
-        if key in data:
-            metadata[key] = data[key]
-    # The manifest's runbook, documentation and breached SLO queries, resolved
-    # by correlate (opensrm-tko8.4). Absent from snapshots older than that.
-    if "context" in data:
-        metadata["context"] = data["context"]
-
-    tiers = tiers or {}
-    # The breached SLO, for the agents' prompts (opensrm-pf17.1). Snapshots
-    # older than that carry no breaches and leave service_context unset.
-    service_context = service_context_from_breaches(
-        data.get("breaches"), service, tiers.get(service)
-    )
-    if service_context is not None:
-        metadata["service_context"] = service_context
 
     affected = data.get("affected_services") or [service]
     return IncidentContext(
@@ -108,6 +92,55 @@ def open_from_snapshot(
         metadata=metadata,
         service=service,
     )
+
+
+def snapshot_metadata(data: dict, service: str, tier: str | None) -> dict:
+    """What the agents read of a snapshot, as incident metadata."""
+    metadata: dict = {
+        "blast_radius": data.get("blast_radius", []),
+        "correlation_summary": data.get("nl_summary"),
+        "peak_severity": data.get("peak_severity"),
+        "event_count": data.get("event_count"),
+        "affected_services": data.get("affected_services", []),
+    }
+    # Deploy and config changes before the breach, ranked by correlate
+    # (opensrm-l6qh.3). Absent from snapshots older than that.
+    for key in ("change_candidates", "change_lookup"):
+        if key in data:
+            metadata[key] = data[key]
+    # The manifest's runbook, documentation and breached SLO queries, resolved
+    # by correlate (opensrm-tko8.4). Absent from snapshots older than that.
+    if "context" in data:
+        metadata["context"] = data["context"]
+
+    # The breached SLO, for the agents' prompts (opensrm-pf17.1). Snapshots
+    # older than that carry no breaches and leave service_context unset.
+    service_context = service_context_from_breaches(data.get("breaches"), service, tier)
+    if service_context is not None:
+        metadata["service_context"] = service_context
+    return metadata
+
+
+def add_snapshot(ctx: IncidentContext, snap: dict) -> None:
+    """Give an incident the fallback opened the context of its breach's
+    snapshot, which reached core later, for the agents still to run."""
+    tier = next((s.get("tier") for s in (ctx.topology or {}).get("services", [])
+                 if s.get("name") == ctx.service), None)
+    ctx.metadata.update(snapshot_metadata(snap.get("data") or {}, ctx.service, tier))
+    ctx.trigger_verdict_ids.append(snap["id"])
+
+
+def read_again_from(cursor: str | None) -> str | None:
+    """Where to read from so that a record landing up to LATE_SECONDS late is
+    not missed; the cursor itself when it is not a time."""
+    if not cursor:
+        return cursor
+    try:
+        at = datetime.fromisoformat(cursor)
+    except ValueError:
+        return cursor
+    at = at if at.tzinfo else at.replace(tzinfo=UTC)
+    return (at.astimezone(UTC) - timedelta(seconds=LATE_SECONDS)).isoformat()
 
 
 def service_context_from_breaches(
@@ -173,7 +206,7 @@ def open_from_breach(
         state=IncidentState.TRIGGERED,
         created_at=now,
         updated_at=now,
-        trigger_source="nthlayer-measure-fallback",
+        trigger_source=FALLBACK_TRIGGER,
         trigger_verdict_ids=[breach["id"]],
         topology={"services": [{"name": service, "tier": tiers.get(service, "standard")}]},
         metadata=metadata,

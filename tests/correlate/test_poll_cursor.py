@@ -37,6 +37,7 @@ async def _poll(cursor=None, assessments=(), verdicts=()):
     module = CorrelateSessionModule(client=client)
     module._cursor = cursor
     await module._poll_events()
+    module._advance_cursor()
     return module._cursor
 
 
@@ -103,7 +104,8 @@ class _Core:
 
     async def submit_assessment(self, envelope):
         result = await self.submit(envelope)
-        self.snapshots.append(envelope["data"]["data"]["parent_ids"])
+        if result.ok:
+            self.snapshots.append(envelope["data"]["data"]["parent_ids"])
         return result
 
     async def get_manifest(self, service):
@@ -130,7 +132,9 @@ def _at(seconds: float) -> str:
 
 
 async def _ids(module) -> list[str]:
-    return sorted(event.id for event in await module._poll_events())
+    events = await module._poll_events()
+    module._advance_cursor()
+    return sorted(event.id for event in events)
 
 
 async def test_a_breach_that_lands_after_a_later_event_was_polled_is_not_lost():
@@ -157,7 +161,7 @@ async def test_a_restart_neither_repeats_an_event_nor_loses_a_late_one():
     core = _Core()
     before = CorrelateSessionModule(client=core)
     core.rows += [_verdict("v", _at(0)), _assessment("a", _at(10))]
-    await before._poll_events()
+    await _ids(before)
 
     after = CorrelateSessionModule(client=core)
     await after.restore_state(json.loads(json.dumps(await before.get_state())))
@@ -181,7 +185,7 @@ async def test_the_ids_kept_do_not_pile_up():
     module = CorrelateSessionModule(client=core)
     for minute in range(30):
         core.rows.append(_verdict(f"v{minute}", _at(60 * minute)))
-        await module._poll_events()
+        await _ids(module)
     # The latest event and those up to 180 seconds behind it.
     assert sorted((await module.get_state())["seen"]) == ["v26", "v27", "v28", "v29"]
 
@@ -198,8 +202,9 @@ async def test_an_unusable_seen_map_is_read_as_empty():
 @pytest.fixture
 def no_llm(monkeypatch):
     """The snapshot's summary would call a model."""
-    monkeypatch.setattr(
-        "nthlayer_workers.correlate.summary.generate_summary", AsyncMock(return_value=None))
+    summary = AsyncMock(return_value=None)
+    monkeypatch.setattr("nthlayer_workers.correlate.summary.generate_summary", summary)
+    return summary
 
 
 async def _restarted(module, core):
@@ -208,22 +213,72 @@ async def _restarted(module, core):
     return after
 
 
-async def test_a_breach_whose_snapshot_core_did_not_take_is_sent_again(no_llm):
+def _now(seconds: float = 0) -> str:
+    return (datetime.now(UTC) + timedelta(seconds=seconds)).isoformat()
+
+
+_REFUSED = APIResult(ok=False, status_code=503, error="http_503")
+_TAKEN = APIResult(ok=True, status_code=201)
+
+
+def _posted(core) -> list[dict]:
+    return [call.args[0]["data"] for call in core.submit.await_args_list]
+
+
+async def test_a_snapshot_core_did_not_take_is_sent_again_as_it_was(no_llm):
+    # The same id and content, which core answers as a repeat if it stored
+    # the first and the answer was lost; built once, so one model call.
     core = _Core()
     module = CorrelateSessionModule(client=core)
-    core.rows.append(_verdict("breach", _at(0)))
-    core.submit.return_value = APIResult(ok=False, status_code=503, error="http_503")
+    # An old breach beside a new one: both must survive the refusal.
+    core.rows += [_verdict("old", _now(-600)), {**_verdict("new", _now()), "service": "b"}]
+    core.submit.return_value = _REFUSED
     await module.process_cycle()
-    core.submit.return_value = APIResult(ok=True, status_code=201)
+    await module.process_cycle()
+    core.submit.return_value = _TAKEN
     for _ in range(3):
         await module.process_cycle()
-    assert core.snapshots == [["breach"], ["breach"]]  # refused, taken, then no more
+
+    posted = _posted(core)
+    assert posted[0] == posted[1] == posted[2]
+    assert sorted(p["data"]["parent_ids"] for p in posted[2:]) == [["new"], ["old"]]
+    assert no_llm.await_count == 2
 
 
-async def test_a_breach_whose_snapshot_a_shutdown_cut_off_is_sent_after_the_restart(no_llm):
+async def test_snapshots_are_sent_in_the_order_they_were_built(no_llm):
+    # respond and learn read past a snapshot older than their cursors.
     core = _Core()
     module = CorrelateSessionModule(client=core)
-    core.rows.append(_verdict("breach", _at(0)))
+    core.rows.append(_verdict("first", _now()))
+    core.submit.return_value = _REFUSED
+    await module.process_cycle()
+    core.rows.append({**_verdict("second", _now()), "service": "b"})
+    await module.process_cycle()
+    core.submit.return_value = _TAKEN
+    core.submit.reset_mock()
+    await module.process_cycle()
+    posted = _posted(core)
+    assert [p["data"]["parent_ids"] for p in posted] == [["first"], ["second"]]
+    assert posted[0]["created_at"] < posted[1]["created_at"]
+
+
+@pytest.mark.parametrize("status_code", [400, 409, 422])
+async def test_a_snapshot_core_will_never_take_does_not_hold_back_the_next(no_llm, status_code):
+    core = _Core()
+    module = CorrelateSessionModule(client=core)
+    core.rows.append(_verdict("bad", _now()))
+    core.submit.return_value = APIResult(ok=False, status_code=status_code, error="refused")
+    await module.process_cycle()
+    core.submit.return_value = _TAKEN
+    core.rows.append(_verdict("good", _now()))
+    await module.process_cycle()
+    assert [p["data"]["parent_ids"] for p in _posted(core)] == [["bad"], ["good"]]
+
+
+async def test_an_unsent_snapshot_is_sent_after_a_restart(no_llm):
+    core = _Core()
+    module = CorrelateSessionModule(client=core)
+    core.rows.append(_verdict("breach", _now()))
     core.submit.side_effect = asyncio.CancelledError
     with pytest.raises(asyncio.CancelledError):
         await module.process_cycle()
@@ -231,7 +286,83 @@ async def test_a_breach_whose_snapshot_a_shutdown_cut_off_is_sent_after_the_rest
     core.submit.side_effect = None
     after = await _restarted(module, core)
     await after.process_cycle()
+    await after.process_cycle()
+    first, second = _posted(core)
+    assert first == second
+
+
+async def test_an_unusable_unsent_list_holds_nothing_back(no_llm):
+    core = _Core()
+    core.rows.append(_verdict("breach", _now()))
+    for unsent in (None, "x", [None, 7, {}, {"id": "csn-x"}, {"id": "csn-y", "data": {"domain": 1}}]):
+        module = CorrelateSessionModule(client=core)
+        await module.restore_state({"windows": {}, "unsent": unsent})
+        core.snapshots.clear()
+        await module.process_cycle()
+        assert core.snapshots == [["breach"]]
+
+
+async def test_a_breach_whose_snapshot_a_shutdown_cut_off_is_read_after_the_restart(no_llm):
+    # Cut off while it was being built: there is nothing to send again. The
+    # breach is older than late_seconds behind the latest event.
+    core = _Core()
+    module = CorrelateSessionModule(client=core)
+    core.rows += [_verdict("breach", _now(-600)), {**_assessment("a", _now()), "service": "b"}]
+    no_llm.side_effect = asyncio.CancelledError
+    with pytest.raises(asyncio.CancelledError):
+        await module.process_cycle()
+
+    no_llm.side_effect = None
+    after = await _restarted(module, core)
+    await after.process_cycle()
     assert core.snapshots == [["breach"]]
+
+
+async def test_a_window_that_cannot_be_built_does_not_hold_back_the_others(no_llm, monkeypatch):
+    from nthlayer_workers.correlate import worker
+
+    real = worker.snapshot_breaches
+    monkeypatch.setattr(worker, "snapshot_breaches", lambda events: (
+        1 / 0 if events[0].id == "bad" else real(events)))
+    core = _Core()
+    module = CorrelateSessionModule(client=core)
+    core.rows += [_verdict("bad", _now()), {**_verdict("good", _now()), "service": "b"}]
+    await module.process_cycle()
+    await module.process_cycle()
+    assert core.snapshots == [["good"]]
+
+
+async def test_the_breaches_of_a_burst_are_summarised_at_the_same_time(monkeypatch):
+    # One after another, a burst's summaries (up to 6 s each) take longer than
+    # respond waits for a snapshot, and it opens the incidents without them.
+    running = most = 0
+
+    async def summary(*_):
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0.01)
+        running -= 1
+
+    monkeypatch.setattr("nthlayer_workers.correlate.summary.generate_summary", summary)
+    core = _Core()
+    core.rows += [{**_verdict(f"v{n:02}", _now()), "service": f"s{n:02}"} for n in range(25)]
+    await CorrelateSessionModule(client=core).process_cycle()
+    assert sorted(core.snapshots) == [[f"v{n:02}"] for n in range(25)]
+    assert most == 20  # and no more than that
+
+
+async def test_an_open_window_s_events_are_read_again_however_old(no_llm):
+    # A window lasts up to 900 s, longer than late_seconds.
+    core = _Core()
+    module = CorrelateSessionModule(client=core, gap_seconds=1000)
+    for ago in range(700, 0, -50):
+        core.rows.append(_assessment(f"a{ago}", _now(-ago)))
+        await module.process_cycle()
+    after = await _restarted(module, core)
+    await after.process_cycle()
+    (window,) = after._manager.open_windows.values()
+    assert len(window.events) == 14
 
 
 async def test_a_restart_reads_an_open_window_s_events_again():
