@@ -1084,8 +1084,11 @@ class RespondModule:
         minutes). Core accepts an outcome over an override, and the newer
         one would be in effect, so a reject is never overwritten: the
         incident escalates instead, with the outcome left as the override.
-        Core's outcome route has no "only if still pending" check, so an
-        override landing between this read and the write is not caught.
+        An override landing between this read and the write is caught by
+        core, which writes an outcome only while the one in effect is pending
+        (422 ``outcome_not_open``, opensrm-c4f3): the verdict is read once
+        more and the reject escalates, or, for another outcome in effect, the
+        write ends as ``not_open`` [opensrm-7rrt].
 
         ``POST /verdicts/{id}/outcome`` writes core's ``out-<id>`` child; a
         409 means that child exists already (an earlier attempt whose answer
@@ -1127,9 +1130,15 @@ class RespondModule:
             # above: an override (the reject won) or another outcome. Final
             # either way; writing again would be refused every cycle.
             again = await self.client.get_verdict(remediation_id)
-            if again.ok and isinstance(again.data, dict) and await self._rejected_during_run(
-                context, execution, again.data,
-            ):
+            if not again.ok or not isinstance(again.data, dict):
+                # Left pending: next cycle's first read says which it was.
+                logger.warning(
+                    "respond_approval_outcome_read_failed", incident_id=context.id,
+                    verdict_id=remediation_id, status_code=again.status_code,
+                    error=again.error,
+                )
+                return
+            if await self._rejected_during_run(context, execution, again.data):
                 return
             execution["outcome"] = OUTCOME_NOT_OPEN
             logger.warning(

@@ -749,6 +749,30 @@ async def test_a_reject_between_the_read_and_the_outcome_write_escalates():
     assert [c["id"] for c in _outcome_children(core)] == [f"override-{REM}"]
 
 
+async def test_a_failed_read_after_outcome_not_open_tries_again_next_cycle():
+    # The override landed and the confirming re-read fails: not final, so
+    # the next cycle's read escalates the reject.
+    core = _Core()
+    module, handler = _module(core)
+    context = _waiting(core, module)
+    core.approve(REM)
+
+    def override_then_fail_reads() -> None:
+        core.override(REM)
+        core.refuse_reads = True
+
+    core.before_outcome_write = override_then_fail_reads
+    with capture_logs() as logs:
+        await module.process_cycle()
+    assert context.metadata[APPROVAL_EXECUTION]["outcome"] == "pending"
+    assert [e for e in logs if e["event"] == "respond_approval_outcome_read_failed"]
+    core.refuse_reads = False
+    await module.process_cycle()
+    assert handler.calls == [TARGET]
+    assert context.state == IncidentState.ESCALATED
+    assert context.metadata[APPROVAL_EXECUTION]["outcome"] == "rejected_during_run"
+
+
 async def test_another_outcome_in_effect_ends_the_outcome_write():
     # Another writer settled the remediation verdict after respond's read:
     # core refuses 422 outcome_not_open, which is final, not a retry
