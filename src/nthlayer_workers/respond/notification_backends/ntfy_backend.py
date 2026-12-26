@@ -44,14 +44,10 @@ class NtfyNotificationBackend:
         self,
         server_url: str | None = None,
         client: Any | None = None,
-        webhook_base_url: str | None = None,
         timeout: float = 10.0,
     ) -> None:
         self.server_url = (
             server_url or os.environ.get("NTFY_SERVER_URL", "https://ntfy.sh")
-        )
-        self._webhook_base_url = webhook_base_url or os.environ.get(
-            "NTHLAYER_WEBHOOK_URL", "http://localhost:8090"
         )
         if client is not None:
             self._client = client
@@ -99,14 +95,8 @@ class NtfyNotificationBackend:
         if payload.actions_url:
             headers["Click"] = payload.actions_url
 
-        if payload.requires_ack:
-            ack_url = (
-                f"{self._webhook_base_url}/api/v1/incidents/"
-                f"{payload.incident_id}/ack"
-            )
-            headers["Actions"] = (
-                f"http, Acknowledge, {ack_url}, method=POST, clear=true"
-            )
+        # No Acknowledge action: it posted to an /ack route no worker serves
+        # (the removed respond approval server never had one) [opensrm-rv30].
 
         try:
             response = await self._client.post(
