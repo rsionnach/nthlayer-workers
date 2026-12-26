@@ -84,6 +84,7 @@ class _Core:
         self.refuse_state_put = False
         self.refuse_reads = False
         self.refuse_outcome_with: int | None = None
+        self.refuse_outcome_error = "refused"
         # Write the outcome but answer 500, once: an answer lost in transit.
         self.lose_outcome_answer_once = False
         # Called once, inside the outcome write before its checks: a write by
@@ -195,7 +196,7 @@ class _Core:
     async def resolve_outcome(self, verdict_id: str, body: dict) -> APIResult:
         self.log.append(f"outcome:{verdict_id}")
         if self.refuse_outcome_with is not None:
-            return _refused(self.refuse_outcome_with, "refused")
+            return _refused(self.refuse_outcome_with, self.refuse_outcome_error)
         if verdict_id not in self.verdicts:
             return _refused(404, "not_found")
         child_id = body.get("id", f"out-{verdict_id}")
@@ -768,6 +769,22 @@ async def test_another_outcome_in_effect_ends_the_outcome_write():
     assert event["verdict_id"] == REM
     assert [e for e in logs if e["event"] == "respond_approval_outcome_write_failed"] == []
     assert (await core.get_verdict(REM)).data["outcome"]["status"] == "refuted"
+
+
+async def test_another_422_from_the_outcome_route_is_retried():
+    # Core's other 422 on this route is invalid_json (server._parse_json_body):
+    # not a decision about the outcome, so the write stays pending.
+    core = _Core()
+    module, _handler = _module(core)
+    context = _waiting(core, module)
+    core.approve(REM)
+    core.refuse_outcome_with = 422
+    core.refuse_outcome_error = "invalid_json"
+    with capture_logs() as logs:
+        await module.process_cycle()
+    assert context.metadata[APPROVAL_EXECUTION]["outcome"] == "pending"
+    (event,) = [e for e in logs if e["event"] == "respond_approval_outcome_write_failed"]
+    assert (event["status_code"], event["error"]) == (422, "invalid_json")
 
 
 async def test_a_pending_outcome_write_survives_terminal_retention():
