@@ -513,7 +513,15 @@ class RespondModule:
                 continue
             if snap_id not in triggered:
                 try:
-                    await self._open_incident_from_snapshot(snap)
+                    breach_ids = set((snap.get("data") or {}).get("parent_ids") or [])
+                    if breach_ids and breach_ids <= triggered:
+                        # The fallback opened these while correlate was still
+                        # trying to send the snapshot, or correlate sent it
+                        # twice [opensrm-xko6].
+                        logger.info("respond_snapshot_already_covered", snap_id=snap_id)
+                    else:
+                        incident_id = await self._open_incident_from_snapshot(snap)
+                        triggered.update(self._incidents[incident_id].trigger_verdict_ids)
                 except Exception:  # noqa: BLE001
                     # Defensive: malformed snapshot must not stall the cursor
                     # forever (would block all subsequent snapshots in the

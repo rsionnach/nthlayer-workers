@@ -971,7 +971,9 @@ return early (prevents clock-skew / stalled-worker scenario where
 NOT per-breach HTTP fetch — avoids fan-out (v1.5 limitation: snapshots
 beyond page boundary not matched, tracked for v2).
 `_incidents_triggered_from()` union of `trigger_verdict_ids` across
-active incidents (cursor-hiccup dedup). Incident opening delegates to
+active incidents (cursor-hiccup dedup). A snapshot whose breaches
+(`parent_ids`) all have an active incident opens no other
+(`respond_snapshot_already_covered`) [opensrm-xko6]. Incident opening delegates to
 `worker_helpers.open_from_snapshot` / `open_from_breach`.
 
 State blob: `component_state("respond") = {cursors: {snapshot_after,

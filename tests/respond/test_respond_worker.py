@@ -389,6 +389,55 @@ async def test_ingest_already_triggered_snapshot_skipped(fake_client, config):
     assert "INC-PREEXISTING" in module._incidents
 
 
+@pytest.mark.parametrize("parent_ids, opened", [
+    (["vrd-1"], 0),
+    (["vrd-1", "vrd-2"], 0),
+    (["vrd-1", "vrd-new"], 1),  # one breach nobody is working on yet
+    ([], 1),  # an infrastructure breach names none
+], ids=["same", "all-known", "one-new", "none"])
+async def test_ingest_snapshot_of_breaches_already_triggered(fake_client, config, parent_ids, opened):
+    """correlate sends a refused snapshot again, by when the fallback may have
+    opened the breach's incident [opensrm-xko6]."""
+    snap = _snapshot(snap_id="asm-late", parent_ids=parent_ids)
+    fake_client.get_assessments = AsyncMock(return_value=_ok_result([snap]))
+    fake_client.get_verdicts = AsyncMock(return_value=_ok_result([]))
+    module = RespondModule(client=fake_client, config=config)
+    for breach_id in ("vrd-1", "vrd-2"):
+        existing = make_context(incident_id=f"INC-{breach_id}")
+        existing.trigger_verdict_ids = [breach_id]
+        module._incidents[existing.id] = existing
+
+    await module._ingest_snapshots()
+    assert len(module._incidents) == 2 + opened
+    assert module._cursors.snapshot_after == snap["created_at"]
+
+
+async def test_ingest_two_snapshots_of_one_breach_open_one_incident(fake_client, config):
+    snaps = [
+        _snapshot(snap_id="asm-1", created_at="2026-04-25T11:00:00+00:00", parent_ids=["vrd-1"]),
+        _snapshot(snap_id="asm-2", created_at="2026-04-25T12:00:00+00:00", parent_ids=["vrd-1"]),
+    ]
+    fake_client.get_assessments = AsyncMock(return_value=_ok_result(snaps))
+    fake_client.get_verdicts = AsyncMock(return_value=_ok_result([]))
+    module = RespondModule(client=fake_client, config=config)
+    await module._ingest_snapshots()
+    (incident,) = module._incidents.values()
+    assert incident.trigger_verdict_ids == ["asm-1", "vrd-1"]
+
+
+@pytest.mark.parametrize("parent_ids", [[{"id": "vrd-1"}], 7], ids=["unhashable", "number"])
+async def test_ingest_unreadable_parent_ids_do_not_hold_back_later_snapshots(fake_client, config, parent_ids):
+    snaps = [
+        _snapshot(snap_id="asm-bad", created_at="2026-04-25T11:00:00+00:00", parent_ids=parent_ids),
+        _snapshot(snap_id="asm-good", created_at="2026-04-25T12:00:00+00:00", parent_ids=["vrd-2"]),
+    ]
+    fake_client.get_assessments = AsyncMock(return_value=_ok_result(snaps))
+    module = RespondModule(client=fake_client, config=config)
+    await module._ingest_snapshots()
+    assert module._cursors.snapshot_after == "2026-04-25T12:00:00+00:00"
+    assert any("asm-good" in i.trigger_verdict_ids for i in module._incidents.values())
+
+
 async def test_ingest_snapshot_poll_failure_no_crash(fake_client, config):
     fake_client.get_assessments = AsyncMock(return_value=_err_result(503))
     fake_client.get_verdicts = AsyncMock(return_value=_ok_result([]))
