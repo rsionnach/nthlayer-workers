@@ -654,19 +654,23 @@ column when opened [opensrm-ffpk].
   (`quality_breach`, `autonomy_change`) + GET /assessments
   (`slo_status`, `drift_signal`) → `verdict_to_event` /
   `assessment_to_event` → `SessionWindowManager.ingest` →
-  `close_ready` → `_build_snapshots` → `_send_unsent`. The cursor stays
+  `close_ready` → `_emit_snapshots` → `_send_unsent`. The cursor stays
   `late_seconds` (`late_events.LATE_SECONDS`, 180) behind the latest event,
   by instant (parsed, not compared as text; never moves back): producers
   stamp `created_at` before they post and run at the same time as this
   module, so a verdict being retried lands behind events already polled. It
   also stays behind the oldest event of an open window, which is saved
-  without its events and reads them again after a restart. `seen`
+  without its events and reads them again after a restart (900 seconds,
+  a window's longest, after a failed read). `seen`
   (`{event id: timestamp}`) keeps the events since the cursor from being
   ingested twice. A snapshot core did not take is kept in `unsent` and sent
-  again, unchanged, before any new one (core answers a repeat as taken), or
-  dropped when core will never take it (400, 409, 413, 422). Snapshots are
-  summarised 20 at a time, those with a breach first, so that a burst
-  reaches respond before its 60-second fallback [opensrm-xko6]. An
+  again, unchanged, before any new one (core answers a repeat as taken). It
+  is dropped when core will never take it (400, 409, 413, 422) or has
+  answered with another refusal for 300 seconds; an unreachable core is
+  waited for. Snapshots are summarised 20 at a time
+  (`summary.SUMMARIES_AT_ONCE`, on threads of their own), those with a breach
+  first, so that a burst reaches respond before its 60-second fallback
+  [opensrm-xko6]. An
   unparseable timestamp is passed over and logged as
   `correlate_cursor_timestamps_unparseable` [opensrm-4epo]. v1.5 limitation: assessments API has no `created_after`
   filter — client-side filter, misses beyond page boundary (tracked
@@ -980,14 +984,14 @@ beyond page boundary not matched, tracked for v2).
 `_incidents_triggered_from()` union of `trigger_verdict_ids` across
 active incidents (cursor-hiccup dedup). A snapshot whose breaches
 (`parent_ids`) all have an active incident opens no other
-(`respond_snapshot_already_covered`); an incident the fallback opened takes
-the snapshot's context (`add_snapshot`) for the agents still to run. The
-fallback reads `LATE_SECONDS` before `breach_after`, so a breach that landed
-late is not missed [opensrm-xko6]. Incident opening delegates to
+(`respond_snapshot_already_covered`). The fallback reads from `LATE_SECONDS`
+before `breach_after`, so a breach that landed late is not missed;
+`breaches_read` names those it has read, since their incidents may be pruned
+by then [opensrm-xko6]. Incident opening delegates to
 `worker_helpers.open_from_snapshot` / `open_from_breach`.
 
 State blob: `component_state("respond") = {cursors: {snapshot_after,
-breach_after}, incidents: {id → IncidentContext}}`. `get_state()`
+breach_after, breaches_read}, incidents: {id → IncidentContext}}`. `get_state()`
 prunes terminal-and-aged incidents. `parent_ids` on first incident
 verdict = `trigger_verdict_ids` (cross-module lineage bridge).
 Escalation flag `metadata["escalation_pending"]` set at write-time

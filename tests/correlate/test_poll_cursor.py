@@ -15,9 +15,11 @@ import json
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from nthlayer_common.api_client import APIResult, CoreAPIClient
 
+from nthlayer_workers.correlate.summary import SnapshotSummary
 from nthlayer_workers.correlate.worker import CorrelateSessionModule
 
 
@@ -279,16 +281,60 @@ async def test_an_unsent_snapshot_is_sent_after_a_restart(no_llm):
     core = _Core()
     module = CorrelateSessionModule(client=core)
     core.rows.append(_verdict("breach", _now()))
-    core.submit.side_effect = asyncio.CancelledError
-    with pytest.raises(asyncio.CancelledError):
-        await module.process_cycle()
+    core.submit.return_value = _REFUSED
+    await module.process_cycle()
 
-    core.submit.side_effect = None
+    core.submit.return_value = _TAKEN
     after = await _restarted(module, core)
     await after.process_cycle()
     await after.process_cycle()
     first, second = _posted(core)
     assert first == second
+
+
+async def test_a_submit_that_raises_loses_no_snapshot(no_llm):
+    # httpx.ReadError and the like pass through CoreAPIClient: core going
+    # away with 25 windows closed, more than one round of summaries.
+    core = _Core()
+    module = CorrelateSessionModule(client=core)
+    core.rows += [{**_verdict(f"v{n:02}", _now()), "service": f"s{n:02}"} for n in range(25)]
+    core.submit.side_effect = httpx.ReadError("core went away")
+    await module.process_cycle()
+    core.submit.side_effect = None
+    await module.process_cycle()
+    assert sorted(core.snapshots) == [[f"v{n:02}"] for n in range(25)]
+
+
+async def test_one_snapshot_core_cannot_store_does_not_hold_the_rest_for_good(no_llm, monkeypatch):
+    core = _Core()
+    module = CorrelateSessionModule(client=core)
+    core.rows.append(_verdict("bad", _now()))
+
+    async def submit(envelope):
+        bad = envelope["data"]["data"]["parent_ids"] == ["bad"]
+        return APIResult(ok=False, status_code=500, error="http_500") if bad else _TAKEN
+
+    core.submit = submit
+    await module.process_cycle()
+    core.rows.append(_verdict("good", _now()))
+    await module.process_cycle()
+    assert core.snapshots == []  # core may only be busy: the order is kept
+    module._unsent[0]["created_at"] = _now(-301)
+    await module.process_cycle()
+    assert core.snapshots == [["good"]]
+
+
+async def test_an_unreachable_core_costs_no_snapshot_however_long(no_llm):
+    core = _Core()
+    module = CorrelateSessionModule(client=core)
+    core.rows.append(_verdict("breach", _now()))
+    core.submit.return_value = APIResult(ok=False, status_code=0, error="connection_failed")
+    await module.process_cycle()
+    module._unsent[0]["created_at"] = _now(-86400)
+    await module.process_cycle()
+    core.submit.return_value = _TAKEN
+    await module.process_cycle()
+    assert core.snapshots == [["breach"]]
 
 
 async def test_an_unusable_unsent_list_holds_nothing_back(no_llm):
@@ -300,22 +346,6 @@ async def test_an_unusable_unsent_list_holds_nothing_back(no_llm):
         core.snapshots.clear()
         await module.process_cycle()
         assert core.snapshots == [["breach"]]
-
-
-async def test_a_breach_whose_snapshot_a_shutdown_cut_off_is_read_after_the_restart(no_llm):
-    # Cut off while it was being built: there is nothing to send again. The
-    # breach is older than late_seconds behind the latest event.
-    core = _Core()
-    module = CorrelateSessionModule(client=core)
-    core.rows += [_verdict("breach", _now(-600)), {**_assessment("a", _now()), "service": "b"}]
-    no_llm.side_effect = asyncio.CancelledError
-    with pytest.raises(asyncio.CancelledError):
-        await module.process_cycle()
-
-    no_llm.side_effect = None
-    after = await _restarted(module, core)
-    await after.process_cycle()
-    assert core.snapshots == [["breach"]]
 
 
 async def test_a_window_that_cannot_be_built_does_not_hold_back_the_others(no_llm, monkeypatch):
@@ -330,6 +360,66 @@ async def test_a_window_that_cannot_be_built_does_not_hold_back_the_others(no_ll
     await module.process_cycle()
     await module.process_cycle()
     assert core.snapshots == [["good"]]
+
+
+async def test_a_breach_with_no_service_is_sent_and_holds_nothing_back(monkeypatch):
+    # nthlayer_common's Verdict.service defaults to None, core stores the null.
+    monkeypatch.setattr("nthlayer_workers.correlate.summary.structured_call",
+                        lambda **_: SnapshotSummary(summary="s"))
+    core = _Core()
+    module = CorrelateSessionModule(client=core)
+    core.rows += [{**_verdict("null", _now()), "service": None, "environment": None},
+                  _verdict("good", _now())]
+    await module.process_cycle()
+    sent = {p["service"]: p["data"]["nl_summary"]["summary"] for p in _posted(core)}
+    assert sent == {"unknown": "s", "svc": "s"}
+
+
+async def test_a_summary_that_raises_costs_only_the_summary(no_llm):
+    core = _Core()
+    module = CorrelateSessionModule(client=core)
+    core.rows.append(_verdict("breach", _now()))
+    no_llm.side_effect = TypeError("a bug")
+    await module.process_cycle()
+    (sent,) = _posted(core)
+    assert (sent["data"]["parent_ids"], sent["data"]["nl_summary"]) == (["breach"], None)
+
+
+async def test_an_event_that_cannot_be_ingested_does_not_cost_the_others(no_llm):
+    core = _Core()
+    module = CorrelateSessionModule(client=core)
+    core.rows += [{**_verdict("odd", _now()), "service": ["a", "list"]}, _verdict("good", _now())]
+    await module.process_cycle()
+    assert core.snapshots == [["good"]]
+
+
+async def test_a_failed_read_after_a_restart_does_not_pass_the_window_s_events(no_llm):
+    core = _Core()
+    module = CorrelateSessionModule(client=core, gap_seconds=1000)
+    core.rows += [_assessment(f"a{ago}", _now(-ago)) for ago in range(700, 0, -50)]
+    await module.process_cycle()
+    after = CorrelateSessionModule(client=core, gap_seconds=1000)
+    await after.restore_state(json.loads(json.dumps(await module.get_state())))
+
+    readable = core.get_assessments
+    core.get_assessments = AsyncMock(return_value=_REFUSED)
+    core.rows.append({**_verdict("b", _now()), "service": "b"})
+    await after.process_cycle()
+    core.get_assessments = readable
+    await after.process_cycle()
+    (window,) = after._manager.open_windows.values()
+    assert len(window.events) == 14
+
+
+async def test_a_read_that_always_fails_does_not_hold_the_cursor_for_good():
+    core = _Core()
+    core.get_assessments = AsyncMock(return_value=_REFUSED)
+    module = CorrelateSessionModule(client=core)
+    for minute in range(60):
+        core.rows.append(_verdict(f"v{minute}", _at(60 * minute)))
+        await _ids(module)
+    # max_duration_seconds (900), the oldest event a window can need.
+    assert len((await module.get_state())["seen"]) == 16
 
 
 async def test_the_breaches_of_a_burst_are_summarised_at_the_same_time(monkeypatch):
