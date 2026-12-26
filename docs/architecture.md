@@ -666,7 +666,7 @@ column when opened [opensrm-ffpk].
   (`{event id: timestamp}`) keeps the events since the cursor from being
   ingested twice. A snapshot core did not take is kept in `unsent` and sent
   again, unchanged, before any new one (core answers a repeat as taken). It
-  is dropped when core will never take it (400, 409, 413, 422) or has
+  is dropped when core will never take it (400, 409, 422) or has
   answered with another refusal for 300 seconds; an unreachable core is
   waited for. Snapshots are summarised 20 at a time
   (`summary.SUMMARIES_AT_ONCE`, on threads of their own), those with a breach

@@ -305,6 +305,17 @@ class TestHeartbeat:
         assert module.started == 1
         assert runner._modules[0].status()["running_since"] is None
 
+    async def test_a_failed_cycle_is_reported_at_once(self):
+        # Not at the next keep-alive, 10 seconds on, or after the next cycle.
+        async def cycle() -> None:
+            await asyncio.sleep(0.05)  # past the heartbeat of its start
+            raise RuntimeError("prometheus down")
+
+        core = _Core()
+        await _run_until(
+            _runner(core, _Module("a", cycle), interval=3600),
+            lambda: any(h["a"]["consecutive_failures"] == 1 for h in core.heartbeats))
+
     async def test_a_send_that_raises_stops_nothing(self):
         async def reset_the_first(count: int) -> None:
             if count == 1:

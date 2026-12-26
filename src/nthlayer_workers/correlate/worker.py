@@ -32,7 +32,7 @@ from nthlayer_workers.late_events import LATE_SECONDS
 logger = structlog.get_logger()
 
 # Answers that say core read the snapshot and will never take it.
-_REFUSED_FOR_GOOD = frozenset({400, 409, 413, 422})
+_REFUSED_FOR_GOOD = frozenset({400, 409, 422})
 # Any other refusal may pass, but is not waited out for longer than this:
 # the snapshots behind it wait too. respond has opened an incident for the
 # breach by then. A core that cannot be reached is waited for.
@@ -418,7 +418,7 @@ def assessment_to_event(assessment: dict) -> SitRepEvent:
         timestamp=assessment.get("created_at", datetime.now(UTC).isoformat()),
         source=f"assessment:{assessment.get('kind', 'unknown')}",
         type=EventType.METRIC_BREACH if _is_breach(assessment) else EventType.ALERT,
-        service=assessment.get("service") or "unknown",
+        service=assessment.get("service", "unknown"),
         # Assessments don't carry environment; default production.
         # Known limitation — v2 adds environment to assessment model.
         environment="production",

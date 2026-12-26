@@ -342,6 +342,19 @@ async def test_one_snapshot_core_cannot_store_does_not_hold_the_rest_for_good(no
     assert core.snapshots == [["good"]]
 
 
+async def test_each_snapshot_is_refused_for_its_own_300_seconds(no_llm, clock):
+    core = _Core()
+    module = CorrelateSessionModule(client=core)
+    for breach in ("first", "second"):
+        core.rows.append(_verdict(breach, _now()))
+        core.submit.return_value = _REFUSED
+        await module.process_cycle()
+        core.submit.return_value = _TAKEN
+        await module.process_cycle()
+        clock.now += 1000
+    assert core.snapshots == [["first"], ["second"]]
+
+
 async def test_an_outage_costs_no_snapshot_however_long(no_llm, clock):
     # Unreachable for a day, then refusing for a moment as it comes back: the
     # 300 seconds are of refusals, not of the snapshot's age.
@@ -412,23 +425,29 @@ async def test_an_event_that_cannot_be_ingested_does_not_cost_the_others(no_llm)
     assert core.snapshots == [["good"]]
 
 
-async def test_a_failed_read_after_a_restart_does_not_pass_the_window_s_events(no_llm, clock):
+@pytest.mark.parametrize("read", ["get_assessments", "get_verdicts"])
+async def test_a_failed_read_after_a_restart_does_not_pass_the_window_s_events(no_llm, clock, read):
     # Down for 20 minutes, so the new event is far past the window's.
+    def change(vid, created_at):
+        return {**_verdict(vid, created_at), "type": "autonomy_change"}
+
+    in_window, new = (
+        (_assessment, change) if read == "get_assessments" else (change, _assessment))
     core = _Core()
     module = CorrelateSessionModule(client=core, gap_seconds=5000, max_duration_seconds=5000)
-    core.rows += [_assessment(f"a{ago}", _now(-ago)) for ago in range(1900, 1200, -50)]
+    core.rows += [in_window(f"a{ago}", _now(-ago)) for ago in range(1900, 1200, -50)]
     await module.process_cycle()
     after = CorrelateSessionModule(client=core, gap_seconds=5000, max_duration_seconds=5000)
     await after.restore_state(json.loads(json.dumps(await module.get_state())))
 
-    readable = core.get_assessments
-    core.get_assessments = AsyncMock(return_value=_REFUSED)
-    core.rows.append({**_verdict("b", _now()), "service": "b"})
+    readable = getattr(core, read)
+    setattr(core, read, AsyncMock(return_value=_REFUSED))
+    core.rows.append({**new("b", _now()), "service": "b"})
     await after.process_cycle()
-    core.get_assessments = readable
+    setattr(core, read, readable)
     await after.process_cycle()
-    (window,) = after._manager.open_windows.values()
-    assert len(window.events) == 14
+    windows = {domain.service: w for domain, w in after._manager.open_windows.items()}
+    assert len(windows["svc"].events) == 14
 
 
 async def test_a_read_that_always_fails_does_not_hold_the_cursor_for_good(clock):
@@ -441,6 +460,18 @@ async def test_a_read_that_always_fails_does_not_hold_the_cursor_for_good(clock)
         clock.now += 60
     # Held for max_duration_seconds, then late_seconds behind as ever.
     assert sorted((await module.get_state())["seen"]) == ["v56", "v57", "v58", "v59"]
+
+
+async def test_a_breach_s_snapshot_is_sent_before_the_others(no_llm):
+    core = _Core()
+    module = CorrelateSessionModule(client=core, gap_seconds=0.05)
+    core.rows += [{**_assessment(f"a{n}", _now()), "service": f"s{n}"} for n in range(3)]
+    await module.process_cycle()
+    assert core.snapshots == []  # their windows are open, and older
+    await asyncio.sleep(0.06)
+    core.rows.append(_verdict("breach", _now()))
+    await module.process_cycle()
+    assert core.snapshots == [["breach"], [], [], []]
 
 
 async def test_the_breaches_of_a_burst_are_summarised_at_the_same_time(monkeypatch):
