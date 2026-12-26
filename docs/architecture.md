@@ -660,8 +660,9 @@ column when opened [opensrm-ffpk].
   stamp `created_at` before they post and run at the same time as this
   module, so a verdict being retried lands behind events already polled. It
   also stays behind the oldest event of an open window, which is saved
-  without its events and reads them again after a restart (900 seconds,
-  a window's longest, after a failed read). `seen`
+  without its events and reads them again after a restart, and stays where
+  it is after a failed read (for up to 900 seconds, a window's longest).
+  `seen`
   (`{event id: timestamp}`) keeps the events since the cursor from being
   ingested twice. A snapshot core did not take is kept in `unsent` and sent
   again, unchanged, before any new one (core answers a repeat as taken). It

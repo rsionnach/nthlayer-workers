@@ -9,6 +9,7 @@ Three modules implementing WorkerModule protocol:
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -69,7 +70,10 @@ class CorrelateSessionModule:
         # without its events and reads them again after a restart.
         self._cursor: str | None = None
         self._latest: datetime | None = None
-        self._read_failed = False
+        # time.monotonic() since when each cycle has had a failed read, and
+        # since when core has refused the oldest unsent snapshot.
+        self._reads_failing_since: float | None = None
+        self._refused_since: float | None = None
         # Events ingested since the cursor, id to timestamp, so that reading
         # that stretch again ingests only what was not there before.
         self._seen: dict[str, str] = {}
@@ -147,7 +151,7 @@ class CorrelateSessionModule:
     async def _poll_events(self) -> list[SitRepEvent]:
         """Poll core API for verdicts and assessments not ingested yet."""
         events: list[SitRepEvent] = []
-        self._read_failed = False
+        read_failed = False
 
         # Poll verdicts (quality_breach, autonomy_change)
         verdict_params: dict[str, Any] = {"limit": 100}
@@ -155,7 +159,7 @@ class CorrelateSessionModule:
             verdict_params["created_after"] = self._cursor
         for vtype in ("quality_breach", "autonomy_change"):
             result = await self.client.get_verdicts(verdict_type=vtype, **verdict_params)
-            self._read_failed |= not result.ok
+            read_failed |= not result.ok
             if result.ok and result.data:
                 for v in result.data:
                     events.append(verdict_to_event(v))
@@ -168,7 +172,7 @@ class CorrelateSessionModule:
         cursor_dt = parse_aware(self._cursor)
         for kind in ("slo_status", "drift_signal"):
             result = await self.client.get_assessments(kind=kind, limit=100)
-            self._read_failed |= not result.ok
+            read_failed |= not result.ok
             if result.ok and result.data:
                 for a in result.data:
                     if cursor_dt:
@@ -176,6 +180,11 @@ class CorrelateSessionModule:
                         if a_dt and a_dt <= cursor_dt:
                             continue
                     events.append(assessment_to_event(a))
+
+        if not read_failed:
+            self._reads_failing_since = None
+        elif self._reads_failing_since is None:
+            self._reads_failing_since = time.monotonic()
 
         events = [e for e in events if e.id not in self._seen]
 
@@ -206,12 +215,13 @@ class CorrelateSessionModule:
         if self._latest is None:
             return
         # A failed read may have missed the events of a window restored
-        # without them, none older than a window can last.
-        behind = self.late_seconds
-        if self._read_failed:
-            behind = max(behind, self.max_duration_seconds)
+        # without them. Waited out for as long as a window can last.
+        failing_since = self._reads_failing_since
+        if (failing_since is not None
+                and time.monotonic() - failing_since < self.max_duration_seconds):
+            return
         settled = min([
-            self._latest - timedelta(seconds=behind),
+            self._latest - timedelta(seconds=self.late_seconds),
             # Just before: _poll_events skips an assessment at the cursor.
             *(at - timedelta(microseconds=1) for window in self._manager.open_windows.values()
               for event in window.events
@@ -243,11 +253,14 @@ class CorrelateSessionModule:
                     close_reason=assessment["data"]["window"]["close_reason"],
                 )
             else:
-                built_at = parse_aware(assessment.get("created_at"))
+                now = time.monotonic()
+                if result.status_code == 0:  # no answer: not a refusal
+                    self._refused_since = None
+                elif self._refused_since is None:
+                    self._refused_since = now
                 dropped = result.status_code in _REFUSED_FOR_GOOD or (
-                    result.status_code != 0 and (built_at is None or (
-                        datetime.now(UTC) - built_at).total_seconds() > _REFUSED_TOO_LONG_SECONDS)
-                )
+                    self._refused_since is not None
+                    and now - self._refused_since > _REFUSED_TOO_LONG_SECONDS)
                 logger.warning(
                     "correlate_snapshot_submit_failed",
                     domain=window,
@@ -257,6 +270,7 @@ class CorrelateSessionModule:
                 if not dropped:
                     return
             del self._unsent[0]
+            self._refused_since = None
 
     async def _emit_snapshots(self, windows: list[SessionWindow]) -> None:
         """Build and submit the snapshots of closed windows, those with a

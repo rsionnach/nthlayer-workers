@@ -305,7 +305,24 @@ async def test_a_submit_that_raises_loses_no_snapshot(no_llm):
     assert sorted(core.snapshots) == [[f"v{n:02}"] for n in range(25)]
 
 
-async def test_one_snapshot_core_cannot_store_does_not_hold_the_rest_for_good(no_llm, monkeypatch):
+class _Clock:
+    """Stands in for the worker's ``time`` module."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def monotonic(self):
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr("nthlayer_workers.correlate.worker.time", clock)
+    return clock
+
+
+async def test_one_snapshot_core_cannot_store_does_not_hold_the_rest_for_good(no_llm, clock):
     core = _Core()
     module = CorrelateSessionModule(client=core)
     core.rows.append(_verdict("bad", _now()))
@@ -317,23 +334,25 @@ async def test_one_snapshot_core_cannot_store_does_not_hold_the_rest_for_good(no
     core.submit = submit
     await module.process_cycle()
     core.rows.append(_verdict("good", _now()))
+    clock.now += 299
     await module.process_cycle()
     assert core.snapshots == []  # core may only be busy: the order is kept
-    module._unsent[0]["created_at"] = _now(-301)
+    clock.now += 2
     await module.process_cycle()
     assert core.snapshots == [["good"]]
 
 
-async def test_an_unreachable_core_costs_no_snapshot_however_long(no_llm):
+async def test_an_outage_costs_no_snapshot_however_long(no_llm, clock):
+    # Unreachable for a day, then refusing for a moment as it comes back: the
+    # 300 seconds are of refusals, not of the snapshot's age.
     core = _Core()
     module = CorrelateSessionModule(client=core)
     core.rows.append(_verdict("breach", _now()))
-    core.submit.return_value = APIResult(ok=False, status_code=0, error="connection_failed")
-    await module.process_cycle()
-    module._unsent[0]["created_at"] = _now(-86400)
-    await module.process_cycle()
-    core.submit.return_value = _TAKEN
-    await module.process_cycle()
+    unreachable = APIResult(ok=False, status_code=0, error="connection_failed")
+    for answer in (_REFUSED, unreachable, _REFUSED, _TAKEN):
+        core.submit.return_value = answer
+        await module.process_cycle()
+        clock.now += 86400 if answer is unreachable else 200
     assert core.snapshots == [["breach"]]
 
 
@@ -393,12 +412,13 @@ async def test_an_event_that_cannot_be_ingested_does_not_cost_the_others(no_llm)
     assert core.snapshots == [["good"]]
 
 
-async def test_a_failed_read_after_a_restart_does_not_pass_the_window_s_events(no_llm):
+async def test_a_failed_read_after_a_restart_does_not_pass_the_window_s_events(no_llm, clock):
+    # Down for 20 minutes, so the new event is far past the window's.
     core = _Core()
-    module = CorrelateSessionModule(client=core, gap_seconds=1000)
-    core.rows += [_assessment(f"a{ago}", _now(-ago)) for ago in range(700, 0, -50)]
+    module = CorrelateSessionModule(client=core, gap_seconds=5000, max_duration_seconds=5000)
+    core.rows += [_assessment(f"a{ago}", _now(-ago)) for ago in range(1900, 1200, -50)]
     await module.process_cycle()
-    after = CorrelateSessionModule(client=core, gap_seconds=1000)
+    after = CorrelateSessionModule(client=core, gap_seconds=5000, max_duration_seconds=5000)
     await after.restore_state(json.loads(json.dumps(await module.get_state())))
 
     readable = core.get_assessments
@@ -411,15 +431,16 @@ async def test_a_failed_read_after_a_restart_does_not_pass_the_window_s_events(n
     assert len(window.events) == 14
 
 
-async def test_a_read_that_always_fails_does_not_hold_the_cursor_for_good():
+async def test_a_read_that_always_fails_does_not_hold_the_cursor_for_good(clock):
     core = _Core()
     core.get_assessments = AsyncMock(return_value=_REFUSED)
     module = CorrelateSessionModule(client=core)
     for minute in range(60):
         core.rows.append(_verdict(f"v{minute}", _at(60 * minute)))
         await _ids(module)
-    # max_duration_seconds (900), the oldest event a window can need.
-    assert len((await module.get_state())["seen"]) == 16
+        clock.now += 60
+    # Held for max_duration_seconds, then late_seconds behind as ever.
+    assert sorted((await module.get_state())["seen"]) == ["v56", "v57", "v58", "v59"]
 
 
 async def test_the_breaches_of_a_burst_are_summarised_at_the_same_time(monkeypatch):
