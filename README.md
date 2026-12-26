@@ -90,6 +90,9 @@ nthlayer-workers serve \
   [--expiry-threshold-days 7] \
   [--retrospective-quiet-minutes 10] [--retrospective-max-age-hours 24]
 
+# Run only some modules (a component name is all of its modules)
+nthlayer-workers serve --modules respond,learn --instance-id worker-respond
+
 # Deploy gate (CLI-only in v1.5)
 nthlayer-workers gate --service payment-api [--tier critical] [--commit-sha SHA] \
   [--core-url http://localhost:8000] [--max-evidence-age 180] [--allow-missing-evidence]
@@ -103,9 +106,9 @@ nthlayer-workers -V
 Every module is a `WorkerModule` Protocol implementation: `name`, `restore_state`, `process_cycle`, `get_state`. `ModuleRunner` orchestrates:
 
 1. On startup: `restore_all_state()` — each module loads its cursor / dedup / hysteresis from `GET /component-state/{name}`.
-2. Each tick: any module whose cycle has elapsed runs `process_cycle()`. Output is submitted to core as verdicts (CloudEvents-wrapped) or assessments.
+2. Each module then runs in its own task: `process_cycle()` whenever its interval has elapsed, whatever the others are doing. Output is submitted to core as verdicts (CloudEvents-wrapped) or assessments.
 3. After each cycle: `put_component_state(name, get_state())` — state survives restart.
-4. Heartbeat emitted to core only when ≥1 module ran on this tick, or a module's `restore_state` raised (avoids tight-loop heartbeat noise). It carries each module's status: restored, restore failed, last success, last failure, consecutive failures.
+4. Heartbeat emitted to core when a module's cycle ended or its `restore_state` raised, at most one a second, and every 10 seconds otherwise. It carries each module's status: restored, restore failed, last success, last failure, consecutive failures, and `running_since` for a cycle in progress. A hung module does not stop the heartbeat: look for an old `running_since`.
 5. SIGTERM/SIGINT → graceful shutdown → final state persist + heartbeat.
 
 Cycle failures are logged and counted, never raised. The runner keeps going.
@@ -151,10 +154,14 @@ docker run --rm -e NTHLAYER_LLM_STUB=canned nthlayer-workers \
 - Workers listen on no port and keep no local state (state lives in core,
   under `component_state`), so the image exposes nothing and has no volume.
   A worker container can be restarted or replaced at any time.
-- Run one replica. Each module's `component_state` is keyed by the module's
-  name, not by `--instance-id`, so two workers processes would overwrite each
-  other's state and run every module twice. `--instance-id` (default
-  `workers-1`) only labels the heartbeat.
+- Run each module in one process only: one replica, or several with
+  `--modules` lists that do not overlap. Each module's `component_state` is
+  keyed by the module's name, not by `--instance-id`, so two processes running
+  the same module would overwrite each other's state and do its work twice.
+  Nothing checks this yet.
+- Give each process its own `--instance-id` (default `workers-1`). It labels
+  the heartbeat, and core keeps one heartbeat per id, so processes sharing one
+  hide each other.
 - On SIGTERM, serve finishes the work in hand and saves each module's state,
   within 20 seconds even while core is unreachable (10s for work still
   running, then 10s for the final save), so the default 30-second grace

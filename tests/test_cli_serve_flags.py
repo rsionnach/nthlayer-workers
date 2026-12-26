@@ -61,3 +61,72 @@ def test_a_retrospective_flag_must_be_a_number(flag):
         _serve(flag, "soon")
 
     assert exc_info.value.code == 2
+
+
+# ---------------------------------------------------------------------------
+# --modules [opensrm-xko6]
+# ---------------------------------------------------------------------------
+
+# Every module serve runs, by the component_state key it saves under. Saved
+# state is read back by these names, so they are fixed.
+_ALL_MODULES = {
+    "observe.collect", "observe.drift", "observe.topology",
+    "correlate", "correlate.topology", "correlate.contract",
+    "learn.outcome", "learn.retrospective", "measure", "respond",
+}
+
+
+def test_every_module_runs_by_default():
+    assert set(_serve().modules) == _ALL_MODULES
+
+
+@pytest.mark.parametrize("selection,expected", [
+    ("respond", {"respond"}),
+    ("learn.outcome", {"learn.outcome"}),
+    # A component name is all of its modules: the decision's own example.
+    ("respond,learn", {"respond", "learn.outcome", "learn.retrospective"}),
+    ("observe", {"observe.collect", "observe.drift", "observe.topology"}),
+    # "correlate" is the component. Its session module, which saves under that
+    # same name, is selected as correlate.session.
+    ("correlate", {"correlate", "correlate.topology", "correlate.contract"}),
+    ("correlate.session", {"correlate"}),
+    (" measure , respond ", {"measure", "respond"}),
+    ("learn,learn.outcome,learn", {"learn.outcome", "learn.retrospective"}),
+])
+def test_modules_selects_by_module_or_component(selection, expected):
+    assert set(_serve("--modules", selection).modules) == expected
+
+
+@pytest.mark.parametrize("selection", ["", ",", "respond,", "respnd", "respond,nope", "Respond",
+                                       "correlate.", "learn.*"])
+def test_a_selection_serve_does_not_know_is_refused(selection):
+    with pytest.raises(SystemExit) as exc_info:
+        _serve("--modules", selection)
+
+    assert exc_info.value.code == 2
+
+
+def test_a_module_not_selected_is_not_built():
+    # Building one reads its environment and can refuse it, which must not
+    # stop a process that does not run that module.
+    from nthlayer_workers.measure import worker as measure_worker
+
+    with patch.object(measure_worker, "MeasureModule", side_effect=AssertionError("built")):
+        assert set(_serve("--modules", "respond").modules) == {"respond"}
+
+
+def test_a_selected_module_keeps_its_interval():
+    runner = _serve("--modules", "correlate.session,respond",
+                    "--correlate-interval", "7", "--respond-interval", "11")
+
+    assert runner.intervals == {"correlate": 7, "respond": 11}
+
+
+def test_each_module_has_its_own_core_client():
+    """CoreAPIClient closes its connections when a call cannot connect, which
+    fails every other call in flight on the same client. Modules now run at
+    the same time, so they do not share one."""
+    modules = _serve().modules
+
+    clients = {id(module.client) for module in modules.values()}
+    assert len(clients) == len(modules) == len(_ALL_MODULES)

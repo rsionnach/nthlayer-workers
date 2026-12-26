@@ -29,11 +29,12 @@ uv run ruff check src/ tests/          # lint
 docker build -t nthlayer-workers .     # container image (Dockerfile)
 scripts/docker_smoke.sh                # build the image and smoke-test it (see its header)
 
-# Run all worker modules in one process
+# Run all worker modules in one process (or some: --modules respond,learn)
 nthlayer-workers serve \
   --core-url http://localhost:8000 \
   --instance-id worker-0 \
   --prometheus-url http://localhost:9090 \
+  [--modules NAME[,NAME...]] \
   [--collect-interval 60] [--drift-interval 1800] \
   [--topology-interval 86400] [--correlate-interval 10] \
   [--change-lookback-seconds 1800] [--change-skew-seconds 60] \

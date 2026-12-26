@@ -1,0 +1,316 @@
+"""Each module runs in its own task [opensrm-xko6].
+
+The runner used to await due modules one after another, so a slow cycle (an
+LLM call in respond, a drift query) held every module behind it and the
+heartbeat. Decision: workers-event-triggered-reconcilers.md, point 5, in the
+front door (nthlayer/docs/superpowers/decisions/).
+
+Core's answers are APIResults as CoreAPIClient builds them: 404 ``not_found``
+for a component that never saved, 401 ``unauthorized`` for a refused token,
+status 0 ``connection_failed`` once its retries run out. A reset mid-response
+escapes the client as httpx.ReadError.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from datetime import datetime
+from typing import Any
+
+import httpx
+import pytest
+from nthlayer_common.api_client import APIResult
+
+from nthlayer_workers.runner import CoreAuthRefused, ModuleRunner
+
+BOUND = 5.0  # how long a run may take before the test fails instead of hanging
+SOON = 0.05  # long enough for several ticks of 0.01s
+
+_NOT_FOUND = APIResult(ok=False, status_code=404, error="not_found")
+_UNREACHABLE = APIResult(ok=False, status_code=0, error="connection_failed")
+_UNAUTHORIZED = APIResult(ok=False, status_code=401, error="unauthorized",
+                          detail={"token_sent": True})
+_OK = APIResult(ok=True, status_code=200, data={})
+
+
+async def _hang() -> None:
+    await asyncio.Event().wait()
+
+
+class _Core:
+    """A core client double: ``restores`` queues a module's restore answers
+    (an APIResult, or a coroutine function to await), the last one repeating."""
+
+    token = "tkn"
+
+    def __init__(self, restores: dict[str, list[Any]] | None = None,
+                 on_heartbeat: Callable[[int], Awaitable[None]] | None = None):
+        self.restores = restores or {}
+        self.on_heartbeat = on_heartbeat
+        self.saved: list[str] = []
+        self.heartbeats: list[dict[str, Any]] = []
+
+    async def get_component_state(self, name: str) -> APIResult:
+        queue = self.restores.get(name, [_NOT_FOUND])
+        answer = queue.pop(0) if len(queue) > 1 else queue[0]
+        if isinstance(answer, APIResult):
+            return answer
+        return await answer()
+
+    async def put_component_state(self, name: str, state: dict[str, Any]) -> APIResult:
+        self.saved.append(name)
+        return _OK
+
+    async def heartbeat(self, *, component: str, instance_id: str,
+                        state: dict[str, Any]) -> APIResult:
+        self.heartbeats.append(state["module_status"])
+        if self.on_heartbeat is not None:
+            await self.on_heartbeat(len(self.heartbeats))
+        return _OK
+
+
+class _Module:
+    def __init__(self, name: str, cycle: Callable[[], Awaitable[None]] | None = None,
+                 restore_error: Exception | None = None):
+        self.name = name
+        self._cycle = cycle
+        self._restore_error = restore_error
+        self.started = 0
+        self.finished = 0
+        self.running = 0
+        self.most_at_once = 0
+        self.cut_off = False
+
+    async def restore_state(self, state: dict[str, Any] | None) -> None:
+        if self._restore_error is not None:
+            raise self._restore_error
+
+    async def process_cycle(self) -> None:
+        self.started += 1
+        self.running += 1
+        self.most_at_once = max(self.most_at_once, self.running)
+        try:
+            if self._cycle is not None:
+                await self._cycle()
+            self.finished += 1
+        except asyncio.CancelledError:
+            self.cut_off = True
+            raise
+        finally:
+            self.running -= 1
+
+    async def get_state(self) -> dict[str, Any]:
+        return {"cycles": self.finished}
+
+
+def _runner(core: _Core, *modules: _Module, interval: float = 0.01, **kwargs: Any) -> ModuleRunner:
+    kwargs.setdefault("drain_timeout", SOON)
+    runner = ModuleRunner(client=core, tick_interval=0.01, final_save_timeout=1.0, **kwargs)
+    for module in modules:
+        runner.register(module, interval_seconds=interval)
+    return runner
+
+
+async def _run_until(runner: ModuleRunner, condition: Callable[[], bool]) -> None:
+    """Run until ``condition`` holds, then shut down and wait for the end.
+    A condition that never holds is a TimeoutError."""
+    task = asyncio.create_task(runner.run())
+    try:
+        async with asyncio.timeout(BOUND):
+            while not condition():
+                if task.done():
+                    break
+                await asyncio.sleep(0.005)
+            runner.request_shutdown()
+            await task
+    finally:
+        task.cancel()
+
+
+class TestASlowModuleHoldsNoOther:
+    async def test_a_cycle_that_never_ends_does_not_delay_the_others(self):
+        stuck, before, after = _Module("stuck", _hang), _Module("before"), _Module("after")
+        core = _Core()
+        await _run_until(_runner(core, before, stuck, after),
+                         lambda: before.finished >= 3 and after.finished >= 3)
+        assert (stuck.started, stuck.finished) == (1, 0)
+        assert "stuck" not in core.saved
+
+    async def test_a_restore_retry_that_never_ends_does_not_delay_the_others(self):
+        waiting, ok = _Module("waiting"), _Module("ok")
+        core = _Core(restores={"waiting": [_UNREACHABLE, _hang]})
+        await _run_until(_runner(core, waiting, ok), lambda: ok.finished >= 3)
+        assert waiting.started == 0
+        assert "waiting" not in core.saved
+
+    async def test_a_heartbeat_that_never_ends_does_not_delay_the_modules(self):
+        async def hang_after_first(_count: int) -> None:
+            await _hang()
+
+        module = _Module("a")
+        core = _Core(on_heartbeat=hang_after_first)
+        runner = _runner(core, module)
+        await _run_until(runner, lambda: bool(core.heartbeats) and module.finished >= 5)
+
+    async def test_a_module_never_overlaps_itself(self):
+        async def longer_than_the_interval() -> None:
+            await asyncio.sleep(0.03)
+
+        module = _Module("a", longer_than_the_interval)
+        await _run_until(_runner(_Core(), module), lambda: module.finished >= 3)
+        assert module.most_at_once == 1
+
+
+class TestOneFailureStopsThemAll:
+    """What ends the process ends it as before: raised, bare, with nothing
+    left running."""
+
+    async def test_a_refused_restore_retry_is_raised_and_the_rest_cancelled(self):
+        refused, busy = _Module("refused"), _Module("busy", _hang)
+        core = _Core(restores={"refused": [_UNREACHABLE, _UNAUTHORIZED]})
+        with pytest.raises(CoreAuthRefused):
+            await asyncio.wait_for(_runner(core, refused, busy).run(), BOUND)
+        assert busy.cut_off is True
+        assert (refused.started, core.saved) == (0, [])
+
+    async def test_a_stray_cancellation_is_raised_and_the_rest_cancelled(self):
+        busy = _Module("busy", _hang)
+
+        async def cancelled_once_busy_runs() -> None:
+            while not busy.started:
+                await asyncio.sleep(0)
+            raise asyncio.CancelledError
+
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(
+                _runner(_Core(), _Module("stray", cancelled_once_busy_runs), busy).run(), BOUND)
+        assert busy.cut_off is True
+
+    async def test_a_module_that_swallows_its_cancellation_does_not_hold_the_exit(self):
+        # asyncio.wait_for can do this before Python 3.12, when what it waits
+        # for finishes as the cancellation arrives
+        # (https://github.com/python/cpython/issues/86296).
+        async def swallow() -> None:
+            try:
+                await _hang()
+            except asyncio.CancelledError:
+                return
+
+        core = _Core(restores={"refused": [_UNREACHABLE, _UNAUTHORIZED]})
+        runner = _runner(core, _Module("refused"), _Module("swallows", swallow))
+        task = asyncio.create_task(runner.run())
+        done, _ = await asyncio.wait({task}, timeout=1.0)
+        runner.request_shutdown()  # ends the run if the refusal did not
+        await asyncio.wait({task}, timeout=BOUND)
+        assert done == {task}
+        assert isinstance(task.exception(), CoreAuthRefused)
+
+
+class TestShutdown:
+    async def test_every_cycle_in_flight_gets_the_whole_drain(self):
+        # Both are running when the signal comes. Run one after another, the
+        # second would not have started.
+        async def a_while() -> None:
+            await asyncio.sleep(0.2)
+
+        first, second = _Module("first", a_while), _Module("second", a_while)
+        core = _Core()
+        await _run_until(_runner(core, first, second, interval=3600, drain_timeout=0.3),
+                         lambda: first.started == 1)
+        assert (first.finished, second.finished) == (1, 1)
+        assert sorted(core.saved) == ["first", "first", "second", "second"]
+
+    async def test_a_module_restored_after_the_signal_starts_no_cycle(self):
+        restoring, answer = asyncio.Event(), asyncio.Event()
+
+        async def answer_later() -> APIResult:
+            restoring.set()
+            await answer.wait()
+            return _NOT_FOUND
+
+        module = _Module("late")
+        core = _Core(restores={"late": [_UNREACHABLE, answer_later]})
+        runner = _runner(core, module, drain_timeout=BOUND)
+        task = asyncio.create_task(runner.run())
+        await asyncio.wait_for(restoring.wait(), BOUND)
+        runner.request_shutdown()
+        answer.set()
+        await asyncio.wait_for(task, BOUND)
+        assert module.started == 0
+
+    async def test_every_cycle_cut_off_is_left_unsaved(self):
+        one, two, done = _Module("one", _hang), _Module("two", _hang), _Module("done")
+        core = _Core()
+        await _run_until(_runner(core, one, two, done, interval=3600),
+                         lambda: one.started == two.started == done.finished == 1)
+        assert (one.cut_off, two.cut_off) == (True, True)
+        assert core.saved == ["done", "done"]  # its cycle, then the final save
+
+    async def test_a_heartbeat_in_flight_does_not_use_up_the_drain(self):
+        async def hang_the_first(count: int) -> None:
+            if count == 1:
+                await _hang()
+
+        core = _Core(on_heartbeat=hang_the_first)
+        runner = _runner(core, _Module("a"), interval=3600, drain_timeout=3600)
+        await _run_until(runner, lambda: len(core.heartbeats) == 1)
+        assert len(core.heartbeats) == 2  # the final save's still goes out
+
+
+class TestHeartbeat:
+    async def test_it_shows_a_cycle_still_running(self):
+        stuck, ok = _Module("stuck", _hang), _Module("ok")
+        core = _Core()
+        await _run_until(_runner(core, stuck, ok), lambda: len(core.heartbeats) >= 3)
+        status = core.heartbeats[2]
+        started = datetime.fromisoformat(status["stuck"]["running_since"])
+        assert started.utcoffset().total_seconds() == 0
+        assert status["stuck"]["last_success"] is None
+        # The final heartbeat goes out after the drain cut the cycle off.
+        assert core.heartbeats[-1]["stuck"]["running_since"] is None
+
+    @pytest.mark.parametrize("fails", [False, True], ids=["success", "failure"])
+    async def test_a_finished_cycle_is_no_longer_running(self, fails):
+        async def cycle() -> None:
+            if fails:
+                raise RuntimeError("prometheus down")
+
+        module = _Module("a", cycle)
+        runner = _runner(_Core(), module)
+        await runner._run_module(runner._modules[0])
+        assert module.started == 1
+        assert runner._modules[0].status()["running_since"] is None
+
+    async def test_a_send_that_raises_stops_nothing(self):
+        async def reset_the_first(count: int) -> None:
+            if count == 1:
+                raise httpx.ReadError("reset")
+
+        module = _Module("a")
+        core = _Core(on_heartbeat=reset_the_first)
+        await _run_until(_runner(core, module), lambda: len(core.heartbeats) >= 3)
+        assert module.finished >= 2
+
+    async def test_an_idle_runner_still_reports_in(self):
+        # `serve --modules observe.topology` runs once a day; core calls a
+        # component degraded after 30s of silence (its GET /heartbeats).
+        module = _Module("a")
+        core = _Core()
+        await _run_until(_runner(core, module, interval=3600, heartbeat_interval=0.03),
+                         lambda: len(core.heartbeats) >= 4)
+        assert module.finished == 1
+
+    async def test_the_default_keep_alive_fits_core_s_silence_limit(self):
+        assert ModuleRunner().heartbeat_interval * 2 < 30
+
+    async def test_a_runner_with_nothing_left_to_run_goes_quiet(self):
+        module = _Module("a", restore_error=ValueError("cannot read the saved levels"))
+        core = _Core()
+        runner = _runner(core, module, heartbeat_interval=0.02)
+        task = asyncio.create_task(runner.run())
+        await asyncio.sleep(0.3)  # fifteen keep-alives, were any sent
+        assert [h["a"]["restore_failed"] for h in core.heartbeats] == [True]
+        assert not task.done()  # it waits for its shutdown, as before
+        runner.request_shutdown()
+        await asyncio.wait_for(task, BOUND)

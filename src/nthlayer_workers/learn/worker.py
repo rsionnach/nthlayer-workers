@@ -875,7 +875,7 @@ class LearnRetrospectiveModule:
     (``retrospective_abandoned``) once it is twice the maximum age old.
 
     Known limit: if respond does not act within the quiet period (it is
-    down, or slow), there is no case yet to hold the incident open, and the
+    down, slow, or still busy with earlier incidents), there is no case yet to hold the incident open, and the
     retrospective closes as ``quiet`` with the triggers alone.
 
     Retrospectives are narrative: "What happened during this incident?"

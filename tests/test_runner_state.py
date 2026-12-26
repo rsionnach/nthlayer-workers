@@ -573,7 +573,7 @@ class TestHeartbeatModuleStatus:
             "module_status": {"measure": {
                 "restored": False, "restore_failed": False,
                 "last_success": None, "last_failure": None,
-                "consecutive_failures": 0,
+                "consecutive_failures": 0, "running_since": None,
             }},
         }
 

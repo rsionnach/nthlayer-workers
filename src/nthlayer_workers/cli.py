@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import math
 import sys
+from collections.abc import Callable
 
 from nthlayer_common.telemetry import init_telemetry
 
@@ -12,7 +13,7 @@ from nthlayer_workers.gate_defaults import (
     DEFAULT_MAX_EVIDENCE_AGE_SECONDS,
     GATE_ASSESSMENT_FETCH_LIMIT,
 )
-from nthlayer_workers.runner import ModuleRunner
+from nthlayer_workers.runner import ModuleRunner, WorkerModule
 
 # The largest --change-lookback-seconds or --change-skew-seconds, and the
 # largest --max-evidence-age: 30 days each, which keeps datetime arithmetic
@@ -29,6 +30,24 @@ def _seconds(value: str) -> float:
             f"must be a number of seconds from 0 to {_MAX_CHANGE_WINDOW_SECONDS}, got {value!r}"
         )
     return seconds
+
+
+def _module_selection(value: str) -> frozenset[str]:
+    """argparse type for --modules: the SERVE_MODULES names it selects.
+
+    Each comma-separated entry is one module, or a component (the part before
+    the dot), which is all of its modules [opensrm-xko6].
+    """
+    selected: set[str] = set()
+    for entry in value.split(","):
+        entry = entry.strip()
+        matches = {name for name in SERVE_MODULES if entry in (name, name.split(".")[0])}
+        if not matches:
+            raise argparse.ArgumentTypeError(
+                f"no module or component {entry!r}; modules: {', '.join(SERVE_MODULES)}"
+            )
+        selected |= matches
+    return frozenset(selected)
 
 
 def _evidence_age(value: str) -> float:
@@ -53,11 +72,17 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command")
 
     # -- serve: start all worker modules --
-    serve_parser = sub.add_parser("serve", help="Start the workers process (all modules)")
+    serve_parser = sub.add_parser("serve", help="Start the workers process")
     serve_parser.add_argument("--core-url", default="http://localhost:8000",
                               help="Core API URL (default: http://localhost:8000)")
     serve_parser.add_argument("--instance-id", default="workers-1",
                               help="Instance ID for heartbeats (default: workers-1)")
+    serve_parser.add_argument("--modules", type=_module_selection, metavar="NAME[,NAME...]",
+                              default=frozenset(SERVE_MODULES),
+                              help="Run only these modules (default: all). A component name "
+                                   "selects all of its modules. Never run one module in two "
+                                   "processes, and give each process its own --instance-id. "
+                                   f"Modules: {', '.join(SERVE_MODULES)}")
     serve_parser.add_argument("--prometheus-url", default="http://localhost:9090",
                               help="Prometheus URL (default: http://localhost:9090)")
     serve_parser.add_argument("--collect-interval", type=int, default=60,
@@ -132,6 +157,93 @@ def correlate_session_module(client, args: argparse.Namespace):
     )
 
 
+def _observe_collect(client, args: argparse.Namespace):
+    from nthlayer_workers.observe.worker import ObserveCollectModule
+
+    return ObserveCollectModule(client=client, prometheus_url=args.prometheus_url)
+
+
+def _observe_drift(client, args: argparse.Namespace):
+    from nthlayer_workers.observe.worker import ObserveDriftModule
+
+    return ObserveDriftModule(client=client, prometheus_url=args.prometheus_url)
+
+
+def _observe_topology(client, args: argparse.Namespace):
+    from nthlayer_workers.observe.worker import ObserveTopologyModule
+
+    return ObserveTopologyModule(client=client, prometheus_url=args.prometheus_url)
+
+
+def _correlate_topology(client, args: argparse.Namespace):
+    from nthlayer_workers.correlate.worker import CorrelateTopologyModule
+
+    trace_backend = None
+    if args.tempo_endpoint:
+        from nthlayer_workers.correlate.traces.tempo import TempoTraceBackend
+
+        trace_backend = TempoTraceBackend(endpoint=args.tempo_endpoint)
+    return CorrelateTopologyModule(client=client, trace_backend=trace_backend)
+
+
+def _correlate_contract(client, args: argparse.Namespace):
+    from nthlayer_workers.correlate.worker import CorrelateContractModule
+
+    return CorrelateContractModule(client=client, prometheus_url=args.prometheus_url)
+
+
+def _learn_outcome(client, args: argparse.Namespace):
+    from nthlayer_workers.learn.worker import LearnOutcomeModule
+
+    return LearnOutcomeModule(
+        client=client,
+        expiry_threshold_days=args.expiry_threshold_days,
+        minimum_resolution_age_hours=args.min_resolution_age_hours,
+    )
+
+
+def _learn_retrospective(client, args: argparse.Namespace):
+    from nthlayer_workers.learn.worker import LearnRetrospectiveModule
+
+    return LearnRetrospectiveModule(
+        client=client,
+        quiet_minutes=args.retrospective_quiet_minutes,
+        max_age_hours=args.retrospective_max_age_hours,
+    )
+
+
+def _measure(client, args: argparse.Namespace):
+    from nthlayer_workers.measure.worker import MeasureModule
+
+    return MeasureModule(client=client, prometheus_url=args.prometheus_url)
+
+
+def _respond(client, args: argparse.Namespace):
+    from nthlayer_workers.respond.config import RespondConfig
+    from nthlayer_workers.respond.worker import RespondModule
+
+    config = RespondConfig(cycle_interval_seconds=float(args.respond_interval))
+    return RespondModule(client=client, config=config)
+
+
+# What serve can run, in registration order: the name --modules takes, the
+# function that builds the module, and the argument holding its interval. The
+# name is the module's own (its component_state key), but for the session
+# module: that one saves as "correlate", which --modules reads as the component.
+SERVE_MODULES: dict[str, tuple[Callable[..., WorkerModule], str]] = {
+    "observe.collect": (_observe_collect, "collect_interval"),
+    "observe.drift": (_observe_drift, "drift_interval"),
+    "observe.topology": (_observe_topology, "topology_interval"),
+    "correlate.session": (correlate_session_module, "correlate_interval"),
+    "correlate.topology": (_correlate_topology, "topology_drift_interval"),
+    "correlate.contract": (_correlate_contract, "contract_interval"),
+    "learn.outcome": (_learn_outcome, "outcome_interval"),
+    "learn.retrospective": (_learn_retrospective, "retrospective_interval"),
+    "measure": (_measure, "measure_interval"),
+    "respond": (_respond, "respond_interval"),
+}
+
+
 def main():
     parser = build_parser()
     args = parser.parse_args()
@@ -140,76 +252,18 @@ def main():
     if args.command == "serve":
         from nthlayer_common.api_client import CoreAPIClient
 
-        from nthlayer_workers.observe.worker import (
-            ObserveCollectModule,
-            ObserveDriftModule,
-            ObserveTopologyModule,
-        )
-
-        client = CoreAPIClient(base_url=args.core_url)
         runner = ModuleRunner(
             core_url=args.core_url,
             instance_id=args.instance_id,
-            client=client,
+            client=CoreAPIClient(base_url=args.core_url),
         )
-
-        collect = ObserveCollectModule(client=client, prometheus_url=args.prometheus_url)
-        drift = ObserveDriftModule(client=client, prometheus_url=args.prometheus_url)
-        topology = ObserveTopologyModule(client=client, prometheus_url=args.prometheus_url)
-
-        runner.register(collect, interval_seconds=args.collect_interval)
-        runner.register(drift, interval_seconds=args.drift_interval)
-        runner.register(topology, interval_seconds=args.topology_interval)
-
-        # P3-D: Correlate modules — session windows, topology drift, contract divergence
-        from nthlayer_workers.correlate.worker import (
-            CorrelateContractModule,
-            CorrelateTopologyModule,
-        )
-
-        trace_backend = None
-        if args.tempo_endpoint:
-            from nthlayer_workers.correlate.traces.tempo import TempoTraceBackend
-            trace_backend = TempoTraceBackend(endpoint=args.tempo_endpoint)
-
-        correlate_session = correlate_session_module(client, args)
-        correlate_topology = CorrelateTopologyModule(client=client, trace_backend=trace_backend)
-        correlate_contract = CorrelateContractModule(client=client, prometheus_url=args.prometheus_url)
-
-        runner.register(correlate_session, interval_seconds=args.correlate_interval)
-        runner.register(correlate_topology, interval_seconds=args.topology_drift_interval)
-        runner.register(correlate_contract, interval_seconds=args.contract_interval)
-
-        # P3-F: Learn modules — outcome resolution + retrospective
-        from nthlayer_workers.learn.worker import LearnOutcomeModule, LearnRetrospectiveModule
-
-        learn_outcome = LearnOutcomeModule(
-            client=client,
-            expiry_threshold_days=args.expiry_threshold_days,
-            minimum_resolution_age_hours=args.min_resolution_age_hours,
-        )
-        learn_retro = LearnRetrospectiveModule(
-            client=client,
-            quiet_minutes=args.retrospective_quiet_minutes,
-            max_age_hours=args.retrospective_max_age_hours,
-        )
-
-        runner.register(learn_outcome, interval_seconds=args.outcome_interval)
-        runner.register(learn_retro, interval_seconds=args.retrospective_interval)
-
-        # P3-C: Measure module — judgment SLO evaluation
-        from nthlayer_workers.measure.worker import MeasureModule
-
-        measure = MeasureModule(client=client, prometheus_url=args.prometheus_url)
-        runner.register(measure, interval_seconds=args.measure_interval)
-
-        # P3-E: Respond module — incident response coordinator
-        from nthlayer_workers.respond.config import RespondConfig
-        from nthlayer_workers.respond.worker import RespondModule
-
-        respond_config = RespondConfig(cycle_interval_seconds=float(args.respond_interval))
-        respond = RespondModule(client=client, config=respond_config)
-        runner.register(respond, interval_seconds=args.respond_interval)
+        for name, (build, interval_arg) in SERVE_MODULES.items():
+            if name in args.modules:
+                # A client each: when a call cannot connect, CoreAPIClient
+                # closes its connections, which fails every other call in
+                # flight on that client, and modules run at the same time.
+                client = CoreAPIClient(base_url=args.core_url)
+                runner.register(build(client, args), interval_seconds=getattr(args, interval_arg))
 
         from nthlayer_workers.runner import CoreAuthRefused
 

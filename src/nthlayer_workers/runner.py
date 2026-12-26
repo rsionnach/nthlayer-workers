@@ -1,12 +1,13 @@
 """Worker module orchestrator.
 
-Runs all configured worker modules on their specified intervals. Each module
+Runs all configured worker modules on their specified intervals, each in its
+own asyncio task, so a slow cycle delays no other module. Each module
 implements the WorkerModule protocol: restore_state → process_cycle → persist_state.
 
-One heartbeat emitted per runner cycle (not per module). State persisted to
+One heartbeat for the whole process (not per module). State persisted to
 core via the HTTP API after each cycle. Graceful shutdown on SIGTERM: finish
-current cycle, persist state, then exit, within a bound even while core is
-unreachable (see ModuleRunner).
+the cycles in flight, persist state, then exit, within a bound even while core
+is unreachable (see ModuleRunner).
 
 Usage:
     runner = ModuleRunner(core_url="http://localhost:8000")
@@ -94,6 +95,10 @@ class RegisteredModule:
     last_success: str | None = None
     last_failure: str | None = None
     consecutive_failures: int = 0
+    # When the cycle in progress began, or None between cycles. A cycle that
+    # hangs does not stop the heartbeat, which has its own task, so this is
+    # what shows it [opensrm-xko6].
+    running_since: str | None = None
 
     def record_success(self) -> None:
         self.last_success = _utc_now()
@@ -111,6 +116,7 @@ class RegisteredModule:
             "last_success": self.last_success,
             "last_failure": self.last_failure,
             "consecutive_failures": self.consecutive_failures,
+            "running_since": self.running_since,
         }
 
 
@@ -118,14 +124,18 @@ class RegisteredModule:
 class ModuleRunner:
     """Orchestrates worker modules on configured intervals.
 
-    Each tick:
-      1. Check which modules are due to run
-      2. Run due modules (sequentially within a tick)
-      3. Persist state for each module that ran
-      4. Emit one heartbeat to core (only on ticks where a module ran)
+    Startup restores every module in turn. Then each module has its own task,
+    which looks every ``tick_interval`` whether the module is due, runs its
+    cycle and persists its state. A module never overlaps itself, and a slow
+    one delays no other [opensrm-xko6]. Modules share the event loop, so a
+    cycle must await its I/O or hand it to a thread: a blocking call holds
+    them all.
 
-    Graceful shutdown: SIGTERM (or SIGINT) sets the shutdown flag. The current
-    cycle completes, state is persisted, then the runner exits.
+    The heartbeat has a task too: one per tick in which a module's status
+    changed, and one after ``heartbeat_interval`` without any.
+
+    Graceful shutdown: SIGTERM (or SIGINT) sets the shutdown flag. The cycles
+    in flight complete, state is persisted, then the runner exits.
 
     Shutdown is explicitly bounded, because with core unreachable every core call retries
     with backoff before it returns, so one call can outlast a pod's grace
@@ -146,7 +156,11 @@ class ModuleRunner:
 
     core_url: str = "http://localhost:8000"
     instance_id: str = "workers-1"
-    tick_interval: float = 1.0  # seconds between scheduler ticks
+    tick_interval: float = 1.0  # seconds between checks for a module being due
+    # The longest the heartbeat stays silent while a module can still run. Core
+    # calls a component degraded after 30s of silence, and a process running
+    # only slow modules (`serve --modules`) would be, between cycles.
+    heartbeat_interval: float = 10.0
     # How soon a module whose state core could not send is asked for it
     # again (or its own interval, if shorter). Not the module's interval: a
     # day-long one would keep it down a day after core came back.
@@ -161,17 +175,18 @@ class ModuleRunner:
     _modules: list[RegisteredModule] = field(default_factory=list, init=False)
     _shutdown: bool = field(default=False, init=False)
     _forced: bool = field(default=False, init=False)
+    # Set when _run_tasks cancels its tasks. A cycle can swallow the
+    # cancellation, and its module must still not run another.
+    _tasks_ending: bool = field(default=False, init=False)
     _work: asyncio.Task | None = field(default=None, init=False)
     _final_save: asyncio.Task | None = field(default=None, init=False)
     _drain_timer: asyncio.TimerHandle | None = field(default=None, init=False)
     # Modules the final save must not save, with why.
     _unsaveable: dict[str, str] = field(default_factory=dict, init=False)
-    # Set when a module's status changes without a cycle running (today
-    # only a restore_state that raises), so the next tick sends a heartbeat
-    # even if no module ran: otherwise a runner whose every module failed
-    # that way would never report why [opensrm-mxb5]. After that one
-    # heartbeat a runner with nothing left to run sends none, and core
-    # marks it stale: the right signal for a worker doing no work.
+    # Set when a cycle ends or a restore_state raises: the next heartbeat tick
+    # sends one. A runner whose every module failed to restore sends that one
+    # and no more, and core marks it stale: the right signal for a worker
+    # doing no work [opensrm-mxb5].
     _status_changed: bool = field(default=False, init=False)
 
     def register(self, module: WorkerModule, interval_seconds: float) -> None:
@@ -195,10 +210,10 @@ class ModuleRunner:
         self._install_signal_handlers()
         try:
             logger.info("runner_starting", modules=[m.module.name for m in self._modules])
-            self._work = asyncio.create_task(self._restore_and_loop())
+            self._work = asyncio.create_task(self._restore_and_run())
             await _wait_settled(self._work)
             # Cancelled by the drain or a second signal: a clean stop. An
-            # error in the loop is raised, and so is a cancellation no
+            # error in a module's task is raised, and so is a cancellation no
             # shutdown asked for (a module's stray CancelledError is a crash).
             clean_stop = self._shutdown and self._work.cancelled()
             if not clean_stop:
@@ -309,40 +324,69 @@ class ModuleRunner:
             logger.warning("drain_timed_out", seconds=self.drain_timeout)
             self._work.cancel()
 
-    async def _restore_and_loop(self) -> None:
+    async def _restore_and_run(self) -> None:
         await self._restore_all_state()
+        await self._run_tasks()
 
-        # Main loop
+    async def _run_tasks(self) -> None:
+        """Run every module's task and the heartbeat's until shutdown.
+
+        The first task to fail (a refused token, a stray cancellation: a
+        cycle's own errors are caught in _run_module) ends this with that
+        error, and nothing is left running. Not an ``asyncio.TaskGroup``,
+        which ignores a child that was cancelled and would wrap
+        ``CoreAuthRefused`` in an ExceptionGroup.
+        """
+        heartbeat = asyncio.create_task(self._heartbeat_loop(), name="heartbeat")
+        tasks = [heartbeat]
+        tasks += [
+            asyncio.create_task(self._module_loop(reg), name=f"module:{reg.module.name}")
+            for reg in self._modules
+        ]
+        try:
+            pending = set(tasks)
+            while pending:
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    task.result()
+                if self._shutdown and pending == {heartbeat}:
+                    break  # the final save sends the last one
+        finally:
+            self._tasks_ending = True
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _module_loop(self, reg: RegisteredModule) -> None:
+        """Run one module on its interval, restoring it first if need be."""
+        while not (self._shutdown or self._tasks_ending or reg.restore_failed):
+            if (
+                self._is_due(reg)
+                and (reg.restored or await self._restore_module(reg))
+                and not self._shutdown  # it may have come during the restore
+            ):
+                await self._run_module(reg)
+            await asyncio.sleep(self.tick_interval)
+
+    @staticmethod
+    def _is_due(reg: RegisteredModule) -> bool:
+        """Whether to run the module now or, if unrestored, to try restoring
+        it. One restored late has never run, so it is due at once."""
+        now = time.monotonic()
+        if not reg.restored:
+            return reg.restore_retry_at is None or now >= reg.restore_retry_at
+        return reg.last_run is None or now - reg.last_run >= reg.interval_seconds
+
+    async def _heartbeat_loop(self) -> None:
+        last_sent = time.monotonic()
         while not self._shutdown:
-            cycle_start = time.monotonic()
-            ran_any = False
-
-            for reg in self._modules:
-                if self._shutdown:
-                    break
-
-                now = time.monotonic()
-                if not reg.restored:
-                    if reg.restore_failed:
-                        continue
-                    if reg.restore_retry_at is not None and now < reg.restore_retry_at:
-                        continue
-                    if not await self._restore_module(reg):
-                        continue
-                if reg.last_run is None or now - reg.last_run >= reg.interval_seconds:
-                    await self._run_module(reg)
-                    ran_any = True
-
-            # Emit heartbeat if any module ran, or a restore_state raised
-            if ran_any or self._status_changed:
+            silent_too_long = time.monotonic() - last_sent >= self.heartbeat_interval
+            can_run = any(not reg.restore_failed for reg in self._modules)
+            if self._status_changed or (silent_too_long and can_run):
                 self._status_changed = False
                 await self._emit_heartbeat()
-
-            # Sleep until next tick
-            elapsed = time.monotonic() - cycle_start
-            sleep_time = max(0, self.tick_interval - elapsed)
-            if sleep_time > 0 and not self._shutdown:
-                await asyncio.sleep(sleep_time)
+                last_sent = time.monotonic()
+            await asyncio.sleep(self.tick_interval)
 
     async def _save_and_heartbeat(self) -> None:
         await self._persist_all_state()
@@ -363,7 +407,7 @@ class ModuleRunner:
         answer (core unreachable after retries, a 5xx, a 404 from something
         that is not core's handler) says nothing about what core holds, so
         the module is left unrestored: it neither runs nor saves, since its
-        first save would overwrite the state core still has. The loop tries
+        first save would overwrite the state core still has. Its task tries
         again after ``restore_retry_seconds`` (or the module's interval, if
         shorter) and runs it as soon as it is restored [opensrm-zlkj].
         """
@@ -426,6 +470,7 @@ class ModuleRunner:
         """Run a single module's processing cycle."""
         name = reg.module.name
         start = time.monotonic()
+        reg.running_since = _utc_now()
 
         try:
             await reg.module.process_cycle()
@@ -435,12 +480,16 @@ class ModuleRunner:
         except Exception:
             logger.exception("cycle_failed", module=name)
             reg.record_failure()
+            self._status_changed = True
             reg.last_run = time.monotonic()
             return
+        finally:
+            reg.running_since = None
 
         duration_ms = int((time.monotonic() - start) * 1000)
         logger.info("cycle_complete", module=name, duration_ms=duration_ms)
         reg.record_success()
+        self._status_changed = True
 
         try:
             state = await reg.module.get_state()
@@ -468,22 +517,25 @@ class ModuleRunner:
                 logger.exception("shutdown_persist_failed", module=reg.module.name)
 
     async def _emit_heartbeat(self) -> None:
-        """Emit a single heartbeat to core.
+        """Emit a single heartbeat to core. One that cannot be sent is logged.
 
         ``modules`` names every registered module, as before; ``module_status``
         says, per module, whether it is restored, when a cycle last succeeded
-        and failed, and how many failures in a row it has had, so a module
-        that is failing or never ran no longer hides behind one that ran
-        [opensrm-mxb5].
+        and failed, how many failures in a row it has had, and since when a
+        cycle has been running, so a module that is failing, hanging or never
+        ran does not hide behind one that ran [opensrm-mxb5, opensrm-xko6].
         """
-        await self.client.heartbeat(
-            component="workers",
-            instance_id=self.instance_id,
-            state={
-                "modules": [r.module.name for r in self._modules],
-                "module_status": {r.module.name: r.status() for r in self._modules},
-            },
-        )
+        try:
+            await self.client.heartbeat(
+                component="workers",
+                instance_id=self.instance_id,
+                state={
+                    "modules": [r.module.name for r in self._modules],
+                    "module_status": {r.module.name: r.status() for r in self._modules},
+                },
+            )
+        except Exception as exc:  # noqa: BLE001 - as in _restore_module, some transport errors escape
+            logger.warning("heartbeat_failed", error=repr(exc))
 
     def _install_signal_handlers(self) -> None:
         """Install SIGTERM/SIGINT handlers for graceful shutdown."""

@@ -23,8 +23,8 @@ src/nthlayer_workers/
 
 `WorkerModule` Protocol (`name`, `restore_state`, `process_cycle`,
 `get_state`), `RegisteredModule` dataclass, `ModuleRunner(core_url,
-instance_id, tick_interval=1.0, injectable client, drain_timeout=10.0,
-final_save_timeout=10.0)`. `request_shutdown()` stops it as SIGTERM
+instance_id, tick_interval=1.0, heartbeat_interval=10.0, injectable client,
+drain_timeout=10.0, final_save_timeout=10.0)`. `request_shutdown()` stops it as SIGTERM
 does; a second call stops it at once, skipping the final save.
 
 `run()`:
@@ -45,26 +45,37 @@ does; a second call stops it at once, skipping the final save.
    (nothing saved yet). Any other failure (core unreachable, a 5xx, a 404
    that is not core's) leaves the module unrestored and logs
    `state_restore_deferred`: it is not run, and not saved per cycle or at
-   shutdown, since a save would overwrite the state core still holds. The
-   loop retries its restore every `restore_retry_seconds` (default 30, or
+   shutdown, since a save would overwrite the state core still holds. Its
+   task retries the restore every `restore_retry_seconds` (default 30, or
    the module's interval if shorter) and runs the module as soon as it is
-   restored [opensrm-zlkj]. A retry runs inline in the loop, so while core
-   is down each one holds the other modules for the client's own retries
-   and backoff. A `restore_state` that raises (`state_restore_failed`)
+   restored [opensrm-zlkj]. This first restore takes the modules in turn,
+   before any of them runs. A `restore_state` that raises (`state_restore_failed`)
    stops the module for the life of the process: it may hold part of the
    state, and a later restore need not clear that, so it is neither run,
    saved nor restored again, and the heartbeat reports
    `restore_failed: true` [opensrm-mxb5]. The operator fixes the saved
    state, or PUTs `{}` to `/component-state/{name}` for a fresh start, then
    restarts the worker.
-2. Interval loop — drives each module on its registered cadence. Every
-   module runs on the first tick, then each `interval_seconds`, whatever the
-   host's uptime [opensrm-8in7].
-3. Heartbeat only when ≥1 module ran in the tick, or a `restore_state`
-   raised. Its state carries `modules` (every registered name) and
+2. One task per module (`_module_loop`), each on its registered cadence, so
+   a slow cycle delays no other module and a module never overlaps itself
+   [opensrm-xko6]. Every module runs at once, then each `interval_seconds`,
+   whatever the host's uptime [opensrm-8in7]. They share one event loop, so a
+   blocking call in a cycle still holds them all. `_run_tasks` supervises: a
+   cycle's own errors stay in its task, and anything else a task raises (a
+   refused token on a restore retry, a stray `CancelledError`) cancels the
+   rest and ends `run()` with that error.
+3. Heartbeat, a task of its own: one per tick in which a cycle ended or a
+   `restore_state` raised, and one after `heartbeat_interval` without any
+   while some module can still run. Core calls a component degraded after 30s
+   of silence, which a process running only slow modules would otherwise
+   reach. One that cannot be sent is logged (`heartbeat_failed`). Its state
+   carries `modules` (every registered name) and
    `module_status`: per module, `restored`, `restore_failed`, `last_success` and `last_failure` (UTC ISO 8601, or null)
    and `consecutive_failures` (cycles that raised and restores that failed
-   in a row; a completed cycle resets it) [opensrm-mxb5].
+   in a row; a completed cycle resets it) [opensrm-mxb5], and
+   `running_since`, when the cycle in progress began (null between cycles). A
+   hung cycle does not stop the heartbeat, so an old `running_since` is what
+   shows it.
 4. SIGTERM / SIGINT shutdown → `persist_all_state` + final heartbeat,
    bounded even while core is unreachable [opensrm-c07l]: work still in
    flight `drain_timeout` seconds after the signal is cancelled, and the
@@ -91,7 +102,7 @@ Cycle failures are swallowed (runner continues).
 `nthlayer-workers serve` flags: `--core-url`, `--instance-id`,
 `--prometheus-url`, plus per-module intervals (collect, drift,
 topology, correlate, topology-drift, contract, measure, respond,
-outcome, retrospective), `--expiry-threshold-days=7`,
+outcome, retrospective), `--modules` (below), `--expiry-threshold-days=7`,
 `--min-resolution-age-hours=1`, `--retrospective-quiet-minutes=10`,
 `--retrospective-max-age-hours=24`, `--tempo-endpoint`.
 
@@ -109,18 +120,29 @@ unless `--allow-missing-evidence`; the most-spent fresh SLO decides; a stale
 SLO beside fresh ones makes the result at least WARNING. See
 `docs/upgrading-6.0.md`.
 
-Serve registers (and the intervals are tunable per the flags above):
+Serve registers the modules in `SERVE_MODULES` that `--modules` selects, all
+by default (the intervals are tunable per the flags above):
 
-- `ObserveCollectModule` (60s)
-- `ObserveDriftModule` (1800s)
-- `ObserveTopologyModule` (86400s)
-- `CorrelateSessionModule` (10s)
-- `CorrelateTopologyModule` (3600s)
-- `CorrelateContractModule` (3600s) [P3-D.2]
-- `MeasureModule` (60s) [P3-C.1]
-- `RespondModule` (30s) [P3-E.1]
-- `LearnOutcomeModule` (60s)
-- `LearnRetrospectiveModule` (30s) [P3-F.1]
+| `--modules` name | Class | Interval |
+|---|---|---|
+| `observe.collect` | `ObserveCollectModule` | 60s |
+| `observe.drift` | `ObserveDriftModule` | 1800s |
+| `observe.topology` | `ObserveTopologyModule` | 86400s |
+| `correlate.session` | `CorrelateSessionModule` | 10s |
+| `correlate.topology` | `CorrelateTopologyModule` | 3600s |
+| `correlate.contract` | `CorrelateContractModule` | 3600s |
+| `learn.outcome` | `LearnOutcomeModule` | 60s |
+| `learn.retrospective` | `LearnRetrospectiveModule` | 30s |
+| `measure` | `MeasureModule` | 60s |
+| `respond` | `RespondModule` | 30s |
+
+`--modules` [opensrm-xko6] takes these names, comma-separated, or a component
+(`observe`, `correlate`, `learn`) for all of its modules; an unknown name exits
+2, and a module not selected is not built. The name is the module's own
+(`component_state` key, logs, heartbeat) but for the session module, which
+keeps the name `correlate`: to `--modules` that is the component. Each module
+gets its own `CoreAPIClient`, because that client closes its connections when
+a call cannot connect, which fails every other call in flight on it.
 
 ## `observe/` — deterministic runtime infrastructure
 
@@ -1431,6 +1453,7 @@ Test layout broadly mirrors `src/` per-module:
 tests/
   test_runner.py                 # ModuleRunner tests
   test_core_identity.py          # opensrm-u9wc startup /whoami check
+  test_runner_tasks.py           # a task per module, heartbeat task [opensrm-xko6]
   test_runner_shutdown.py        # SIGTERM drain / final-save bounds [opensrm-c07l]
   release-smoke/                 # Walks every module via pkgutil,
                                  # asserts every __all__ resolves;

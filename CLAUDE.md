@@ -28,7 +28,9 @@ verdict chain, or make module composition impossible.
    inside `process_cycle()` that fires "every N seconds." If you need
    a different cadence, register a separate module at that cadence.
    This is why observe / correlate were both split into 3 modules at
-   P3-B.2 / P3-D.2.
+   P3-B.2 / P3-D.2. Each module runs in its own task on one shared event
+   loop [opensrm-xko6]: never block it (await I/O, or `asyncio.to_thread`),
+   and give a new module its own `CoreAPIClient`.
 
 3. **`component_state` is the only crash-recovery primitive.**
    `restore_state` accepts the prior persisted blob (or None when core
