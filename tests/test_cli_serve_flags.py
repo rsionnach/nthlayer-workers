@@ -18,10 +18,13 @@ class _RecordingRunner:
     def __init__(self, *args, **kwargs) -> None:
         self.modules: dict[str, object] = {}
         self.intervals: dict[str, float] = {}
+        self.client = kwargs["client"]
+        self.state_clients: dict[str, object] = {}
         _RecordingRunner.instances.append(self)
 
-    def register(self, module, interval_seconds) -> None:
+    def register(self, module, interval_seconds, client) -> None:
         self.modules[module.name] = module
+        self.state_clients[module.name] = client
         self.intervals[module.name] = interval_seconds
 
     async def run(self) -> None:
@@ -126,7 +129,11 @@ def test_each_module_has_its_own_core_client():
     """CoreAPIClient closes its connections when a call cannot connect, which
     fails every other call in flight on the same client. Modules now run at
     the same time, so they do not share one."""
-    modules = _serve().modules
+    runner = _serve()
 
-    clients = {id(module.client) for module in modules.values()}
-    assert len(clients) == len(modules) == len(_ALL_MODULES)
+    clients = {name: module.client for name, module in runner.modules.items()}
+    assert len({id(c) for c in clients.values()}) == len(clients) == len(_ALL_MODULES)
+    # The runner saves and restores each one's state through the same client,
+    # and keeps its own for the heartbeat.
+    assert all(runner.state_clients[name] is client for name, client in clients.items())
+    assert all(client is not runner.client for client in clients.values())

@@ -72,6 +72,8 @@ class RegisteredModule:
 
     module: WorkerModule
     interval_seconds: float
+    # Restores and saves this module's state; None is the runner's client.
+    client: CoreAPIClient | None = None
     # time.monotonic() of the last run; None until the first, which is due at
     # once. (A 0.0 start made the first run wait until the host's uptime
     # passed the interval: a day for topology on a fresh node [opensrm-8in7].)
@@ -170,7 +172,9 @@ class ModuleRunner:
     drain_timeout: float = 10.0
     final_save_timeout: float = 10.0
 
-    client: CoreAPIClient | None = None  # inject for testing; created lazily if None
+    # The startup check and the heartbeat, and the state of a module
+    # registered without a client. Inject for testing; created lazily if None.
+    client: CoreAPIClient | None = None
 
     _modules: list[RegisteredModule] = field(default_factory=list, init=False)
     _shutdown: bool = field(default=False, init=False)
@@ -184,16 +188,24 @@ class ModuleRunner:
     # Modules the final save must not save, with why.
     _unsaveable: dict[str, str] = field(default_factory=dict, init=False)
     # Set when a cycle ends or a restore_state raises: the next heartbeat tick
-    # sends one. A runner whose every module failed to restore sends that one
-    # and no more, and core marks it stale: the right signal for a worker
+    # sends one. A runner whose every module failed to restore sends no more
+    # once core has taken that one, and core marks it stale: the right signal for a worker
     # doing no work [opensrm-mxb5].
     _status_changed: bool = field(default=False, init=False)
 
-    def register(self, module: WorkerModule, interval_seconds: float) -> None:
-        """Register a module to run at the specified interval."""
+    def register(self, module: WorkerModule, interval_seconds: float,
+                 client: CoreAPIClient | None = None) -> None:
+        """Register a module to run at the specified interval.
+
+        Give each module a ``client`` of its own, the one it was built with.
+        When a call cannot connect, ``CoreAPIClient`` closes its connections,
+        which fails every other call in flight on it, and modules run and
+        save their state at the same time [opensrm-xko6].
+        """
         self._modules.append(RegisteredModule(
             module=module,
             interval_seconds=interval_seconds,
+            client=client,
         ))
         logger.info("module_registered", module=module.name, interval=interval_seconds)
 
@@ -377,15 +389,19 @@ class ModuleRunner:
             return reg.restore_retry_at is None or now >= reg.restore_retry_at
         return reg.last_run is None or now - reg.last_run >= reg.interval_seconds
 
+    def _state_client(self, reg: RegisteredModule) -> CoreAPIClient:
+        return reg.client if reg.client is not None else self.client
+
     async def _heartbeat_loop(self) -> None:
-        last_sent = time.monotonic()
+        last_tried = time.monotonic()
+        delivered = True
         while not self._shutdown:
-            silent_too_long = time.monotonic() - last_sent >= self.heartbeat_interval
+            silent_too_long = time.monotonic() - last_tried >= self.heartbeat_interval
             can_run = any(not reg.restore_failed for reg in self._modules)
-            if self._status_changed or (silent_too_long and can_run):
+            if self._status_changed or (silent_too_long and (can_run or not delivered)):
                 self._status_changed = False
-                await self._emit_heartbeat()
-                last_sent = time.monotonic()
+                delivered = await self._emit_heartbeat()
+                last_tried = time.monotonic()
             await asyncio.sleep(self.tick_interval)
 
     async def _save_and_heartbeat(self) -> None:
@@ -413,7 +429,7 @@ class ModuleRunner:
         """
         name = reg.module.name
         try:
-            result = await self.client.get_component_state(name)
+            result = await self._state_client(reg).get_component_state(name)
         except Exception as exc:
             # The client returns most failures, but some transport errors
             # (a connection reset mid-response, as a core restart causes)
@@ -493,7 +509,7 @@ class ModuleRunner:
 
         try:
             state = await reg.module.get_state()
-            result = await self.client.put_component_state(name, state)
+            result = await self._state_client(reg).put_component_state(name, state)
             if not result.ok:
                 _log_save_failure("state_persist_failed", name, result)
         except Exception:
@@ -510,14 +526,16 @@ class ModuleRunner:
                 continue
             try:
                 state = await reg.module.get_state()
-                result = await self.client.put_component_state(reg.module.name, state)
+                result = await self._state_client(reg).put_component_state(
+                    reg.module.name, state)
                 if not result.ok:
                     _log_save_failure("shutdown_persist_failed", reg.module.name, result)
             except Exception:
                 logger.exception("shutdown_persist_failed", module=reg.module.name)
 
-    async def _emit_heartbeat(self) -> None:
-        """Emit a single heartbeat to core. One that cannot be sent is logged.
+    async def _emit_heartbeat(self) -> bool:
+        """Emit a single heartbeat to core; False, and logged, when core did
+        not take it.
 
         ``modules`` names every registered module, as before; ``module_status``
         says, per module, whether it is restored, when a cycle last succeeded
@@ -526,7 +544,7 @@ class ModuleRunner:
         ran does not hide behind one that ran [opensrm-mxb5, opensrm-xko6].
         """
         try:
-            await self.client.heartbeat(
+            result = await self.client.heartbeat(
                 component="workers",
                 instance_id=self.instance_id,
                 state={
@@ -535,7 +553,11 @@ class ModuleRunner:
                 },
             )
         except Exception as exc:  # noqa: BLE001 - as in _restore_module, some transport errors escape
-            logger.warning("heartbeat_failed", error=repr(exc))
+            logger.warning("heartbeat_failed", status_code=None, error=repr(exc))
+            return False
+        if not result.ok:
+            logger.warning("heartbeat_failed", status_code=result.status_code, error=result.error)
+        return bool(result.ok)
 
     def _install_signal_handlers(self) -> None:
         """Install SIGTERM/SIGINT handlers for graceful shutdown."""

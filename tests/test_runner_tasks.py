@@ -21,6 +21,7 @@ from typing import Any
 import httpx
 import pytest
 from nthlayer_common.api_client import APIResult
+from structlog.testing import capture_logs
 
 from nthlayer_workers.runner import CoreAuthRefused, ModuleRunner
 
@@ -45,13 +46,15 @@ class _Core:
     token = "tkn"
 
     def __init__(self, restores: dict[str, list[Any]] | None = None,
-                 on_heartbeat: Callable[[int], Awaitable[None]] | None = None):
+                 on_heartbeat: Callable[[int], Awaitable[APIResult | None]] | None = None):
         self.restores = restores or {}
         self.on_heartbeat = on_heartbeat
+        self.asked_for: list[str] = []
         self.saved: list[str] = []
         self.heartbeats: list[dict[str, Any]] = []
 
     async def get_component_state(self, name: str) -> APIResult:
+        self.asked_for.append(name)
         queue = self.restores.get(name, [_NOT_FOUND])
         answer = queue.pop(0) if len(queue) > 1 else queue[0]
         if isinstance(answer, APIResult):
@@ -65,9 +68,10 @@ class _Core:
     async def heartbeat(self, *, component: str, instance_id: str,
                         state: dict[str, Any]) -> APIResult:
         self.heartbeats.append(state["module_status"])
+        answer = None
         if self.on_heartbeat is not None:
-            await self.on_heartbeat(len(self.heartbeats))
-        return _OK
+            answer = await self.on_heartbeat(len(self.heartbeats))
+        return answer or _OK
 
 
 class _Module:
@@ -160,6 +164,25 @@ class TestASlowModuleHoldsNoOther:
         module = _Module("a", longer_than_the_interval)
         await _run_until(_runner(_Core(), module), lambda: module.finished >= 3)
         assert module.most_at_once == 1
+
+
+class TestStateCallsUseTheModulesOwnClient:
+    """CoreAPIClient closes its connections when a call cannot connect, so a
+    client shared by modules saving at the same time loses their saves."""
+
+    async def test_each_module_restores_and_saves_through_the_client_it_registered(self):
+        shared, own_a, own_b = _Core(), _Core(), _Core()
+        a, b = _Module("a"), _Module("b")
+        runner = _runner(shared)
+        runner.register(a, interval_seconds=3600, client=own_a)
+        runner.register(b, interval_seconds=3600, client=own_b)
+        await _run_until(runner, lambda: a.finished == b.finished == 1)
+        # Restored, saved after the cycle, saved at shutdown.
+        assert (own_a.asked_for, own_a.saved) == (["a"], ["a", "a"])
+        assert (own_b.asked_for, own_b.saved) == (["b"], ["b", "b"])
+        assert (shared.asked_for, shared.saved) == ([], [])
+        # The heartbeat is the process's: the runner's client sends it.
+        assert shared.heartbeats and not own_a.heartbeats and not own_b.heartbeats
 
 
 class TestOneFailureStopsThemAll:
@@ -291,6 +314,28 @@ class TestHeartbeat:
         core = _Core(on_heartbeat=reset_the_first)
         await _run_until(_runner(core, module), lambda: len(core.heartbeats) >= 3)
         assert module.finished >= 2
+
+    @pytest.mark.parametrize("answer", [
+        _UNREACHABLE, APIResult(ok=False, status_code=503, error="http_503"),
+    ], ids=["unreachable", "503"])
+    async def test_one_core_did_not_take_is_logged_and_sent_again(self, answer):
+        # The only heartbeat this runner has to send: its one module will
+        # never run, so nothing else would report why.
+        async def refuse_the_first(count: int) -> APIResult | None:
+            return answer if count == 1 else None
+
+        module = _Module("a", restore_error=ValueError("cannot read the saved levels"))
+        core = _Core(on_heartbeat=refuse_the_first)
+        runner = _runner(core, module, heartbeat_interval=0.02)
+        with capture_logs() as logs:
+            task = asyncio.create_task(runner.run())
+            await asyncio.sleep(0.3)
+            sent = len(core.heartbeats)
+            runner.request_shutdown()
+            await asyncio.wait_for(task, BOUND)
+        assert sent == 2  # refused, then taken, then quiet
+        (event,) = [e for e in logs if e["event"] == "heartbeat_failed"]
+        assert (event["status_code"], event["error"]) == (answer.status_code, answer.error)
 
     async def test_an_idle_runner_still_reports_in(self):
         # `serve --modules observe.topology` runs once a day; core calls a

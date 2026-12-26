@@ -68,8 +68,8 @@ does; a second call stops it at once, skipping the final save.
    `restore_state` raised, and one after `heartbeat_interval` without any
    while some module can still run. Core calls a component degraded after 30s
    of silence, which a process running only slow modules would otherwise
-   reach. One that cannot be sent is logged (`heartbeat_failed`). Its state
-   carries `modules` (every registered name) and
+   reach. One core did not take is logged (`heartbeat_failed`) and sent again
+   after `heartbeat_interval`. Its state carries `modules` (every registered name) and
    `module_status`: per module, `restored`, `restore_failed`, `last_success` and `last_failure` (UTC ISO 8601, or null)
    and `consecutive_failures` (cycles that raised and restores that failed
    in a row; a completed cycle resets it) [opensrm-mxb5], and
@@ -141,8 +141,10 @@ by default (the intervals are tunable per the flags above):
 2, and a module not selected is not built. The name is the module's own
 (`component_state` key, logs, heartbeat) but for the session module, which
 keeps the name `correlate`: to `--modules` that is the component. Each module
-gets its own `CoreAPIClient`, because that client closes its connections when
-a call cannot connect, which fails every other call in flight on it.
+gets its own `CoreAPIClient`, for its cycles and for its state
+(`register(..., client=)`), because that client closes its connections when a
+call cannot connect, which fails every other call in flight on it. The runner's
+own client sends the startup check and the heartbeat.
 
 ## `observe/` — deterministic runtime infrastructure
 

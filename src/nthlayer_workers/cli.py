@@ -259,11 +259,12 @@ def main():
         )
         for name, (build, interval_arg) in SERVE_MODULES.items():
             if name in args.modules:
-                # A client each: when a call cannot connect, CoreAPIClient
-                # closes its connections, which fails every other call in
-                # flight on that client, and modules run at the same time.
-                client = CoreAPIClient(base_url=args.core_url)
-                runner.register(build(client, args), interval_seconds=getattr(args, interval_arg))
+                client = CoreAPIClient(base_url=args.core_url)  # see register()
+                runner.register(
+                    build(client, args),
+                    interval_seconds=getattr(args, interval_arg),
+                    client=client,
+                )
 
         from nthlayer_workers.runner import CoreAuthRefused
 
