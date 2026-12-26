@@ -362,23 +362,22 @@ class TestNtfyBackend:
         assert await backend.health_check() is False
 
     @pytest.mark.asyncio
-    async def test_send_includes_ack_action_when_required(self):
+    async def test_send_has_no_ack_action_even_when_required(self, monkeypatch):
+        # The Acknowledge action posted to an /ack route nothing serves
+        # [opensrm-rv30]; the old setting is ignored.
+        monkeypatch.setenv("NTHLAYER_WEBHOOK_URL", "https://nthlayer.example.com")
         mock_client = AsyncMock()
         mock_response = MagicMock()
         mock_response.json.return_value = {"id": "msg1"}
         mock_response.raise_for_status = MagicMock()
         mock_client.post.return_value = mock_response
 
-        backend = NtfyNotificationBackend(
-            server_url="https://ntfy.sh",
-            client=mock_client,
-            webhook_base_url="https://nthlayer.example.com",
-        )
-        await backend.send(_make_recipient(), _make_payload(requires_ack=True))
+        backend = NtfyNotificationBackend(server_url="https://ntfy.sh", client=mock_client)
+        result = await backend.send(_make_recipient(), _make_payload(requires_ack=True))
 
         headers = mock_client.post.call_args.kwargs.get("headers", {})
-        assert "Actions" in headers
-        assert "Acknowledge" in headers["Actions"]
+        assert "Actions" not in headers
+        assert result.delivered is True
 
     @pytest.mark.asyncio
     async def test_send_with_unknown_severity(self):

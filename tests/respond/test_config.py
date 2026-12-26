@@ -75,7 +75,7 @@ def test_approval_and_slack_config_defaults():
     config = RespondConfig()
     assert config.approval_timeout_seconds == 900
     assert config.slack_bot_token == ""
-    for gone in ("server_host", "server_port", "slack_signing_secret"):
+    for gone in ("server_host", "server_port", "slack_signing_secret", "webhook_base_url"):
         assert not hasattr(config, gone)
 
 

@@ -42,7 +42,6 @@ class RespondConfig:
     twilio_auth_token: str = ""
     twilio_from_number: str = ""
     pagerduty_routing_key: str = ""
-    webhook_base_url: str = "http://localhost:8090"
     # Worker mode (P3-E.1) — set by nthlayer-workers CLI from nthlayer.yaml,
     # not from respond.yaml. Defaults exist so legacy CLI construction is
     # unaffected.
@@ -121,5 +120,4 @@ def load_config(path: str) -> RespondConfig:
         twilio_auth_token=notifications.get("twilio", {}).get("auth_token", ""),
         twilio_from_number=notifications.get("twilio", {}).get("from_number", ""),
         pagerduty_routing_key=notifications.get("pagerduty", {}).get("routing_key", ""),
-        webhook_base_url=notifications.get("webhook", {}).get("public_url", "http://localhost:8090"),
     )
