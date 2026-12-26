@@ -87,8 +87,9 @@ class _Core:
         self.refuse_outcome_error = "refused"
         # Write the outcome but answer 500, once: an answer lost in transit.
         self.lose_outcome_answer_once = False
-        # Called once, inside the outcome write before its checks: a write by
-        # someone else landing between respond's read and its write.
+        # Called once, at the start of the outcome write, before its checks
+        # (core's one transaction): a write by someone else landing between
+        # respond's read and its write.
         self.before_outcome_write = None
 
     # -- writes the Bench makes ------------------------------------------
@@ -197,14 +198,14 @@ class _Core:
         self.log.append(f"outcome:{verdict_id}")
         if self.refuse_outcome_with is not None:
             return _refused(self.refuse_outcome_with, self.refuse_outcome_error)
+        if self.before_outcome_write is not None:
+            hook, self.before_outcome_write = self.before_outcome_write, None
+            hook()
         if verdict_id not in self.verdicts:
             return _refused(404, "not_found")
         child_id = body.get("id", f"out-{verdict_id}")
         if child_id in self.verdicts:
             return _refused(409, "duplicate")
-        if self.before_outcome_write is not None:
-            hook, self.before_outcome_write = self.before_outcome_write, None
-            hook()
         # Core's Store.record_outcome: after the duplicate check, an outcome
         # in effect other than pending is 422 outcome_not_open, no detail
         # (opensrm-c4f3).

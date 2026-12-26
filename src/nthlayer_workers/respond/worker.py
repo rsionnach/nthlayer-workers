@@ -1113,7 +1113,7 @@ class RespondModule:
                 error=current.error,
             )
             return
-        if await self._rejected_during_run(context, execution, current.data):
+        if await self._escalate_if_rejected_during_run(context, execution, current.data):
             return
         result = await self.client.resolve_outcome(remediation_id, {
             "outcome_status": "confirmed",
@@ -1127,8 +1127,9 @@ class RespondModule:
             execution["outcome"] = OUTCOME_WRITTEN
         elif result.status_code == 422 and result.error == "outcome_not_open":
             # The outcome in effect stopped being pending after the read
-            # above: an override (the reject won) or another outcome. Final
-            # either way; writing again would be refused every cycle.
+            # above: an override (the reject won) or another outcome. Both are
+            # final, since writing again would be refused every cycle; only a
+            # failed re-read leaves the write pending.
             again = await self.client.get_verdict(remediation_id)
             if not again.ok or not isinstance(again.data, dict):
                 # Left pending: next cycle's first read says which it was.
@@ -1138,7 +1139,7 @@ class RespondModule:
                     error=again.error,
                 )
                 return
-            if await self._rejected_during_run(context, execution, again.data):
+            if await self._escalate_if_rejected_during_run(context, execution, again.data):
                 return
             execution["outcome"] = OUTCOME_NOT_OPEN
             logger.warning(
@@ -1158,11 +1159,14 @@ class RespondModule:
                 error=result.error,
             )
 
-    async def _rejected_during_run(
+    async def _escalate_if_rejected_during_run(
         self, context: IncidentContext, execution: dict, verdict: dict,
     ) -> bool:
-        """Escalate, and say so, when ``verdict`` (the remediation verdict as
-        core reads it) was overridden while the action ran."""
+        """Escalate ``rejected_during_run`` when ``verdict`` (the remediation
+        verdict as core reads it) was overridden while the action ran.
+
+        Returns True when it escalated, False when the verdict is not
+        reversed."""
         derived = verdict.get("derived")
         if not (isinstance(derived, dict) and derived.get("reversed") is True):
             return False
