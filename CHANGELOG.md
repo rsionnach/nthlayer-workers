@@ -6,6 +6,14 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [8.0.1](https://github.com/rsionnach/nthlayer-workers/compare/v8.0.0...v8.0.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* an outcome core will not take is final · opensrm-7rrt ([06da7a0](https://github.com/rsionnach/nthlayer-workers/commit/06da7a082f62f2965206a54ea9bd29725df8734e))
+* drop notification paths the approval server left · opensrm-rv30 ([9096208](https://github.com/rsionnach/nthlayer-workers/commit/9096208b054f6ceb81f10cf68c7d3e9cf0f8552f))
+
 ## [8.0.0](https://github.com/rsionnach/nthlayer-workers/compare/v7.3.0...v8.0.0) (2026-12-25)
 
 
