@@ -86,6 +86,9 @@ class _Core:
         self.refuse_outcome_with: int | None = None
         # Write the outcome but answer 500, once: an answer lost in transit.
         self.lose_outcome_answer_once = False
+        # Called once, inside the outcome write before its checks: a write by
+        # someone else landing between respond's read and its write.
+        self.before_outcome_write = None
 
     # -- writes the Bench makes ------------------------------------------
     def add(self, verdict: dict) -> None:
@@ -104,6 +107,19 @@ class _Core:
                 {"kind": "outcome_of", "id": verdict_id, "target_kind": "verdict"},
             ],
             "outcome": {"status": "overridden"},
+        })
+
+    def settle(self, verdict_id: str, status: str, *, child_id: str) -> None:
+        """Another writer's outcome child, as POST /verdicts/{id}/outcome
+        writes it (``_outcome_child``)."""
+        self.add({
+            "id": child_id, "type": "outcome_resolution",
+            "created_at": datetime.now(UTC).isoformat(),
+            "parent_ids": [verdict_id],
+            "producer": {"system": "nthlayer-learn"},
+            "judgment": {"action": "custom"},
+            "relations": [{"kind": "outcome_of", "id": verdict_id, "target_kind": "verdict"}],
+            "outcome": {"status": status},
         })
 
     def approve(self, verdict_id: str, *, approval_id: str = "vrd-approval-1",
@@ -185,6 +201,14 @@ class _Core:
         child_id = body.get("id", f"out-{verdict_id}")
         if child_id in self.verdicts:
             return _refused(409, "duplicate")
+        if self.before_outcome_write is not None:
+            hook, self.before_outcome_write = self.before_outcome_write, None
+            hook()
+        # Core's Store.record_outcome: after the duplicate check, an outcome
+        # in effect other than pending is 422 outcome_not_open, no detail
+        # (opensrm-c4f3).
+        if (self._derived(verdict_id).get("outcome") or {}).get("status", "pending") != "pending":
+            return _refused(422, "outcome_not_open")
         lose = self.lose_outcome_answer_once
         self.lose_outcome_answer_once = False
         self.add({
@@ -706,6 +730,44 @@ async def test_a_reject_during_the_run_is_not_overwritten():
     assert [c["id"] for c in _outcome_children(core)] == [f"override-{REM}"]
     await module.process_cycle()
     assert handler.calls == [TARGET]
+
+
+async def test_a_reject_between_the_read_and_the_outcome_write_escalates():
+    # The override lands after respond read the verdict as pending, so core
+    # refuses the outcome 422 outcome_not_open [opensrm-7rrt].
+    core = _Core()
+    module, handler = _module(core)
+    context = _waiting(core, module)
+    core.approve(REM)
+    core.before_outcome_write = lambda: core.override(REM)
+    await module.process_cycle()
+    assert handler.calls == [TARGET]
+    assert context.state == IncidentState.ESCALATED
+    assert context.metadata[APPROVAL_DECISION]["reason"] == "rejected_during_run"
+    assert context.metadata[APPROVAL_EXECUTION]["outcome"] == "rejected_during_run"
+    assert [c["id"] for c in _outcome_children(core)] == [f"override-{REM}"]
+
+
+async def test_another_outcome_in_effect_ends_the_outcome_write():
+    # Another writer settled the remediation verdict after respond's read:
+    # core refuses 422 outcome_not_open, which is final, not a retry
+    # [opensrm-7rrt].
+    core = _Core()
+    module, handler = _module(core)
+    context = _waiting(core, module)
+    core.approve(REM)
+    core.before_outcome_write = lambda: core.settle(REM, "refuted", child_id="out-learn")
+    with capture_logs() as logs:
+        await module.process_cycle()
+        await module.process_cycle()
+    assert handler.calls == [TARGET]
+    assert context.state == IncidentState.RESOLVED
+    assert context.metadata[APPROVAL_EXECUTION]["outcome"] == "not_open"
+    assert core.log.count(f"outcome:{REM}") == 1
+    (event,) = [e for e in logs if e["event"] == "respond_approval_outcome_not_open"]
+    assert event["verdict_id"] == REM
+    assert [e for e in logs if e["event"] == "respond_approval_outcome_write_failed"] == []
+    assert (await core.get_verdict(REM)).data["outcome"]["status"] == "refuted"
 
 
 async def test_a_pending_outcome_write_survives_terminal_retention():

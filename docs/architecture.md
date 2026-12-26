@@ -902,7 +902,10 @@ with execution state `unverified`. Success resolves
 the incident, submits a remediation verdict under the approval (custom
 `approved_action`, not `proposed_action`) and confirms the remediation
 verdict's outcome via `POST /verdicts/{id}/outcome` (retried each cycle
-until written; 409 = already written). Failure escalates and leaves the
+until written; 409 = already written; 422 `outcome_not_open` is final:
+an override that landed since the read escalates `rejected_during_run`,
+another outcome in effect is left as it is, execution outcome `not_open`,
+opensrm-7rrt). Failure escalates and leaves the
 outcome pending. A restored `started` marker escalates without rerunning.
 Cooldowns live in `_cooldowns`, persisted as `cooldowns` in the state.
 `_resolve_cases_of_resolved_incidents` resolves, in core

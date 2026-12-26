@@ -131,13 +131,16 @@ APPROVAL_SEEN_DISABLED = "approval_seen_while_disabled"
 # The unstamped approval ids last logged, so each set is logged once.
 APPROVAL_UNSTAMPED_SEEN = "approval_unstamped_seen"
 # The remediation verdict's outcome after a successful run, written through
-# POST /verdicts/{id}/outcome: written, pending (try again next cycle), or
-# target_missing (core no longer holds the verdict).
+# POST /verdicts/{id}/outcome: written, pending (try again next cycle),
+# target_missing (core no longer holds the verdict), or not_open (below).
 OUTCOME_WRITTEN = "written"
 OUTCOME_PENDING = "pending"
 OUTCOME_TARGET_MISSING = "target_missing"
 # Not written: the remediation verdict was overridden while the action ran.
 OUTCOME_REJECTED_DURING_RUN = "rejected_during_run"
+# Not written: another outcome is already in effect (core's 422
+# outcome_not_open), so this one could not replace it [opensrm-7rrt].
+OUTCOME_NOT_OPEN = "not_open"
 
 # Operator switch for running approved actions, read once at construction.
 # Default off: an approved proposal then waits, as it did before.
@@ -1107,14 +1110,7 @@ class RespondModule:
                 error=current.error,
             )
             return
-        derived = current.data.get("derived")
-        if isinstance(derived, dict) and derived.get("reversed") is True:
-            execution["outcome"] = OUTCOME_REJECTED_DURING_RUN
-            await self._escalate_approval(
-                context, "rejected_during_run", detail=execution.get("detail"),
-                approval_id=execution.get("approval_id"),
-                approved_by=execution.get("approved_by"),
-            )
+        if await self._rejected_during_run(context, execution, current.data):
             return
         result = await self.client.resolve_outcome(remediation_id, {
             "outcome_status": "confirmed",
@@ -1126,6 +1122,20 @@ class RespondModule:
         })
         if result.ok or result.status_code == 409:
             execution["outcome"] = OUTCOME_WRITTEN
+        elif result.status_code == 422 and result.error == "outcome_not_open":
+            # The outcome in effect stopped being pending after the read
+            # above: an override (the reject won) or another outcome. Final
+            # either way; writing again would be refused every cycle.
+            again = await self.client.get_verdict(remediation_id)
+            if again.ok and isinstance(again.data, dict) and await self._rejected_during_run(
+                context, execution, again.data,
+            ):
+                return
+            execution["outcome"] = OUTCOME_NOT_OPEN
+            logger.warning(
+                "respond_approval_outcome_not_open", incident_id=context.id,
+                verdict_id=remediation_id,
+            )
         elif result.status_code == 404:
             execution["outcome"] = OUTCOME_TARGET_MISSING
             logger.warning(
@@ -1138,6 +1148,22 @@ class RespondModule:
                 verdict_id=remediation_id, status_code=result.status_code,
                 error=result.error,
             )
+
+    async def _rejected_during_run(
+        self, context: IncidentContext, execution: dict, verdict: dict,
+    ) -> bool:
+        """Escalate, and say so, when ``verdict`` (the remediation verdict as
+        core reads it) was overridden while the action ran."""
+        derived = verdict.get("derived")
+        if not (isinstance(derived, dict) and derived.get("reversed") is True):
+            return False
+        execution["outcome"] = OUTCOME_REJECTED_DURING_RUN
+        await self._escalate_approval(
+            context, "rejected_during_run", detail=execution.get("detail"),
+            approval_id=execution.get("approval_id"),
+            approved_by=execution.get("approved_by"),
+        )
+        return True
 
     async def _escalate_approval(
         self,
