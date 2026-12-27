@@ -6,6 +6,18 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [8.1.0](https://github.com/rsionnach/nthlayer-workers/compare/v8.0.1...v8.1.0) (2026-12-27)
+
+
+### Features
+
+* each module runs in its own task; serve --modules · opensrm-xko6 ([8061920](https://github.com/rsionnach/nthlayer-workers/commit/80619209fd6bb73b92d2ea2591da93d205996cf1))
+
+
+### Documentation
+
+* 8.1 upgrade note and the advisory notes [opensrm-xko6] ([07a9e81](https://github.com/rsionnach/nthlayer-workers/commit/07a9e816e1aaf717fee24815291470b50c3c54d9))
+
 ## [8.0.1](https://github.com/rsionnach/nthlayer-workers/compare/v8.0.0...v8.0.1) (2026-12-26)
 
 
