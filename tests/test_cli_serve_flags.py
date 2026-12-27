@@ -80,6 +80,7 @@ _ALL_MODULES = {
     "correlate", "correlate.topology", "correlate.contract",
     "learn.outcome", "learn.retrospective", "measure", "respond",
 }
+assert sorted(_ALL_MODULES)  # parametrized over below: empty would test nothing
 
 
 def test_every_module_runs_by_default():
