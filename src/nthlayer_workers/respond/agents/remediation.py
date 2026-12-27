@@ -195,8 +195,10 @@ class RemediationAgent(AgentBase):
     async def _stored_result(self, verdict_id: str) -> RemediationResult:
         result = await super()._stored_result(verdict_id)
         # Whoever stored the proposal may have run it already, so it is not
-        # run again without a person.
-        result.requires_human_approval = True
+        # run again without a person. With no action there is nothing to
+        # approve, and the incident goes on as it would have.
+        if result.proposed_action:
+            result.requires_human_approval = True
         return result
 
     def _build_metadata(self, result: RemediationResult) -> dict:

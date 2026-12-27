@@ -400,7 +400,8 @@ def verdict_to_event(verdict: dict) -> SitRepEvent:
         timestamp=verdict.get("created_at", datetime.now(UTC).isoformat()),
         source=f"verdict:{verdict.get('type', 'unknown')}",
         type=EventType.QUALITY_SCORE if verdict.get("type") == "quality_breach" else EventType.VERDICT,
-        service=verdict.get("service") or "unknown",  # core stores a null one
+        # core stores a null one; respond's open_from_breach reads it the same
+        service=verdict.get("service") or (verdict.get("subject") or {}).get("service") or "unknown",
         environment=verdict.get("environment") or "production",
         severity=_severity_from_verdict(verdict),
         payload=verdict,

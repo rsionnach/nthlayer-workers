@@ -22,9 +22,9 @@ from nthlayer_workers.respond.types import (
 
 def _make_incident_id(service: str, trigger_id: str) -> str:
     """``INC-<SERVICE>-<hex>``, the same whenever ``trigger_id`` opens it:
-    from a snapshot, from the fallback, or again after a takeover. The hex
-    leaves the service out, as a snapshot and its breach may name different
-    ones."""
+    from a snapshot, from the fallback, or again after a takeover. Correlate
+    reads a breach's service as ``open_from_breach`` does, so both paths name
+    the same one."""
     return derived_id(f"INC-{service.upper().replace('/', '-')}", trigger_id)
 
 
@@ -157,7 +157,7 @@ def open_from_breach(
     reference. Appropriate, since the fallback only fires when correlate is
     degraded.
     """
-    service = breach.get("service") or breach.get("subject", {}).get("service") or "unknown"
+    service = breach.get("service") or (breach.get("subject") or {}).get("service") or "unknown"
     now = datetime.now(UTC).isoformat()
 
     metadata: dict = {

@@ -15,6 +15,8 @@ from unittest.mock import AsyncMock
 import pytest
 from nthlayer_common.verdicts import create as verdict_create
 
+from nthlayer_workers.correlate.session import CorrelationDomain, SessionWindow
+from nthlayer_workers.correlate.worker import CorrelateSessionModule, verdict_to_event
 from nthlayer_workers.respond.config import RespondConfig
 from nthlayer_workers.respond.context_store import result_from_dict
 from nthlayer_workers.respond.safe_actions.registry import SafeAction, SafeActionRegistry
@@ -174,6 +176,21 @@ async def test_an_action_the_first_worker_ran_is_not_run_again():
     assert _incident(modules[1]).remediation.executed is False
 
 
+async def test_a_stored_remediation_with_no_action_waits_for_nobody():
+    """There is nothing to approve or reject, so waiting would never end."""
+    core = _SharedCore()
+    modules = []
+    for tag in ("first", "second"):
+        answers = _answers(tag)
+        answers[AgentRole.REMEDIATION].update(
+            proposed_action=None, target=None, requires_human_approval=False)
+        modules.append(_worker(core, answers))
+        await modules[-1].process_cycle()
+    first, second = (_incident(m) for m in modules)
+    assert second.remediation == first.remediation
+    assert second.state == first.state == IncidentState.RESOLVED
+
+
 @pytest.mark.parametrize("role", [
     AgentRole.TRIAGE, AgentRole.INVESTIGATION, AgentRole.COMMUNICATION, AgentRole.REMEDIATION,
 ])
@@ -329,6 +346,21 @@ def test_an_incident_has_one_id_from_either_trigger():
     assert open_from_breach(BREACH, config).id == from_snapshot.id
     other = {**SNAPSHOT, "data": {**SNAPSHOT["data"], "parent_ids": ["vrd-breach-2"]}}
     assert open_from_snapshot(other, config).id != from_snapshot.id
+
+
+@pytest.mark.parametrize("breach", [
+    BREACH, {**BREACH, "service": None}, {**BREACH, "service": None, "subject": None},
+])
+async def test_the_fallback_and_correlates_snapshot_name_one_service(breach):
+    event = verdict_to_event(breach)
+    client = AsyncMock()
+    client.get_changes = AsyncMock(return_value=_ok([]))
+    client.get_manifest = AsyncMock(return_value=_refused(404, "not_found"))
+    window = SessionWindow(domain=CorrelationDomain(event.service, event.environment))
+    window.events = [event]
+    snapshot = await CorrelateSessionModule(client=client)._build_snapshot(window)
+    config = RespondConfig()
+    assert open_from_snapshot(snapshot, config).id == open_from_breach(breach, config).id
 
 
 def test_a_snapshot_without_breaches_gives_its_own_id():
