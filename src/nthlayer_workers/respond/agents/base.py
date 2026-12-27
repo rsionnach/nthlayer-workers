@@ -162,7 +162,8 @@ class AgentBase(ABC):
     # ------------------------------------------------------------------ #
 
     async def _emit_verdict(self, *args: Any, **kwargs: Any) -> Verdict:
-        """``_submit_verdict`` for a caller that has no use for the outcome."""
+        """``_submit_verdict``, with its arguments, for a caller that does not
+        need to know whether core already held the verdict."""
         verdict, _ = await self._submit_verdict(*args, **kwargs)
         return verdict
 
@@ -269,12 +270,17 @@ class AgentBase(ABC):
 
     async def _stored_result(self, verdict_id: str) -> Any:
         """The result in the verdict core kept for this step. Raises
-        StoredVerdictUnreadable when core cannot be read, and anything else
-        (a degraded verdict, so a person) when the verdict holds no result."""
+        StoredVerdictUnreadable when core cannot be read: the step waits. Any
+        other error, such as a verdict with no result, makes ``execute`` write
+        a degraded verdict, so a person takes over."""
         read = await self._client.get_verdict(verdict_id)
         if not read.ok:
             raise StoredVerdictUnreadable(f"{verdict_id}: {read.status_code} {read.error}")
-        return result_from_dict(self.role, read.data["metadata"]["custom"]["result"])
+        try:
+            stored = read.data["metadata"]["custom"]["result"]
+        except (KeyError, TypeError) as exc:
+            raise ValueError(f"stored verdict {verdict_id} holds no result") from exc
+        return result_from_dict(self.role, stored)
 
     def _write_decision_verdict(
         self,

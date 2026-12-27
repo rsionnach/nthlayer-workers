@@ -294,8 +294,9 @@ class RespondModule:
 
     **Single-instance contract (v1.5):** RespondModule does NOT acquire a lease
     on triggers or incidents. Two RespondModule instances polling the same core
-    will both ingest the same snapshots/breaches and open duplicate incidents
-    (different INC-... ids, identical trigger_verdict_ids). v1.5 deployments
+    will both ingest the same snapshots/breaches and drive the same incidents
+    (the ids are derived, so they match [opensrm-vsgd]): each repeats the
+    other's work and overwrites its saved state. v1.5 deployments
     must run exactly one workers process per core. Multi-instance HA is a v2
     concern (see spec "Out of P3-E.1 scope" — case-API integration covers
     lease-based ownership for incidents).

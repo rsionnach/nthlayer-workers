@@ -912,7 +912,9 @@ in 8.0.0 [opensrm-1knc.1]: an approval is an operator's verdict in core
 (`approval.py`), and `docs/upgrading-8.0.md` says what to do instead.
 
 `verdict_submission.py` — P3-E.1:
-`submit_verdict_to_core(client, verdict, *, deployment_id) -> bool`.
+`submit_verdict_to_core(client, verdict, *, deployment_id) -> Submission`:
+`STORED`, `ALREADY_STORED` (409: core holds another verdict under the id) or
+`FAILED`. All three are truthy, so compare, never test the value.
 Calls `to_dict(verdict)` before `wrap_verdict` — serialises Verdict
 dataclass to wire-canonical dict (id / type / created_at field
 names). Wraps in CloudEvents envelope via
@@ -935,7 +937,7 @@ unstamped one does not count and logs `respond_approval_unstamped`,
 opensrm-95ni), reject wins, an outcome other than
 pending → escalate). Reject escalates and writes nothing. Approve runs the
 action only with `RESPOND_APPROVED_ACTIONS` on: refused (escalate) for no
-action, an unknown action, a `stub` binding or a running cooldown; else
+action, an action other than the one held (`proposal_differs`), an unknown action, a `stub` binding or a running cooldown; else
 marker to core (`put_component_state`), re-read, handler (with the
 approval id as `idempotency_key`, sent as the `Idempotency-Key` header).
 Success means the call succeeded AND its verify check passed (`verified`

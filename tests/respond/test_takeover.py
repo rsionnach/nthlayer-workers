@@ -284,8 +284,8 @@ async def test_two_incidents_do_not_share_verdict_ids():
     assert not set(one.verdict_chain) & set(two.verdict_chain)
 
 
-async def _approval_id(core, *, incident="INC-1", approval="vrd-approval-1", action="escalate",
-                       chain=()):
+async def _record_approval_result(core, *, incident="INC-1", approval="vrd-approval-1",
+                                  action="escalate", chain=()):
     module = _worker(core, _answers("first"))
     context = open_from_breach(BREACH, RespondConfig())
     context.id = incident
@@ -300,24 +300,24 @@ async def _approval_id(core, *, incident="INC-1", approval="vrd-approval-1", act
 
 async def test_what_an_approval_led_to_is_recorded_once():
     core = _SharedCore()
-    first = await _approval_id(core)
+    first = await _record_approval_result(core)
     assert re.fullmatch(r"vrd-[0-9a-f]{16}", first)
-    assert await _approval_id(core) == first
+    assert await _record_approval_result(core) == first
     assert list(core.verdicts) == [first]
     assert all("site-7" in source for source in core.sources)
-    others = [await _approval_id(core, incident="INC-2"),
-              await _approval_id(core, approval="vrd-approval-2"),
-              await _approval_id(core, action="approve")]
+    others = [await _record_approval_result(core, incident="INC-2"),
+              await _record_approval_result(core, approval="vrd-approval-2"),
+              await _record_approval_result(core, action="approve")]
     assert len({first, *others}) == 4
 
 
 async def test_without_an_approval_the_remediation_verdict_sets_the_id():
     core = _SharedCore()
-    first = await _approval_id(core, approval=None, chain=["vrd-triage", "vrd-rem-1"])
-    assert await _approval_id(core, approval=None, chain=["vrd-triage", "vrd-rem-1"]) == first
+    first = await _record_approval_result(core, approval=None, chain=["vrd-triage", "vrd-rem-1"])
+    assert await _record_approval_result(core, approval=None, chain=["vrd-triage", "vrd-rem-1"]) == first
     assert list(core.verdicts) == [first]
     assert core.verdicts[first]["parent_ids"] == ["vrd-rem-1"]
-    assert await _approval_id(core, approval=None, chain=["vrd-triage", "vrd-rem-2"]) != first
+    assert await _record_approval_result(core, approval=None, chain=["vrd-triage", "vrd-rem-2"]) != first
 
 
 @pytest.mark.parametrize(("reply", "expected"), [

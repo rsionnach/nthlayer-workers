@@ -333,7 +333,9 @@ class Coordinator:
 
             # Execute step (P3-E.1: bounded by step_timeout_seconds when set on config)
             timeout = self._step_timeout()
-            communication = copy.deepcopy(context.communication)
+            # The communication agent adds to the updates it finds, so a step
+            # that has to run again must start from the ones it had.
+            communication_before = copy.deepcopy(context.communication)
             try:
                 if len(step_roles) == 1:
                     coro = self._run_serial_step(context, step_roles[0])
@@ -345,9 +347,7 @@ class Coordinator:
                     await coro
             except StoredVerdictUnreadable as exc:
                 logger.warning("step_waits_for_stored_verdict", incident=context.id, error=str(exc))
-                # This step runs again next cycle, and communication adds to
-                # the updates it finds.
-                context.communication = communication
+                context.communication = communication_before
                 return context
             except TimeoutError:
                 step_label = (

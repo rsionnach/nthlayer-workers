@@ -19,9 +19,9 @@ def derived_id(prefix: str, *inputs: str) -> str:
 
 
 def verdict_service(verdict: dict) -> str:
-    """The service a verdict names, read one way by correlate and by
-    respond's fallback, as the incident's id holds it. Core stores a null
-    ``service``, and a ``subject`` of any shape."""
+    """The service a verdict names. An incident's id holds the service, so
+    correlate and respond's fallback must agree on it to reach the same id.
+    Core stores a null ``service``, and a ``subject`` of any shape."""
     subject = verdict.get("subject")
     named = subject.get("service") if isinstance(subject, dict) else None
     return verdict.get("service") or named or "unknown"

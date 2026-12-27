@@ -311,11 +311,7 @@ class CorrelateSessionModule:
         # incident's id from, does not depend on the order they were read in.
         events = sorted(window.events, key=_by_time)
         trigger_verdict_ids = [e.id for e in events if e.type == EventType.QUALITY_SCORE]
-        # What the id comes from. A window read again may hold newer events:
-        # core keeps the stored snapshot if the first breach is the same, and
-        # takes this one if the breach is new [opensrm-vsgd].
-        first = next((e for kind in (EventType.QUALITY_SCORE, EventType.METRIC_BREACH)
-                      for e in events if e.type == kind), events[0])
+        first = _id_event(events)
 
         snapshot_data = {
             "domain": {
@@ -454,6 +450,21 @@ def _count_by_type(events: list[SitRepEvent]) -> dict[str, int]:
     for e in events:
         counts[e.type.value] = counts.get(e.type.value, 0) + 1
     return counts
+
+
+def _id_event(events: list[SitRepEvent]) -> SitRepEvent:
+    """The event a snapshot's id comes from: the first quality breach, else
+    the first infrastructure breach, else the first event. ``events`` is
+    earliest first.
+
+    A window read again may hold newer events. While this event is the same,
+    so is the id, and core keeps the snapshot it has [opensrm-vsgd].
+    """
+    for kind in (EventType.QUALITY_SCORE, EventType.METRIC_BREACH):
+        for event in events:
+            if event.type == kind:
+                return event
+    return events[0]
 
 
 def _by_time(event: SitRepEvent) -> tuple[datetime, str]:

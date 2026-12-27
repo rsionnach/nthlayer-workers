@@ -35,15 +35,15 @@ def open_from_snapshot(
 ) -> IncidentContext:
     """Build IncidentContext from a correlation_snapshot assessment.
 
-    ``covered`` are triggers that already have an incident. The id comes from
-    the first breach not among them, so that a snapshot the fallback opened
-    only in part does not take that incident's id.
-
     Primary trigger path — rich context from correlate's snapshot output.
     The optional ``tiers`` mapping (service -> tier) is supplied by the
     worker after fetching manifests from core; without it the triage agent
     would see a hardcoded ``"standard"`` tier for every service, which would
     distort severity derivation for critical services.
+
+    ``covered`` are triggers that already have an incident. The id comes from
+    the first breach not among them, so that a snapshot the fallback opened
+    only in part does not take that incident's id.
     """
     data = snap.get("data") or {}
     domain = data.get("domain") or {}
