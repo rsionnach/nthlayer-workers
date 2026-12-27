@@ -543,6 +543,8 @@ async def test_approved_action_runs_once_and_confirms_the_outcome():
     assert run["parent_ids"] == ["vrd-approval-1"]
     assert run["judgment"]["action"] == "approve"
     assert "proposed_action" not in run["metadata"]["custom"]
+    assert run["metadata"]["custom"]["approved_action"] == ACTION
+    assert run["metadata"]["custom"]["target"] == TARGET
     assert run["metadata"]["custom"]["approved_by"] == "operator-1"
     # The cooldown is in the state core will hold.
     assert TARGET in (await module.get_state())["cooldowns"][ACTION]
@@ -976,6 +978,20 @@ async def test_unknown_action_escalates():
     assert context.state == IncidentState.ESCALATED
     assert context.metadata[APPROVAL_DECISION]["reason"] == "unknown_action"
     assert handler.calls == []
+    custom = core.verdicts[context.verdict_chain[-1]]["metadata"]["custom"]
+    assert (custom["approved_action"], custom["target"]) == ("not_in_registry", TARGET)
+
+
+async def test_an_escalation_without_a_remediation_names_no_action():
+    core = _Core()
+    module, _ = _module(core)
+    context = _waiting(core, module)
+    context.remediation = None
+    core.settle(REM, "confirmed", child_id="out-1")
+    await module.process_cycle()
+    assert context.state == IncidentState.ESCALATED
+    custom = core.verdicts[context.verdict_chain[-1]]["metadata"]["custom"]
+    assert (custom["approved_action"], custom["target"]) == (None, None)
 
 
 @pytest.mark.parametrize(("approved", "reason"), [

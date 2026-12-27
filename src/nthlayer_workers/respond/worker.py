@@ -1238,9 +1238,8 @@ class RespondModule:
         # incident escalated, not waiting to be acted on again.
         self._leave_approval(context, IncidentState.ESCALATED)
         remediation = context.remediation
-        if approved is None and remediation is not None:
-            approved = (remediation.proposed_action, remediation.target)
-        action, target = approved or (None, None)
+        held = (remediation.proposed_action, remediation.target) if remediation else (None, None)
+        action, target = approved or held
         await self._emit_approval_verdict(
             context, judgment_action="escalate", confidence=0.0,
             summary=_escalation_summary(reason, action, target),

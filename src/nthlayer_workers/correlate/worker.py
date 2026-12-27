@@ -27,7 +27,7 @@ from nthlayer_workers.correlate.session import (
 )
 from nthlayer_workers.correlate.timestamps import parse_aware
 from nthlayer_workers.correlate.types import EventType, SitRepEvent
-from nthlayer_workers.derived_ids import derived_id
+from nthlayer_workers.derived_ids import derived_id, verdict_service
 from nthlayer_workers.late_events import LATE_SECONDS
 
 logger = structlog.get_logger()
@@ -400,8 +400,7 @@ def verdict_to_event(verdict: dict) -> SitRepEvent:
         timestamp=verdict.get("created_at", datetime.now(UTC).isoformat()),
         source=f"verdict:{verdict.get('type', 'unknown')}",
         type=EventType.QUALITY_SCORE if verdict.get("type") == "quality_breach" else EventType.VERDICT,
-        # core stores a null one; respond's open_from_breach reads it the same
-        service=verdict.get("service") or (verdict.get("subject") or {}).get("service") or "unknown",
+        service=verdict_service(verdict),
         environment=verdict.get("environment") or "production",
         severity=_severity_from_verdict(verdict),
         payload=verdict,

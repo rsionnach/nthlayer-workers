@@ -13,7 +13,7 @@ from nthlayer_workers.correlate.worker import (
     assessment_to_event,
     verdict_to_event,
 )
-from nthlayer_workers.derived_ids import derived_id
+from nthlayer_workers.derived_ids import derived_id, verdict_service
 
 
 def test_same_inputs_same_id():
@@ -28,6 +28,17 @@ def test_same_inputs_same_id():
 ])
 def test_other_inputs_other_id(other):
     assert derived_id("vrd", *other) != derived_id("vrd", "INC-1", "triage")
+
+
+@pytest.mark.parametrize(("verdict", "service"), [
+    ({"service": "checkout", "subject": {"service": "search"}}, "checkout"),
+    ({"service": None, "subject": {"service": "search"}}, "search"),
+    ({"service": None, "subject": {"service": None}}, "unknown"),
+    ({"service": None, "subject": "search"}, "unknown"),
+    ({}, "unknown"),
+])
+def test_the_service_a_verdict_names(verdict, service):
+    assert verdict_service(verdict) == service
 
 
 def _breach(breach_id: str, created_at: str, *, verdict_type: str = "quality_breach"):
@@ -102,7 +113,7 @@ async def test_without_a_breach_the_earliest_event_sets_the_id():
     assert both["id"] != (await _snapshot(late))["id"]
 
 
-async def test_snapshot_id_differs_by_first_breach_service_and_environment():
+async def test_snapshot_id_differs_by_first_verdict_service_and_environment():
     ids = {
         (await _snapshot(_breach(*_A)))["id"],
         (await _snapshot(_breach(*_B)))["id"],

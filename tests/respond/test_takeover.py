@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from unittest.mock import AsyncMock
 
 import pytest
@@ -126,6 +127,7 @@ async def test_a_takeover_writes_nothing_twice_and_goes_on_from_the_stored_answe
     stored = copy.deepcopy(core.verdicts)
     # triage, then investigation and communication, then remediation
     assert len(stored) == 4
+    assert all(re.fullmatch(r"vrd-[0-9a-f]{16}", i) for i in stored)
     assert all("site-7" in source for source in core.sources)
     (proposal,) = [v for v in stored.values() if v["type"] == "remediation"]
     custom = proposal["metadata"]["custom"]
@@ -296,6 +298,7 @@ async def _approval_id(core, *, incident="INC-1", approval="vrd-approval-1", act
 async def test_what_an_approval_led_to_is_recorded_once():
     core = _SharedCore()
     first = await _approval_id(core)
+    assert re.fullmatch(r"vrd-[0-9a-f]{16}", first)
     assert await _approval_id(core) == first
     assert list(core.verdicts) == [first]
     assert all("site-7" in source for source in core.sources)
@@ -350,6 +353,7 @@ def test_an_incident_has_one_id_from_either_trigger():
 
 @pytest.mark.parametrize("breach", [
     BREACH, {**BREACH, "service": None}, {**BREACH, "service": None, "subject": None},
+    {**BREACH, "service": None, "subject": "fraud-detect"},
 ])
 async def test_the_fallback_and_correlates_snapshot_name_one_service(breach):
     event = verdict_to_event(breach)

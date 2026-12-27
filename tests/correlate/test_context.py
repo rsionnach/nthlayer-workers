@@ -179,7 +179,7 @@ def test_only_breaches_on_the_manifest_service_count():
     assert items == []
 
 
-def test_a_ref_form_breach_service_matches_the_bare_manifest_name():
+def test_a_ref_form_verdict_service_matches_the_bare_manifest_name():
     breach = dict(_breaches("availability")[0], service="component:default/checkout")
     items = resolve_context(_manifest(ownership={"runbook": RUNBOOK}), [breach])
     assert [i["applies_to"]["service"] for i in items] == ["checkout", "checkout"]
