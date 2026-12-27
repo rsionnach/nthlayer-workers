@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, TypedDict
 import structlog
 from nthlayer_common.api_client import APIResult, CoreAPIClient
 
+from nthlayer_workers.late_events import read_again_from, still_read_again
 from nthlayer_workers.respond import measure_verdict
 from nthlayer_workers.respond.approval import (
     Decision,
@@ -57,16 +58,23 @@ class Cursors:
     """Polling cursors for trigger ingestion. Persisted via component_state."""
     snapshot_after: str | None = None
     breach_after: str | None = None
+    # Breaches read that the next poll reads again, id to created_at: their
+    # incidents may be pruned by then, so those do not show they are known.
+    breaches_read: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
-        return {
+        saved: dict = {
             "snapshot_after": self.snapshot_after,
             "breach_after": self.breach_after,
         }
+        if self.breaches_read:
+            saved["breaches_read"] = dict(self.breaches_read)
+        return saved
 
     @classmethod
     def from_dict(cls, data: dict) -> Cursors:
         return cls(
+            breaches_read=dict(data.get("breaches_read") or {}),
             snapshot_after=data.get("snapshot_after"),
             breach_after=data.get("breach_after"),
         )
@@ -513,7 +521,15 @@ class RespondModule:
                 continue
             if snap_id not in triggered:
                 try:
-                    await self._open_incident_from_snapshot(snap)
+                    breach_ids = set((snap.get("data") or {}).get("parent_ids") or [])
+                    if breach_ids and breach_ids <= triggered:
+                        # The fallback opened these while correlate was still
+                        # trying to send the snapshot, or correlate sent it
+                        # twice [opensrm-xko6].
+                        logger.info("respond_snapshot_already_covered", snap_id=snap_id)
+                    else:
+                        incident_id = await self._open_incident_from_snapshot(snap)
+                        triggered.update(self._incidents[incident_id].trigger_verdict_ids)
                 except Exception:  # noqa: BLE001
                     # Defensive: malformed snapshot must not stall the cursor
                     # forever (would block all subsequent snapshots in the
@@ -550,15 +566,21 @@ class RespondModule:
             seconds=self.config.fallback_threshold_seconds
         )
         cutoff_iso = cutoff.isoformat()
+        # A state saved before 8.1 names no breaches read, so it reads from
+        # the cursor itself.
+        known = self._cursors.breaches_read
+        read_from = self._cursors.breach_after
+        if known:
+            read_from = read_again_from(read_from)
         # Guard against created_after > created_before, which is undefined at
         # the core API level. Can happen with clock skew, a stalled worker
         # whose cursor advanced past now-cutoff, or a manual cursor injection.
-        if self._cursors.breach_after and self._cursors.breach_after >= cutoff_iso:
+        if read_from and read_from >= cutoff_iso:
             return
         result = await self.client.get_verdicts(
             verdict_type="quality_breach",
             created_before=cutoff_iso,
-            created_after=self._cursors.breach_after,
+            created_after=read_from,
         )
         if not result.ok:
             logger.warning(
@@ -583,8 +605,8 @@ class RespondModule:
             if not breach_id or not created_at:
                 continue
             try:
-                if breach_id in triggered:
-                    pass  # already opened in a prior cycle
+                if breach_id in known or breach_id in triggered:
+                    pass  # already read, or opened, in a prior cycle
                 elif breach_id in snapshotted_breach_ids:
                     pass  # represented by a snapshot incident — fallback skipped
                 else:
@@ -603,6 +625,8 @@ class RespondModule:
             # Advance cursor after every breach (opened, skipped, or failed)
             # so a single bad record doesn't permanently stall the cursor.
             self._cursors.breach_after = created_at
+            known[breach_id] = created_at
+        self._cursors.breaches_read = still_read_again(known, self._cursors.breach_after)
 
     def _incidents_triggered_from(self) -> set[str]:
         """Union of trigger_verdict_ids across all active incidents.

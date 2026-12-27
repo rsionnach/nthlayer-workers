@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import pytest
 from pydantic import ValidationError
 
+from nthlayer_workers.correlate import summary
 from nthlayer_workers.correlate.summary import (
+    SUMMARIES_AT_ONCE,
     SnapshotSummary,
     _select_sample_events,
     generate_summary,
@@ -226,3 +232,40 @@ def test_failure_telemetry_without_a_model_reports_the_default_model():
     assert kwargs["model"] == DEFAULT_MODEL
     assert kwargs["provider"] == provider_for_model(DEFAULT_MODEL)
     assert kwargs["provider"] != "unknown"
+
+
+async def test_a_burst_of_summaries_does_not_queue_for_the_default_threads(monkeypatch):
+    """Python's default pool has cpu + 4 threads, and a summary's time limit
+    runs while it waits for one [opensrm-xko6]."""
+    # A host with many CPUs would hide the queue.
+    asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(1))
+    # An earlier round's calls, past their time limit and still running.
+    # On a pool of the same size that no other test has used.
+    threads = ThreadPoolExecutor(summary._threads._max_workers)
+    monkeypatch.setattr(summary, "_threads", threads)
+    overrun = threading.Event()
+    for _ in range(SUMMARIES_AT_ONCE):
+        threads.submit(overrun.wait, 10)
+    together = threading.Barrier(SUMMARIES_AT_ONCE, timeout=5)
+
+    def call(**_):
+        together.wait()  # returns only when they all run at the same time
+        return SnapshotSummary(summary="s")
+
+    monkeypatch.setattr("nthlayer_workers.correlate.summary.structured_call", call)
+    try:
+        results = await asyncio.gather(*(
+            generate_summary({"domain": {}}, [_event()]) for _ in range(SUMMARIES_AT_ONCE)))
+    finally:
+        overrun.set()
+    assert all(r is not None for r in results)
+
+
+async def test_the_model_call_sees_the_caller_s_context(monkeypatch):
+    # As asyncio.to_thread gave it: log fields and traces are bound there.
+    bound = contextvars.ContextVar("bound", default="unset")
+    bound.set("cycle-7")
+    monkeypatch.setattr("nthlayer_workers.correlate.summary.structured_call",
+                        lambda **_: SnapshotSummary(summary=bound.get()))
+    result = await generate_summary({"domain": {}}, [_event()])
+    assert result["summary"] == "cycle-7"

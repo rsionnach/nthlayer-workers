@@ -1,6 +1,7 @@
 """Tests for RespondModule worker (P3-E.1)."""
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
@@ -387,6 +388,154 @@ async def test_ingest_already_triggered_snapshot_skipped(fake_client, config):
     # Still only one incident — the pre-existing one
     assert len(module._incidents) == 1
     assert "INC-PREEXISTING" in module._incidents
+
+
+@pytest.mark.parametrize("parent_ids, opened", [
+    (["vrd-1"], 0),
+    (["vrd-1", "vrd-2"], 0),
+    (["vrd-1", "vrd-new"], 1),  # one breach nobody is working on yet
+    ([], 1),  # an infrastructure breach names none
+], ids=["same", "all-known", "one-new", "none"])
+async def test_ingest_snapshot_of_breaches_already_triggered(fake_client, config, parent_ids, opened):
+    """correlate sends a refused snapshot again, by when the fallback may have
+    opened the breach's incident [opensrm-xko6]."""
+    snap = _snapshot(snap_id="asm-late", parent_ids=parent_ids)
+    fake_client.get_assessments = AsyncMock(return_value=_ok_result([snap]))
+    fake_client.get_verdicts = AsyncMock(return_value=_ok_result([]))
+    module = RespondModule(client=fake_client, config=config)
+    for breach_id in ("vrd-1", "vrd-2"):
+        existing = make_context(incident_id=f"INC-{breach_id}")
+        existing.trigger_verdict_ids = [breach_id]
+        module._incidents[existing.id] = existing
+
+    await module._ingest_snapshots()
+    assert len(module._incidents) == 2 + opened
+    assert module._cursors.snapshot_after == snap["created_at"]
+
+
+@pytest.mark.parametrize("data", [None, {}], ids=["null", "empty"])
+async def test_ingest_snapshot_with_no_data_opens_its_incident(fake_client, config, data):
+    snap = {**_snapshot(snap_id="asm-bare"), "data": data}
+    fake_client.get_assessments = AsyncMock(return_value=_ok_result([snap]))
+    module = RespondModule(client=fake_client, config=config)
+    await module._ingest_snapshots()
+    (incident,) = module._incidents.values()
+    assert incident.trigger_verdict_ids == ["asm-bare"]
+
+
+async def test_a_breach_that_lands_behind_the_fallback_s_cursor_opens_its_incident(fake_client, config):
+    """measure posts while respond polls, so a retried breach lands late
+    [opensrm-xko6]. Core filters created_at >= created_after."""
+    rows = [_breach(breach_id="later", created_at="2026-04-25T11:01:00+00:00")]
+    read_from = []
+
+    async def get_verdicts(*, verdict_type, created_before, created_after=None):
+        read_from.append(created_after)
+        return _ok_result([r for r in rows if r["created_at"] >= (created_after or "")])
+
+    fake_client.get_assessments = AsyncMock(return_value=_ok_result([]))
+    fake_client.get_verdicts = get_verdicts
+    module = RespondModule(client=fake_client, config=config)
+    await module._ingest_triggers()
+    rows.append(_breach(breach_id="late", created_at="2026-04-25T11:00:30+00:00"))
+    for _ in range(2):
+        await module._ingest_triggers()
+    assert sorted(i.trigger_verdict_ids for i in module._incidents.values()) == [["late"], ["later"]]
+    assert read_from == [None] + ["2026-04-25T10:58:00+00:00"] * 2  # no further back
+    assert module._cursors.breach_after == "2026-04-25T11:01:00+00:00"
+
+
+async def test_a_breach_read_again_after_its_incident_was_pruned_opens_no_other(fake_client, config):
+    rows = [_breach(breach_id=f"vrd-{n}", created_at=f"2026-04-25T11:00:{n * 10:02}+00:00")
+            for n in range(6)]
+
+    async def get_verdicts(*, verdict_type, created_before, created_after=None):
+        return _ok_result([r for r in rows if r["created_at"] >= (created_after or "")])
+
+    fake_client.get_assessments = AsyncMock(return_value=_ok_result([]))
+    fake_client.get_verdicts = get_verdicts
+    module = RespondModule(client=fake_client, config=config)
+    await module._ingest_triggers()
+    assert len(module._incidents) == 6
+    module._incidents.clear()  # resolved, and past terminal_retention_seconds
+    await module._ingest_triggers()
+
+    after = RespondModule(client=fake_client, config=config)
+    await after.restore_state(json.loads(json.dumps(await module.get_state())))
+    await after._ingest_triggers()
+    assert (module._incidents, after._incidents) == ({}, {})
+
+    # Only what may be read again is remembered.
+    rows.append(_breach(breach_id="vrd-new", created_at="2026-04-25T12:00:00+00:00"))
+    await after._ingest_triggers()
+    assert list(after._cursors.breaches_read) == ["vrd-new"]
+
+
+async def test_a_breach_its_snapshot_covered_is_remembered_as_read(fake_client, config):
+    fake_client.get_assessments = AsyncMock(side_effect=[
+        _ok_result([_snapshot(snap_id="asm-1", created_at="2026-04-25T11:00:10+00:00",
+                              parent_ids=["vrd-1"])]),
+        _err_result(503),  # so nothing else says the breach is covered
+    ])
+    fake_client.get_verdicts = AsyncMock(return_value=_ok_result(
+        [_breach(breach_id="vrd-1", created_at="2026-04-25T11:00:00+00:00")]))
+    module = RespondModule(client=fake_client, config=config)
+    await module._ingest_triggers()
+    assert len(module._incidents) == 1
+    module._incidents.clear()  # pruned
+    await module._ingest_triggers()
+    assert module._incidents == {}
+
+
+@pytest.mark.parametrize("created_at", ["2026-04-25T11:00:00", "1745578800"])
+async def test_a_breach_time_core_keeps_as_it_came_is_read_once(fake_client, config, created_at):
+    # Core stores a time with no zone, or one that does not parse, unchanged,
+    # and serves the second here only if it sorts before created_before.
+    fake_client.get_assessments = AsyncMock(return_value=_ok_result([]))
+    fake_client.get_verdicts = AsyncMock(
+        return_value=_ok_result([_breach(breach_id="vrd-1", created_at=created_at)]))
+    module = RespondModule(client=fake_client, config=config)
+    await module._ingest_triggers()
+    module._incidents.clear()  # pruned
+    await module._ingest_triggers()
+    assert module._incidents == {}
+    assert module._cursors.breaches_read == {"vrd-1": created_at}
+
+
+async def test_a_state_saved_before_8_1_reopens_nothing_before_its_cursor(fake_client, config):
+    # It names no breaches read, so none before the cursor is read again.
+    fake_client.get_verdicts = AsyncMock(return_value=_ok_result([]))
+    module = RespondModule(client=fake_client, config=config)
+    await module.restore_state({"cursors": {"snapshot_after": None,
+                                            "breach_after": "2026-04-25T11:00:00+00:00"}})
+    await module._ingest_orphan_breaches([])
+    assert fake_client.get_verdicts.await_args.kwargs["created_after"] == "2026-04-25T11:00:00+00:00"
+
+
+async def test_ingest_two_snapshots_of_one_breach_open_one_incident(fake_client, config):
+    snaps = [
+        _snapshot(snap_id="asm-1", created_at="2026-04-25T11:00:00+00:00", parent_ids=["vrd-1"]),
+        _snapshot(snap_id="asm-2", created_at="2026-04-25T12:00:00+00:00", parent_ids=["vrd-1"]),
+    ]
+    fake_client.get_assessments = AsyncMock(return_value=_ok_result(snaps))
+    fake_client.get_verdicts = AsyncMock(return_value=_ok_result([]))
+    module = RespondModule(client=fake_client, config=config)
+    await module._ingest_snapshots()
+    (incident,) = module._incidents.values()
+    assert incident.trigger_verdict_ids == ["asm-1", "vrd-1"]
+
+
+@pytest.mark.parametrize("parent_ids", [[{"id": "vrd-1"}], 7], ids=["unhashable", "number"])
+async def test_ingest_unreadable_parent_ids_do_not_hold_back_later_snapshots(fake_client, config, parent_ids):
+    snaps = [
+        _snapshot(snap_id="asm-bad", created_at="2026-04-25T11:00:00+00:00", parent_ids=parent_ids),
+        _snapshot(snap_id="asm-good", created_at="2026-04-25T12:00:00+00:00", parent_ids=["vrd-2"]),
+    ]
+    fake_client.get_assessments = AsyncMock(return_value=_ok_result(snaps))
+    module = RespondModule(client=fake_client, config=config)
+    await module._ingest_snapshots()
+    assert module._cursors.snapshot_after == "2026-04-25T12:00:00+00:00"
+    assert any("asm-good" in i.trigger_verdict_ids for i in module._incidents.values())
 
 
 async def test_ingest_snapshot_poll_failure_no_crash(fake_client, config):

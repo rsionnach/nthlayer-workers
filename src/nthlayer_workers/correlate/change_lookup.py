@@ -1,6 +1,6 @@
 """Look up the deploy and config changes before a breach (opensrm-l6qh.3).
 
-Called by ``CorrelateSessionModule._emit_snapshot`` for each closed window:
+Called by ``CorrelateSessionModule._build_snapshot`` for each closed window:
 reads each affected service's manifest for its direct dependencies, pages
 ``GET /changes`` for those services in ``[anchor - lookback, anchor + skew]``,
 and ranks the result with ``rank_change_candidates``. Fail-open, like

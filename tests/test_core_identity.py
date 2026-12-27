@@ -227,7 +227,7 @@ def test_serve_exits_with_the_reason_when_core_refuses_the_token():
         def __init__(self, *args, **kwargs) -> None:
             pass
 
-        def register(self, module, interval_seconds) -> None:
+        def register(self, module, interval_seconds, client) -> None:
             pass
 
         async def run(self) -> None:

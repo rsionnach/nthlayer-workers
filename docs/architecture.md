@@ -16,6 +16,8 @@ src/nthlayer_workers/
                     #   measure CLIs [opensrm-fxln, opensrm-j9wq]
   data.py           # PACKAGE_DIR / PROMPTS_DIR / REGISTRY_DIR: where the
                     #   package-data files live [opensrm-tpxk]
+  late_events.py    # LATE_SECONDS: how far back pollers read again
+                    #   for records that land late [opensrm-xko6]
   runner.py         # ModuleRunner orchestrator (see below)
 ```
 
@@ -23,8 +25,8 @@ src/nthlayer_workers/
 
 `WorkerModule` Protocol (`name`, `restore_state`, `process_cycle`,
 `get_state`), `RegisteredModule` dataclass, `ModuleRunner(core_url,
-instance_id, tick_interval=1.0, injectable client, drain_timeout=10.0,
-final_save_timeout=10.0)`. `request_shutdown()` stops it as SIGTERM
+instance_id, tick_interval=1.0, heartbeat_interval=10.0, injectable client,
+drain_timeout=10.0, final_save_timeout=10.0)`. `request_shutdown()` stops it as SIGTERM
 does; a second call stops it at once, skipping the final save.
 
 `run()`:
@@ -45,26 +47,37 @@ does; a second call stops it at once, skipping the final save.
    (nothing saved yet). Any other failure (core unreachable, a 5xx, a 404
    that is not core's) leaves the module unrestored and logs
    `state_restore_deferred`: it is not run, and not saved per cycle or at
-   shutdown, since a save would overwrite the state core still holds. The
-   loop retries its restore every `restore_retry_seconds` (default 30, or
+   shutdown, since a save would overwrite the state core still holds. Its
+   task retries the restore every `restore_retry_seconds` (default 30, or
    the module's interval if shorter) and runs the module as soon as it is
-   restored [opensrm-zlkj]. A retry runs inline in the loop, so while core
-   is down each one holds the other modules for the client's own retries
-   and backoff. A `restore_state` that raises (`state_restore_failed`)
+   restored [opensrm-zlkj]. The startup restore takes the modules in turn,
+   before any of them runs. A `restore_state` that raises (`state_restore_failed`)
    stops the module for the life of the process: it may hold part of the
    state, and a later restore need not clear that, so it is neither run,
    saved nor restored again, and the heartbeat reports
    `restore_failed: true` [opensrm-mxb5]. The operator fixes the saved
    state, or PUTs `{}` to `/component-state/{name}` for a fresh start, then
    restarts the worker.
-2. Interval loop — drives each module on its registered cadence. Every
-   module runs on the first tick, then each `interval_seconds`, whatever the
-   host's uptime [opensrm-8in7].
-3. Heartbeat only when ≥1 module ran in the tick, or a `restore_state`
-   raised. Its state carries `modules` (every registered name) and
+2. One task per module (`_module_loop`), each on its registered cadence, so
+   a slow cycle delays no other module and a module never overlaps itself
+   [opensrm-xko6]. A module's first cycle is due at once, then each `interval_seconds`,
+   whatever the host's uptime [opensrm-8in7]. They share one event loop, so a
+   blocking call in a cycle still holds them all. `_run_tasks` supervises: a
+   cycle's own errors stay in its task, and anything else a task raises (a
+   refused token on a restore retry, a stray `CancelledError`) cancels the
+   rest and ends `run()` with that error.
+3. Heartbeat, a task of its own: one per tick in which a cycle ended or a
+   `restore_state` raised, and one after `heartbeat_interval` without any
+   while some module can still run. Core calls a component degraded after 30s
+   of silence, which a process running only slow modules would otherwise
+   reach. One core did not take is logged (`heartbeat_failed`) and sent again
+   after `heartbeat_interval`. Its state carries `modules` (every registered name) and
    `module_status`: per module, `restored`, `restore_failed`, `last_success` and `last_failure` (UTC ISO 8601, or null)
    and `consecutive_failures` (cycles that raised and restores that failed
-   in a row; a completed cycle resets it) [opensrm-mxb5].
+   in a row; a completed cycle resets it) [opensrm-mxb5], and
+   `running_since`, when the cycle in progress began (null between cycles). A
+   hung cycle does not stop the heartbeat, so an old `running_since` is what
+   shows it.
 4. SIGTERM / SIGINT shutdown → `persist_all_state` + final heartbeat,
    bounded even while core is unreachable [opensrm-c07l]: work still in
    flight `drain_timeout` seconds after the signal is cancelled, and the
@@ -91,7 +104,7 @@ Cycle failures are swallowed (runner continues).
 `nthlayer-workers serve` flags: `--core-url`, `--instance-id`,
 `--prometheus-url`, plus per-module intervals (collect, drift,
 topology, correlate, topology-drift, contract, measure, respond,
-outcome, retrospective), `--expiry-threshold-days=7`,
+outcome, retrospective), `--modules` (below), `--expiry-threshold-days=7`,
 `--min-resolution-age-hours=1`, `--retrospective-quiet-minutes=10`,
 `--retrospective-max-age-hours=24`, `--tempo-endpoint`.
 
@@ -109,18 +122,31 @@ unless `--allow-missing-evidence`; the most-spent fresh SLO decides; a stale
 SLO beside fresh ones makes the result at least WARNING. See
 `docs/upgrading-6.0.md`.
 
-Serve registers (and the intervals are tunable per the flags above):
+Serve registers the modules in `SERVE_MODULES` that `--modules` selects, all
+by default (the intervals are tunable per the flags above):
 
-- `ObserveCollectModule` (60s)
-- `ObserveDriftModule` (1800s)
-- `ObserveTopologyModule` (86400s)
-- `CorrelateSessionModule` (10s)
-- `CorrelateTopologyModule` (3600s)
-- `CorrelateContractModule` (3600s) [P3-D.2]
-- `MeasureModule` (60s) [P3-C.1]
-- `RespondModule` (30s) [P3-E.1]
-- `LearnOutcomeModule` (60s)
-- `LearnRetrospectiveModule` (30s) [P3-F.1]
+| `--modules` name | Class | Interval |
+|---|---|---|
+| `observe.collect` | `ObserveCollectModule` | 60s |
+| `observe.drift` | `ObserveDriftModule` | 1800s |
+| `observe.topology` | `ObserveTopologyModule` | 86400s |
+| `correlate.session` | `CorrelateSessionModule` | 10s |
+| `correlate.topology` | `CorrelateTopologyModule` | 3600s |
+| `correlate.contract` | `CorrelateContractModule` | 3600s |
+| `learn.outcome` | `LearnOutcomeModule` | 60s |
+| `learn.retrospective` | `LearnRetrospectiveModule` | 30s |
+| `measure` | `MeasureModule` | 60s |
+| `respond` | `RespondModule` | 30s |
+
+`--modules` [opensrm-xko6] takes these names, comma-separated, or a component
+(`observe`, `correlate`, `learn`) for all of its modules; an unknown name exits
+2, and a module not selected is not built. The name is the module's own
+(`component_state` key, logs, heartbeat) but for the session module, which
+keeps the name `correlate`: to `--modules` that is the component. Each module
+gets its own `CoreAPIClient`, for its cycles and for its state
+(`register(..., client=)`), because that client closes its connections when a
+call cannot connect, which fails every other call in flight on it. The runner's
+own client sends the startup check and the heartbeat.
 
 ## `observe/` — deterministic runtime infrastructure
 
@@ -628,13 +654,28 @@ column when opened [opensrm-ffpk].
   (`quality_breach`, `autonomy_change`) + GET /assessments
   (`slo_status`, `drift_signal`) → `verdict_to_event` /
   `assessment_to_event` → `SessionWindowManager.ingest` →
-  `close_ready` → `_emit_snapshot`. Cursor tracks the most recent event
-  timestamp by instant (parsed, not compared as text; never moves back),
-  stored as the event's own string (a datetime as its isoformat). An
+  `close_ready` → `_emit_snapshots` → `_send_unsent`. The cursor stays
+  `late_seconds` (`late_events.LATE_SECONDS`, 180) behind the latest event,
+  by instant (parsed, not compared as text; never moves back): producers
+  stamp `created_at` before they post and run at the same time as this
+  module, so a verdict being retried lands behind events already polled. It
+  also stays behind the oldest event of an open window, which is saved
+  without its events and reads them again after a restart, and stays where
+  it is after a failed read (for up to 900 seconds, a window's longest).
+  `seen`
+  (`{event id: timestamp}`) keeps the events since the cursor from being
+  ingested twice. A snapshot core did not take is kept in `unsent` and sent
+  again, unchanged, before any new one (core answers a repeat as taken). It
+  is dropped when core will never take it (400, 409, 422) or has
+  answered with another refusal for 300 seconds; an unreachable core is
+  waited for. Snapshots are summarised 20 at a time
+  (`summary.SUMMARIES_AT_ONCE`, on threads of their own), those with a breach
+  first, so that a burst reaches respond before its 60-second fallback
+  [opensrm-xko6]. An
   unparseable timestamp is passed over and logged as
   `correlate_cursor_timestamps_unparseable` [opensrm-4epo]. v1.5 limitation: assessments API has no `created_after`
   filter — client-side filter, misses beyond page boundary (tracked
-  constraint). `_emit_snapshot`: builds `correlation_snapshot`
+  constraint). `_build_snapshot`: builds `correlation_snapshot`
   assessment `{domain, window metadata, event_count, event_types,
   peak_severity, affected_services, environment_source="default",
   nl_summary=await generate_summary(snapshot_data, window.events)`
@@ -942,11 +983,16 @@ return early (prevents clock-skew / stalled-worker scenario where
 NOT per-breach HTTP fetch — avoids fan-out (v1.5 limitation: snapshots
 beyond page boundary not matched, tracked for v2).
 `_incidents_triggered_from()` union of `trigger_verdict_ids` across
-active incidents (cursor-hiccup dedup). Incident opening delegates to
+active incidents (cursor-hiccup dedup). A snapshot whose breaches
+(`parent_ids`) all have an active incident opens no other
+(`respond_snapshot_already_covered`). The fallback reads from `LATE_SECONDS`
+before `breach_after`, so a breach that landed late is not missed;
+`breaches_read` names those it has read, since their incidents may be pruned
+by then [opensrm-xko6]. Incident opening delegates to
 `worker_helpers.open_from_snapshot` / `open_from_breach`.
 
 State blob: `component_state("respond") = {cursors: {snapshot_after,
-breach_after}, incidents: {id → IncidentContext}}`. `get_state()`
+breach_after, breaches_read}, incidents: {id → IncidentContext}}`. `get_state()`
 prunes terminal-and-aged incidents. `parent_ids` on first incident
 verdict = `trigger_verdict_ids` (cross-module lineage bridge).
 Escalation flag `metadata["escalation_pending"]` set at write-time
@@ -1431,6 +1477,7 @@ Test layout broadly mirrors `src/` per-module:
 tests/
   test_runner.py                 # ModuleRunner tests
   test_core_identity.py          # opensrm-u9wc startup /whoami check
+  test_runner_tasks.py           # a task per module, heartbeat task [opensrm-xko6]
   test_runner_shutdown.py        # SIGTERM drain / final-save bounds [opensrm-c07l]
   release-smoke/                 # Walks every module via pkgutil,
                                  # asserts every __all__ resolves;
@@ -1457,7 +1504,7 @@ tests/
     test_correlate_worker.py     # incl. snapshot change fields, breaches, serve flags
     test_breaches.py             # opensrm-pf17.1 breach entries
     test_timestamps.py           # opensrm-c6sf parse_aware + mixed-form cursor
-    test_poll_cursor.py          # opensrm-4epo cursor advances by instant
+    test_poll_cursor.py          # opensrm-4epo cursor advances by instant; opensrm-xko6 late events
     test_timestamp_sites.py      # opensrm-o7kk temporal, dedup, window restore
     test_text_order_sites.py     # opensrm-ma17 summary samples, first/last seen
     test_store_instants.py       # opensrm-ffpk store ts_utc windows + migration

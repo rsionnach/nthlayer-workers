@@ -112,7 +112,8 @@ The handler runs inside respond's cycle, and the runner runs modules one
 after another: a binding with retries and `verify_after` (the shipped
 `rollback` can take about 100 seconds) holds every module, heartbeats
 included, until it returns. A shutdown that cancels it mid-run leaves the
-started marker, and the incident escalates after the restart.
+started marker, and the incident escalates after the restart. (Since 8.1 each
+module runs in its own task, so it holds only respond [opensrm-xko6].)
 
 ## 5.1: autonomy_change breaches are causes only, with nthlayer-core 4.2.0
 

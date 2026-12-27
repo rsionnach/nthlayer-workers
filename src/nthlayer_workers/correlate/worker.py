@@ -8,13 +8,15 @@ Three modules implementing WorkerModule protocol:
 
 from __future__ import annotations
 
+import asyncio
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import structlog
-from nthlayer_common.api_client import CoreAPIClient
+from nthlayer_common.api_client import APIResult, CoreAPIClient
 from nthlayer_common.cloudevents import wrap_assessment
 
 from nthlayer_workers.correlate.breaches import snapshot_breaches
@@ -25,8 +27,16 @@ from nthlayer_workers.correlate.session import (
 )
 from nthlayer_workers.correlate.timestamps import parse_aware
 from nthlayer_workers.correlate.types import EventType, SitRepEvent
+from nthlayer_workers.late_events import LATE_SECONDS
 
 logger = structlog.get_logger()
+
+# Answers that say core read the snapshot and will never take it.
+_REFUSED_FOR_GOOD = frozenset({400, 409, 422})
+# Any other refusal may pass, but is not waited out for longer than this:
+# the snapshots behind it wait too. respond has opened an incident for the
+# breach by then. A core that cannot be reached is waited for.
+_REFUSED_TOO_LONG_SECONDS = 300.0
 
 
 @dataclass
@@ -38,7 +48,7 @@ class CorrelateSessionModule:
     2. Converts to SitRepEvents, ingests into session windows
     3. Closes windows that hit their close conditions
     4. For each closed window, builds correlation_snapshot assessment
-    5. Submits snapshots to core, persists cursor + window state
+    5. Submits snapshots to core, and again next cycle those it did not take
     """
 
     client: CoreAPIClient
@@ -48,23 +58,43 @@ class CorrelateSessionModule:
     # those in [first breach - lookback, first breach + skew].
     change_lookback_seconds: float = 1800.0
     change_skew_seconds: float = 60.0
+    late_seconds: float = LATE_SECONDS
 
     def __post_init__(self):
         self._manager = SessionWindowManager(
             gap_seconds=self.gap_seconds,
             max_duration_seconds=self.max_duration_seconds,
         )
+        # Polls read from here on: late_seconds before the latest event, or
+        # before the oldest event of a window still open, which is saved
+        # without its events and reads them again after a restart.
         self._cursor: str | None = None
+        self._latest: datetime | None = None
+        # time.monotonic() since when each cycle has had a failed read, and
+        # since when core has refused the oldest unsent snapshot.
+        self._reads_failing_since: float | None = None
+        self._refused_since: float | None = None
+        # Events ingested since the cursor, id to timestamp, so that reading
+        # that stretch again ingests only what was not there before.
+        self._seen: dict[str, str] = {}
+        # Snapshots core has not taken yet, oldest first.
+        self._unsent: list[dict] = []
 
     @property
     def name(self) -> str:
         return "correlate"
 
     async def restore_state(self, state: dict | None) -> None:
-        """Restore cursor and open window metadata from component_state."""
+        """Restore cursor, ingested ids, unsent snapshots and open window
+        metadata from component_state. A state with no ids (saved before 8.1) has the latest
+        event as its cursor, so nothing before it is read again."""
         if not state:
             return
         self._cursor = state.get("cursor")
+        seen = state.get("seen")
+        if isinstance(seen, dict):
+            self._seen = {eid: ts for eid, ts in seen.items() if parse_aware(ts) is not None}
+        self._unsent = list(state.get("unsent") or [])
         windows = state.get("windows", {})
         for key, metadata in windows.items():
             parts = key.split(":", 1)
@@ -75,37 +105,53 @@ class CorrelateSessionModule:
 
     async def process_cycle(self) -> None:
         """One correlation cycle."""
+        # Before any new one: respond and learn read past a snapshot older
+        # than the last they read.
+        await self._send_unsent()
+
         # 1. Poll core for new events
         events = await self._poll_events()
-        if not events:
-            # Still check for windows to close (gap timeout)
-            closed = self._manager.close_ready()
-            for window in closed:
-                await self._emit_snapshot(window)
-            return
 
         # 2. Ingest into session windows
         for event in events:
-            self._manager.ingest(event)
+            try:
+                self._manager.ingest(event)
+            except Exception:  # noqa: BLE001 - one event must not cost the others
+                logger.exception("correlate_event_ingest_failed", event_id=event.id)
 
-        # 3. Close ready windows
+        # 3. Close ready windows (with no new event too: gap timeout)
         closed = self._manager.close_ready()
 
-        # 4. Emit snapshots for closed windows
-        for window in closed:
-            await self._emit_snapshot(window)
+        # 4. Build and submit their snapshots
+        if closed:
+            await self._emit_snapshots(closed)
+
+        # 5. Last: the windows still open hold the cursor back
+        self._advance_cursor()
 
     async def get_state(self) -> dict:
-        """Return cursor + open window metadata for persistence."""
+        """Return cursor, ingested ids, unsent snapshots and open window
+        metadata for persistence."""
         state: dict[str, Any] = {}
         if self._cursor:
             state["cursor"] = self._cursor
+        # Not those in an open window: it is saved without its events, which
+        # are read again after a restart.
+        in_open_window = {
+            event.id for window in self._manager.open_windows.values() for event in window.events
+        }
+        seen = {eid: ts for eid, ts in self._seen.items() if eid not in in_open_window}
+        if seen:
+            state["seen"] = seen
+        if self._unsent:
+            state["unsent"] = list(self._unsent)
         state["windows"] = self._manager.to_state()
         return state
 
     async def _poll_events(self) -> list[SitRepEvent]:
-        """Poll core API for new verdicts and assessments since cursor."""
+        """Poll core API for verdicts and assessments not ingested yet."""
         events: list[SitRepEvent] = []
+        read_failed = False
 
         # Poll verdicts (quality_breach, autonomy_change)
         verdict_params: dict[str, Any] = {"limit": 100}
@@ -113,6 +159,7 @@ class CorrelateSessionModule:
             verdict_params["created_after"] = self._cursor
         for vtype in ("quality_breach", "autonomy_change"):
             result = await self.client.get_verdicts(verdict_type=vtype, **verdict_params)
+            read_failed |= not result.ok
             if result.ok and result.data:
                 for v in result.data:
                     events.append(verdict_to_event(v))
@@ -125,6 +172,7 @@ class CorrelateSessionModule:
         cursor_dt = parse_aware(self._cursor)
         for kind in ("slo_status", "drift_signal"):
             result = await self.client.get_assessments(kind=kind, limit=100)
+            read_failed |= not result.ok
             if result.ok and result.data:
                 for a in result.data:
                     if cursor_dt:
@@ -133,14 +181,21 @@ class CorrelateSessionModule:
                             continue
                     events.append(assessment_to_event(a))
 
-        # Advance the cursor to the latest event by instant, not by text:
-        # producers write Z, +00:00 and other offsets, which sort wrongly as
-        # strings [opensrm-4epo]. A timestamp that does not parse cannot be
-        # placed, so it is passed over, and the cursor never moves back.
-        candidates = [(e.timestamp, parse_aware(e.timestamp)) for e in events]
-        candidates.append((self._cursor, cursor_dt))
-        dated = [(ts, at) for ts, at in candidates if at is not None]
-        unparseable = sum(1 for ts, at in candidates if ts is not None and at is None)
+        if not read_failed:
+            self._reads_failing_since = None
+        elif self._reads_failing_since is None:
+            self._reads_failing_since = time.monotonic()
+
+        events = [e for e in events if e.id not in self._seen]
+
+        # By instant, not by text: producers write Z, +00:00 and other
+        # offsets, which sort wrongly as strings [opensrm-4epo]. An event
+        # whose timestamp does not parse cannot be placed in a window or
+        # against the cursor, so it is passed over.
+        dated = {e.id: at for e in events if (at := parse_aware(e.timestamp)) is not None}
+        unparseable = sum(1 for e in events if e.id not in dated)
+        if self._cursor is not None and cursor_dt is None:
+            unparseable += 1
         if unparseable:
             logger.warning(
                 "correlate_cursor_timestamps_unparseable",
@@ -148,17 +203,100 @@ class CorrelateSessionModule:
                 cursor_unparseable=self._cursor is not None and cursor_dt is None,
             )
         if dated:
-            latest, _ = max(dated, key=lambda pair: pair[1])
-            self._cursor = latest.isoformat() if isinstance(latest, datetime) else latest
+            newest = max(dated.values())
+            self._latest = newest if self._latest is None else max(self._latest, newest)
+            self._seen.update((eid, at.isoformat()) for eid, at in dated.items())
 
-        return events
+        return [e for e in events if e.id in dated]
 
-    async def _emit_snapshot(self, window: SessionWindow) -> None:
-        """Build and submit a correlation_snapshot assessment for a closed window."""
-        if not window.events:
-            # Orphaned window from crash recovery with no re-fetched events.
-            # Skip rather than producing a phantom empty snapshot.
+    def _advance_cursor(self) -> None:
+        """Move the cursor up to the oldest event that may be read again, and
+        forget the ids before it. It never moves back."""
+        if self._latest is None:
             return
+        # A failed read may have missed the events of a window restored
+        # without them. Waited out for as long as a window can last.
+        failing_since = self._reads_failing_since
+        if (failing_since is not None
+                and time.monotonic() - failing_since < self.max_duration_seconds):
+            return
+        settled = min([
+            self._latest - timedelta(seconds=self.late_seconds),
+            # Just before: _poll_events skips an assessment at the cursor.
+            *(at - timedelta(microseconds=1) for window in self._manager.open_windows.values()
+              for event in window.events
+              if (at := parse_aware(event.timestamp)) is not None),
+        ])
+        cursor_dt = parse_aware(self._cursor)
+        if cursor_dt is None or settled > cursor_dt:
+            self._cursor, cursor_dt = settled.isoformat(), settled
+        self._seen = {eid: ts for eid, ts in self._seen.items() if parse_aware(ts) >= cursor_dt}
+
+    async def _send_unsent(self) -> None:
+        """Submit the snapshots core has not taken, oldest first, as they were
+        built: core answers a repeat of one it stored as taken. Stops at one
+        core did not take, unless it is given up."""
+        while self._unsent:
+            assessment = self._unsent[0]
+            try:
+                result = await self.client.submit_assessment(
+                    wrap_assessment(assessment, component="correlate"))
+            except Exception as exc:  # noqa: BLE001 - e.g. httpx.ReadError
+                result = APIResult(ok=False, status_code=0, error=repr(exc))
+            domain = assessment["data"]["domain"]
+            window = f"{domain['service']}:{domain['environment']}"
+            if result.ok:
+                logger.info(
+                    "correlate_snapshot_emitted",
+                    domain=window,
+                    event_count=assessment["data"]["event_count"],
+                    close_reason=assessment["data"]["window"]["close_reason"],
+                )
+            else:
+                now = time.monotonic()
+                if result.status_code == 0:  # no answer: not a refusal
+                    self._refused_since = None
+                elif self._refused_since is None:
+                    self._refused_since = now
+                dropped = result.status_code in _REFUSED_FOR_GOOD or (
+                    self._refused_since is not None
+                    and now - self._refused_since > _REFUSED_TOO_LONG_SECONDS)
+                logger.warning(
+                    "correlate_snapshot_submit_failed",
+                    domain=window,
+                    error=result.error,
+                    dropped=dropped,
+                )
+                if not dropped:
+                    return
+            del self._unsent[0]
+            self._refused_since = None
+
+    async def _emit_snapshots(self, windows: list[SessionWindow]) -> None:
+        """Build and submit the snapshots of closed windows, those with a
+        breach first: respond waits 60 seconds for a breach's snapshot, so
+        they are summarised at the same time, up to SUMMARIES_AT_ONCE."""
+        from nthlayer_workers.correlate.summary import SUMMARIES_AT_ONCE
+
+        windows = sorted(windows, key=lambda window: not window.has_trigger)
+        for start in range(0, len(windows), SUMMARIES_AT_ONCE):
+            built: list[tuple[dict, SessionWindow]] = []
+            for window in windows[start:start + SUMMARIES_AT_ONCE]:
+                if not window.events:
+                    # Orphaned window from crash recovery with no re-fetched
+                    # events. Skip rather than producing a phantom empty snapshot.
+                    continue
+                try:
+                    built.append((await self._build_snapshot(window), window))
+                except Exception:  # noqa: BLE001 - one window must not cost the others
+                    logger.exception("correlate_snapshot_build_failed", domain=str(window.domain))
+            await asyncio.gather(*(_summarise(*snapshot) for snapshot in built))
+            self._unsent.extend(assessment for assessment, _ in built)
+            await self._send_unsent()
+
+    async def _build_snapshot(self, window: SessionWindow) -> dict:
+        """The correlation_snapshot assessment of a closed window, without its
+        summary."""
         now = datetime.now(UTC)
         reason = window.close_reason(now, self.gap_seconds, self.max_duration_seconds)
 
@@ -222,11 +360,7 @@ class CorrelateSessionModule:
             change_lookup.manifests, snapshot_data["breaches"],
         )
 
-        # P3-D.3: NL summary — non-blocking, 5s timeout
-        from nthlayer_workers.correlate.summary import generate_summary
-        snapshot_data["nl_summary"] = await generate_summary(snapshot_data, window.events)
-
-        assessment = {
+        return {
             "id": f"csn-{window.domain.service}-{window.domain.environment}-{uuid.uuid4().hex[:8]}",
             "created_at": now.isoformat(),
             "kind": "correlation_snapshot",
@@ -234,25 +368,21 @@ class CorrelateSessionModule:
             "data": snapshot_data,
         }
 
-        result = await self.client.submit_assessment(wrap_assessment(assessment, component="correlate"))
-        if not result.ok:
-            logger.warning(
-                "correlate_snapshot_submit_failed",
-                domain=str(window.domain),
-                error=result.error,
-            )
-        else:
-            logger.info(
-                "correlate_snapshot_emitted",
-                domain=str(window.domain),
-                event_count=len(window.events),
-                close_reason=reason,
-            )
-
-
 # ---------------------------------------------------------------------------
 # Event conversion
 # ---------------------------------------------------------------------------
+
+
+async def _summarise(assessment: dict, window: SessionWindow) -> None:
+    """P3-D.3: add the NL summary, None on any failure (5s timeout)."""
+    from nthlayer_workers.correlate.summary import generate_summary
+
+    summary = None
+    try:
+        summary = await generate_summary(assessment["data"], window.events)
+    except Exception:  # noqa: BLE001 - a snapshot goes without its summary
+        logger.exception("correlate_summary_raised", domain=str(window.domain))
+    assessment["data"]["nl_summary"] = summary
 
 
 def verdict_to_event(verdict: dict) -> SitRepEvent:
@@ -262,8 +392,8 @@ def verdict_to_event(verdict: dict) -> SitRepEvent:
         timestamp=verdict.get("created_at", datetime.now(UTC).isoformat()),
         source=f"verdict:{verdict.get('type', 'unknown')}",
         type=EventType.QUALITY_SCORE if verdict.get("type") == "quality_breach" else EventType.VERDICT,
-        service=verdict.get("service", "unknown"),
-        environment=verdict.get("environment", "production"),
+        service=verdict.get("service") or "unknown",  # core stores a null one
+        environment=verdict.get("environment") or "production",
         severity=_severity_from_verdict(verdict),
         payload=verdict,
     )

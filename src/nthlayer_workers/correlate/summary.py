@@ -4,13 +4,16 @@ Uses structured_call() from nthlayer-common with Instructor for validated
 Pydantic output. LLM failure is non-blocking — returns None on timeout,
 validation error, or LLM unavailability.
 
-structured_call() is synchronous in v1.5; wrapped with asyncio.to_thread().
+structured_call() is synchronous in v1.5; run on this module's own threads.
 v2 LLM class refactor (V2-F deferred) makes this native-async.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextvars
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 
 import structlog
 from nthlayer_common.llm_structured import structured_call
@@ -33,6 +36,12 @@ SYSTEM_PROMPT = (
 )
 
 SUMMARY_TIMEOUT = 5.0  # seconds
+
+# How many run together, each on a thread of its own: the time limit runs
+# while a call waits for a thread, and the default pool has cpu + 4. Twice as
+# many threads, since a call past its limit keeps its thread until it returns.
+SUMMARIES_AT_ONCE = 20
+_threads = ThreadPoolExecutor(2 * SUMMARIES_AT_ONCE, thread_name_prefix="summary")
 
 
 class SnapshotSummary(BaseModel):
@@ -63,7 +72,8 @@ async def generate_summary(
 
     try:
         result = await asyncio.wait_for(
-            asyncio.to_thread(
+            asyncio.get_running_loop().run_in_executor(_threads, partial(
+                contextvars.copy_context().run,
                 structured_call,
                 system=SYSTEM_PROMPT,
                 user=user_prompt,
@@ -71,7 +81,7 @@ async def generate_summary(
                 model=model,
                 timeout=SUMMARY_TIMEOUT,
                 max_retries=1,  # single attempt — retry not worth operator latency
-            ),
+            )),
             # Outer timeout is safety net — inner structured_call timeout
             # should fire first so Instructor can surface a clean LLMError.
             timeout=SUMMARY_TIMEOUT + 1.0,

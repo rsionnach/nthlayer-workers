@@ -55,3 +55,19 @@ execution record) is that stamp; it used to be the approval's
   again in the Bench.
 
 This matters only with `RESPOND_APPROVED_ACTIONS` on (default off).
+
+## 8.1: each module runs on its own (opensrm-xko6)
+
+Each worker module runs in its own task, so a slow or hung cycle no longer
+holds the others. Nothing needs changing to upgrade.
+
+- **A hung module no longer stops the heartbeat.** It used to, so core called
+  the worker degraded after 30 seconds of silence. Now a heartbeat goes out
+  at least every 10 seconds while any module can run. An alert on the
+  degraded component still catches a dead process, but not a hung module:
+  watch `running_since` in the heartbeat's `module_status`, which holds the
+  start of the cycle in progress and stays old while one hangs.
+- **`serve --modules` runs only the modules it names**, so they can be split
+  across processes. Give each process its own `--instance-id`, and never run
+  one module in two processes: they would overwrite each other's saved state.
+  Without the flag, serve runs every module, as before.
