@@ -18,6 +18,7 @@ class _RecordingRunner:
     def __init__(self, *args, **kwargs) -> None:
         self.modules: dict[str, object] = {}
         self.intervals: dict[str, float] = {}
+        self.kwargs = kwargs
         self.client = kwargs["client"]
         self.state_clients: dict[str, object] = {}
         _RecordingRunner.instances.append(self)
@@ -123,6 +124,49 @@ def test_a_selected_module_keeps_its_interval():
                     "--correlate-interval", "7", "--respond-interval", "11")
 
     assert runner.intervals == {"correlate": 7, "respond": 11}
+
+
+def test_each_name_help_lists_selects_that_module_alone():
+    for name in ("observe.collect", "observe.drift", "observe.topology", "correlate.session",
+                 "correlate.topology", "correlate.contract", "learn.outcome", "learn.retrospective",
+                 "measure", "respond"):
+        key = "correlate" if name == "correlate.session" else name
+        assert list(_serve("--modules", name).modules) == [key]
+
+
+def test_every_flag_reaches_its_own_module():
+    intervals = {
+        "observe.collect": ("--collect-interval", 101),
+        "observe.drift": ("--drift-interval", 102),
+        "observe.topology": ("--topology-interval", 103),
+        "correlate": ("--correlate-interval", 104),
+        "correlate.topology": ("--topology-drift-interval", 105),
+        "correlate.contract": ("--contract-interval", 106),
+        "learn.outcome": ("--outcome-interval", 107),
+        "learn.retrospective": ("--retrospective-interval", 108),
+        "measure": ("--measure-interval", 109),
+        "respond": ("--respond-interval", 110),
+    }
+    runner = _serve(
+        *(str(part) for flag in intervals.values() for part in flag),
+        "--core-url", "http://core:1", "--prometheus-url", "http://prom:2",
+        "--tempo-endpoint", "http://tempo:3", "--instance-id", "split-a",
+        "--change-lookback-seconds", "201", "--change-skew-seconds", "202",
+        "--expiry-threshold-days", "203", "--min-resolution-age-hours", "204",
+    )
+    modules = runner.modules
+    assert runner.intervals == {name: seconds for name, (_, seconds) in intervals.items()}
+    assert runner.kwargs["core_url"] == "http://core:1"
+    assert runner.kwargs["instance_id"] == "split-a"
+    assert {c.base_url for c in (runner.client, *runner.state_clients.values())} == {"http://core:1"}
+    assert {name: m.prometheus_url for name, m in modules.items() if hasattr(m, "prometheus_url")} == {
+        name: "http://prom:2" for name in
+        ("observe.collect", "observe.drift", "observe.topology", "correlate.contract", "measure")}
+    assert modules["correlate.topology"].trace_backend.endpoint == "http://tempo:3"
+    session, outcome = modules["correlate"], modules["learn.outcome"]
+    assert (session.change_lookback_seconds, session.change_skew_seconds) == (201, 202)
+    assert (outcome.expiry_threshold_days, outcome.minimum_resolution_age_hours) == (203, 204)
+    assert modules["respond"].config.cycle_interval_seconds == 110
 
 
 def test_the_tempo_endpoint_gives_topology_its_traces():

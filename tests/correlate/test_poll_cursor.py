@@ -294,6 +294,7 @@ async def test_snapshots_are_sent_in_the_order_they_were_built(no_llm):
     await module.process_cycle()
     posted = _posted(core)
     assert [p["data"]["parent_ids"] for p in posted] == [["first"], ["second"]]
+    assert [[e.id for e in call.args[1]] for call in no_llm.await_args_list] == [["first"], ["second"]]
     assert posted[0]["created_at"] < posted[1]["created_at"]
 
 
@@ -388,17 +389,34 @@ async def test_each_snapshot_is_refused_for_its_own_300_seconds(no_llm, clock):
     assert core.snapshots == [["first"], ["second"]]
 
 
-async def test_an_outage_costs_no_snapshot_however_long(no_llm, clock):
+async def test_the_next_snapshot_starts_its_own_300_seconds_in_the_same_cycle(no_llm, clock):
+    core = _Core()
+    module = CorrelateSessionModule(client=core)
+    core.submit.return_value = _REFUSED
+    for breach in ("first", "second"):
+        core.rows.append(_verdict(breach, _now()))
+        await module.process_cycle()
+    clock.now += 301
+    await module.process_cycle()  # gives up the first, and tries the second
+    core.submit.return_value = _TAKEN
+    await module.process_cycle()
+    assert core.snapshots == [["second"]]
+
+
+@pytest.mark.parametrize("raises", [False, True], ids=["connection_failed", "ReadError"])
+async def test_an_outage_costs_no_snapshot_however_long(no_llm, clock, raises):
     # Unreachable for a day, then refusing for a moment as it comes back: the
     # 300 seconds are of refusals, not of the snapshot's age.
     core = _Core()
     module = CorrelateSessionModule(client=core)
     core.rows.append(_verdict("breach", _now()))
     unreachable = APIResult(ok=False, status_code=0, error="connection_failed")
-    for answer in (_REFUSED, unreachable, _REFUSED, _TAKEN):
+    for answer in (_REFUSED, unreachable, unreachable, _REFUSED, _TAKEN):
         core.submit.return_value = answer
+        core.submit.side_effect = (
+            httpx.ReadError("reset") if raises and answer is unreachable else None)
         await module.process_cycle()
-        clock.now += 86400 if answer is unreachable else 200
+        clock.now += 86400
     assert core.snapshots == [["breach"]]
 
 
@@ -449,25 +467,38 @@ async def test_an_event_that_cannot_be_ingested_does_not_cost_the_others(no_llm)
     assert core.snapshots == [["good"]]
 
 
-@pytest.mark.parametrize("read", ["get_assessments", "get_verdicts"])
-async def test_a_failed_read_after_a_restart_does_not_pass_the_window_s_events(no_llm, clock, read):
-    # Down for 20 minutes, so the new event is far past the window's.
-    def change(vid, created_at):
-        return {**_verdict(vid, created_at), "type": "autonomy_change"}
+@pytest.mark.parametrize("failing", ["slo_status", "drift_signal", "autonomy_change"])
+async def test_a_failed_read_after_a_restart_does_not_pass_the_window_s_events(no_llm, clock, failing):
+    # Down for 20 minutes, so the new event is far past the window's. One of
+    # the four reads fails, the one that would give the window its events.
+    def event(kind, eid, created_at):
+        if kind == "autonomy_change":
+            return {**_verdict(eid, created_at), "type": kind}
+        return {**_assessment(eid, created_at), "kind": kind}
 
-    in_window, new = (
-        (_assessment, change) if read == "get_assessments" else (change, _assessment))
+    other = "autonomy_change" if failing != "autonomy_change" else "slo_status"
+    read = "get_verdicts" if failing == "autonomy_change" else "get_assessments"
     core = _Core()
-    module = CorrelateSessionModule(client=core, gap_seconds=5000, max_duration_seconds=5000)
-    core.rows += [in_window(f"a{ago}", _now(-ago)) for ago in range(1900, 1200, -50)]
+    module = CorrelateSessionModule(client=core, gap_seconds=4000, max_duration_seconds=5000)
+    core.rows += [event(failing, f"a{ago}", _now(-ago)) for ago in range(1900, 1200, -50)]
     await module.process_cycle()
-    after = CorrelateSessionModule(client=core, gap_seconds=5000, max_duration_seconds=5000)
+    after = CorrelateSessionModule(client=core, gap_seconds=4000, max_duration_seconds=5000)
     await after.restore_state(json.loads(json.dumps(await module.get_state())))
 
     readable = getattr(core, read)
-    setattr(core, read, AsyncMock(return_value=_REFUSED))
-    core.rows.append({**new("b", _now()), "service": "b"})
-    await after.process_cycle()
+
+    async def one_fails(**params):
+        if failing in params.values():
+            return _REFUSED
+        return await readable(**params)
+
+    setattr(core, read, one_fails)
+    # For just under the longest a window can last.
+    for n in range(5):
+        core.rows.append({**event(other, f"b{n}", _now()), "service": "b"})
+        await after.process_cycle()
+        clock.now += 1249
+    clock.now -= 1249
     setattr(core, read, readable)
     await after.process_cycle()
     windows = {domain.service: w for domain, w in after._manager.open_windows.items()}
@@ -519,21 +550,29 @@ async def test_a_breach_s_snapshot_is_sent_before_the_others(no_llm):
 async def test_the_breaches_of_a_burst_are_summarised_at_the_same_time(monkeypatch):
     # One after another, a burst's summaries (up to 6 s each) take longer than
     # respond waits for a snapshot, and it opens the incidents without them.
-    running = most = 0
+    running = most = done = 0
+    summarised_before_send = []
 
     async def summary(*_):
-        nonlocal running, most
+        nonlocal running, most, done
         running += 1
         most = max(most, running)
         await asyncio.sleep(0.01)
         running -= 1
+        done += 1
+
+    async def submit(_):
+        summarised_before_send.append(done)
+        return _TAKEN
 
     monkeypatch.setattr("nthlayer_workers.correlate.summary.generate_summary", summary)
     core = _Core()
+    core.submit = submit
     core.rows += [{**_verdict(f"v{n:02}", _now()), "service": f"s{n:02}"} for n in range(25)]
     await CorrelateSessionModule(client=core).process_cycle()
     assert sorted(core.snapshots) == [[f"v{n:02}"] for n in range(25)]
     assert most == 20  # and no more than that
+    assert summarised_before_send == [20] * 20 + [25] * 5  # the first do not wait for the rest
 
 
 async def test_an_open_window_s_events_are_read_again_however_old(no_llm):

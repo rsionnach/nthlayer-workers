@@ -427,8 +427,10 @@ async def test_a_breach_that_lands_behind_the_fallback_s_cursor_opens_its_incide
     """measure posts while respond polls, so a retried breach lands late
     [opensrm-xko6]. Core filters created_at >= created_after."""
     rows = [_breach(breach_id="later", created_at="2026-04-25T11:01:00+00:00")]
+    read_from = []
 
     async def get_verdicts(*, verdict_type, created_before, created_after=None):
+        read_from.append(created_after)
         return _ok_result([r for r in rows if r["created_at"] >= (created_after or "")])
 
     fake_client.get_assessments = AsyncMock(return_value=_ok_result([]))
@@ -439,6 +441,7 @@ async def test_a_breach_that_lands_behind_the_fallback_s_cursor_opens_its_incide
     for _ in range(2):
         await module._ingest_triggers()
     assert sorted(i.trigger_verdict_ids for i in module._incidents.values()) == [["late"], ["later"]]
+    assert read_from == [None] + ["2026-04-25T10:58:00+00:00"] * 2  # no further back
     assert module._cursors.breach_after == "2026-04-25T11:01:00+00:00"
 
 
@@ -468,9 +471,10 @@ async def test_a_breach_read_again_after_its_incident_was_pruned_opens_no_other(
     assert list(after._cursors.breaches_read) == ["vrd-new"]
 
 
-@pytest.mark.parametrize("created_at", ["2026-04-25T11:00:00", "not a time"])
+@pytest.mark.parametrize("created_at", ["2026-04-25T11:00:00", "1745578800"])
 async def test_a_breach_time_core_keeps_as_it_came_is_read_once(fake_client, config, created_at):
-    # Core stores a time with no zone, or one that does not parse, unchanged.
+    # Core stores a time with no zone, or one that does not parse, unchanged,
+    # and serves the second here only if it sorts before created_before.
     fake_client.get_assessments = AsyncMock(return_value=_ok_result([]))
     fake_client.get_verdicts = AsyncMock(
         return_value=_ok_result([_breach(breach_id="vrd-1", created_at=created_at)]))

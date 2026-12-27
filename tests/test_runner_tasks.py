@@ -52,6 +52,7 @@ class _Core:
         self.asked_for: list[str] = []
         self.saved: list[str] = []
         self.heartbeats: list[dict[str, Any]] = []
+        self.senders: set[tuple[str, str]] = set()
 
     async def get_component_state(self, name: str) -> APIResult:
         self.asked_for.append(name)
@@ -68,6 +69,7 @@ class _Core:
     async def heartbeat(self, *, component: str, instance_id: str,
                         state: dict[str, Any]) -> APIResult:
         self.heartbeats.append(state["module_status"])
+        self.senders.add((component, instance_id))
         answer = None
         if self.on_heartbeat is not None:
             answer = await self.on_heartbeat(len(self.heartbeats))
@@ -164,6 +166,37 @@ class TestASlowModuleHoldsNoOther:
         module = _Module("a", longer_than_the_interval)
         await _run_until(_runner(_Core(), module), lambda: module.finished >= 3)
         assert module.most_at_once == 1
+
+
+class TestStartAndStop:
+    async def test_no_module_runs_before_all_have_been_restored(self):
+        a = _Module("a")
+        started_before = []
+
+        async def slow() -> APIResult:
+            await asyncio.sleep(SOON)
+            started_before.append(a.started)
+            return _NOT_FOUND
+
+        b = _Module("b")
+        await _run_until(_runner(_Core({"b": [slow]}), a, b), lambda: b.finished > 0)
+        assert started_before == [0]
+
+    async def test_a_token_refused_during_the_drain_is_still_an_error(self):
+        async def refused() -> APIResult:
+            runner.request_shutdown()
+            await asyncio.sleep(0.02)
+            return _UNAUTHORIZED
+
+        async def stuck(_: int) -> None:
+            await _hang()  # so that only the heartbeat is left when a's task ends
+
+        core = _Core({"a": [_UNREACHABLE, refused]}, on_heartbeat=stuck)
+        runner = _runner(core, _Module("a"), interval=1, restore_retry_seconds=SOON,
+                         heartbeat_interval=0.01, drain_timeout=1.0)
+        with pytest.raises(CoreAuthRefused):
+            await asyncio.wait_for(runner.run(), BOUND)
+        assert len(core.heartbeats) == 1  # it was still on its way
 
 
 class TestAModuleIsWaitedForWhenItIsStopped:
@@ -350,11 +383,14 @@ class TestHeartbeat:
 
     @pytest.mark.parametrize("answer", [
         _UNREACHABLE, APIResult(ok=False, status_code=503, error="http_503"),
-    ], ids=["unreachable", "503"])
+        httpx.ReadError("reset"),
+    ], ids=["unreachable", "503", "raises"])
     async def test_one_core_did_not_take_is_logged_and_sent_again(self, answer):
         # The only heartbeat this runner has to send: its one module will
         # never run, so nothing else would report why.
         async def refuse_the_first(count: int) -> APIResult | None:
+            if count == 1 and isinstance(answer, Exception):
+                raise answer
             return answer if count == 1 else None
 
         module = _Module("a", restore_error=ValueError("cannot read the saved levels"))
@@ -368,15 +404,41 @@ class TestHeartbeat:
             await asyncio.wait_for(task, BOUND)
         assert sent == 2  # refused, then taken, then quiet
         (event,) = [e for e in logs if e["event"] == "heartbeat_failed"]
-        assert (event["status_code"], event["error"]) == (answer.status_code, answer.error)
+        assert (event["status_code"], event["error"]) == (
+            (None, repr(answer)) if isinstance(answer, Exception)
+            else (answer.status_code, answer.error))
+
+    async def test_what_changes_during_a_send_is_sent_next(self):
+        # b fails for good while the heartbeat about a is on its way. Nothing
+        # will run, so no later heartbeat would say so.
+        b_failed = asyncio.Event()
+
+        async def hold_the_first(count: int) -> None:
+            if count == 1:
+                await b_failed.wait()
+
+        async def restored_late() -> APIResult:
+            asyncio.get_running_loop().call_later(0.03, b_failed.set)
+            return _NOT_FOUND
+
+        a, b = (_Module(name, restore_error=ValueError("bad state")) for name in "ab")
+        core = _Core({"b": [_UNREACHABLE, restored_late]}, on_heartbeat=hold_the_first)
+        runner = _runner(core, a, b, restore_retry_seconds=0.05)
+        task = asyncio.create_task(runner.run())
+        await asyncio.sleep(0.3)
+        assert [h["b"]["restore_failed"] for h in core.heartbeats] == [False, True]
+        runner.request_shutdown()
+        await asyncio.wait_for(task, BOUND)
 
     async def test_an_idle_runner_still_reports_in(self):
         # `serve --modules observe.topology` runs once a day; core calls a
         # component degraded after 30s of silence (its GET /heartbeats).
         module = _Module("a")
         core = _Core()
-        await _run_until(_runner(core, module, interval=3600, heartbeat_interval=0.03),
-                         lambda: len(core.heartbeats) >= 4)
+        await _run_until(
+            _runner(core, module, interval=3600, heartbeat_interval=0.03, instance_id="split-a"),
+            lambda: len(core.heartbeats) >= 4)
+        assert core.senders == {("workers", "split-a")}
         assert module.finished == 1
 
     async def test_the_keep_alive_waits_its_interval_each_time(self):
