@@ -688,7 +688,8 @@ column when opened [opensrm-ffpk].
   (from the verdict's `metadata.custom`: `slo_name` else `threshold_key`,
   `current_value`, `target`, `severity`). Missing or non-numeric values
   are null. Id format
-  `"csn-{service}-{environment}-{uuid4hex8}"`. Orphaned empty
+  `"csn-{service}-{environment}-{hex16}"` (derived_ids.py: from the first
+  breach id, else the earliest event id, opensrm-vsgd). Orphaned empty
   windows skipped.
   - `verdict_to_event`: `quality_breach` → QUALITY_SCORE + 0.9;
     others → VERDICT + 0.5.
@@ -1031,8 +1032,15 @@ per core (no lease; multi-instance HA is v2). Pre-designed split:
   `service`; `"unknown"` when none is named; the worker opens the case
   with the same value), which `_emit_verdict` stamps on every respond
   verdict (opensrm-dm33).
-- `_make_incident_id(service) -> "INC-{SERVICE}-YYYYMMDD-HHMMSS-{uuid8}"`
-  (uuid suffix disambiguates same-second opens).
+- `_make_incident_id(service, trigger_id) -> "INC-{SERVICE}-{hex16}"`, derived
+  from the first breach with no incident yet, else the snapshot, so a repeat
+  after a takeover gives the same incident [opensrm-vsgd].
+- An agent's verdict id is derived from the incident, role, pipeline step and
+  judgment action, and `metadata.custom.result` holds the agent's whole
+  result. On a 409 the agent reads the stored verdict and goes on from that
+  result; a remediation taken that way always waits for a person. While it
+  cannot be read, the step runs again next cycle. An approved action runs only
+  if it is the one in the approved verdict (else `proposal_differs`).
 - `filter_after(records, cursor)`: records with `created_at > cursor`.
 - `breach_ids_with_snapshots(snapshot_page) -> set` of breach IDs
   with an associated snapshot (used for fallback dedup without

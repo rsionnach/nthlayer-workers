@@ -8,6 +8,8 @@ verdict will still chain correctly.
 """
 from __future__ import annotations
 
+from enum import Enum
+
 import structlog
 from nthlayer_common.api_client import CoreAPIClient
 from nthlayer_common.cloudevents import wrap_verdict
@@ -17,19 +19,32 @@ from nthlayer_common.verdicts import Verdict, to_dict
 logger = structlog.get_logger(__name__)
 
 
+class Submission(Enum):
+    STORED = "stored"
+    # Core holds another verdict under this derived id: an earlier run of the
+    # same step wrote it, and it stands [opensrm-vsgd].
+    ALREADY_STORED = "already_stored"
+    FAILED = "failed"
+
+
+class StoredVerdictUnreadable(Exception):
+    """Core holds this step's verdict but it could not be read. The incident
+    waits and runs the step again next cycle, rather than go on from an
+    answer core does not hold."""
+
+
 async def submit_verdict_to_core(
     client: CoreAPIClient,
     verdict: Verdict,
     *,
     deployment_id: str | None = None,
-) -> bool:
+) -> Submission:
     """Submit a verdict to core via the CloudEvents-wrapped /verdicts endpoint.
 
-    Returns True on success, False on submission failure. The caller is
-    responsible for deciding whether to chain subsequent verdicts to a
-    failed one — current respond callers (``_emit_verdict``) skip appending
-    on failure so ``verdict_chain[-1]`` always references a verdict that
-    actually exists in core. This keeps the in-memory chain consistent with
+    The caller is responsible for deciding whether to chain subsequent
+    verdicts to a failed one — current respond callers (``_emit_verdict``)
+    skip appending on FAILED so ``verdict_chain[-1]`` always references a
+    verdict that actually exists in core. This keeps the in-memory chain consistent with
     the core-side lineage graph; otherwise consumers walking ancestry via
     ``parent_ids`` would dead-end on dangling references.
 
@@ -45,6 +60,9 @@ async def submit_verdict_to_core(
     # Submit full envelope; core auto-detects and unwraps.
     # See docs/superpowers/decisions/envelope-contract-auto-detect-to-mandatory.md
     result = await client.submit_verdict(envelope)
+    if result.status_code == 409 and result.error == "duplicate":
+        logger.warning("respond_verdict_already_stored", verdict_id=verdict.id)
+        return Submission.ALREADY_STORED
     if not result.ok:
         logger.warning(
             "respond_verdict_submit_failed",
@@ -53,5 +71,5 @@ async def submit_verdict_to_core(
             error=result.error,
         )
         errors_total.labels(component="respond", error_type="verdict_submit").inc()
-        return False
-    return True
+        return Submission.FAILED
+    return Submission.STORED

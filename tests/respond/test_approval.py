@@ -268,10 +268,10 @@ def _respond_verdict(verdict_id: str, role: str, **metadata) -> dict:
     )
 
 
-def _remediation_verdict() -> dict:
+def _remediation_verdict(action: str | None = ACTION, target: str | None = TARGET) -> dict:
     """The remediation agent's verdict (agents/remediation.py puts the
     proposal in metadata.custom)."""
-    return _respond_verdict(REM, "remediation", custom={"proposed_action": ACTION, "target": TARGET})
+    return _respond_verdict(REM, "remediation", custom={"proposed_action": action, "target": target})
 
 
 # A run whose call succeeded and whose verify check passed: the only kind
@@ -329,7 +329,7 @@ def _waiting(core: _Core, module: RespondModule, *, action: str = ACTION) -> Inc
         topology={}, verdict_chain=["vrd-triage", REM], service=TARGET,
         remediation=RemediationResult(proposed_action=action, target=TARGET),
     )
-    core.add(_remediation_verdict())
+    core.add(_remediation_verdict(action))
     module._incidents[context.id] = context
     return context
 
@@ -976,6 +976,30 @@ async def test_unknown_action_escalates():
     assert context.state == IncidentState.ESCALATED
     assert context.metadata[APPROVAL_DECISION]["reason"] == "unknown_action"
     assert handler.calls == []
+
+
+@pytest.mark.parametrize(("approved", "reason"), [
+    ({"action": "rollback"}, "proposal_differs"),
+    ({"target": "payment-api"}, "proposal_differs"),
+    ({"action": None}, "no_proposed_action"),
+    ({"target": None}, "no_proposed_action"),
+])
+async def test_nothing_runs_unless_the_approved_proposal_is_the_one_held(approved, reason):
+    """The operator approved what core holds. When this incident holds
+    another action or target, neither runs [opensrm-vsgd]."""
+    core = _Core()
+    module, handler = _module(core)
+    context = _waiting(core, module)
+    core.verdicts[REM] = _remediation_verdict(**approved)
+    core.approve(REM)
+    await module.process_cycle()
+    assert handler.calls == []
+    assert context.state == IncidentState.ESCALATED
+    assert context.metadata[APPROVAL_DECISION]["reason"] == reason
+    if reason == "proposal_differs":
+        named = {"action": ACTION, "target": TARGET, **approved}
+        assert context.metadata[APPROVAL_DECISION]["detail"] == (
+            f"approved: {named['action']} on {named['target']}")
 
 
 async def test_cooldown_restored_from_core_blocks_the_run():

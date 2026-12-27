@@ -1,0 +1,66 @@
+"""derived_id, and correlate's snapshot id built on it [opensrm-vsgd]."""
+from __future__ import annotations
+
+import re
+from unittest.mock import AsyncMock
+
+import pytest
+from nthlayer_common.api_client import APIResult
+
+from nthlayer_workers.correlate.session import CorrelationDomain, SessionWindow
+from nthlayer_workers.correlate.worker import CorrelateSessionModule, verdict_to_event
+from nthlayer_workers.derived_ids import derived_id
+
+
+def test_same_inputs_same_id():
+    first = derived_id("vrd", "INC-1", "triage")
+    assert first == derived_id("vrd", "INC-1", "triage")
+    assert re.fullmatch(r"vrd-[0-9a-f]{16}", first)
+
+
+@pytest.mark.parametrize("other", [
+    ("INC-2", "triage"), ("INC-1", "remediation"), ("triage", "INC-1"),
+    ("INC-1triage",), ("INC-1", "tri", "age"), ("INC-1", "triage", ""),
+])
+def test_other_inputs_other_id(other):
+    assert derived_id("vrd", *other) != derived_id("vrd", "INC-1", "triage")
+
+
+def _breach(breach_id: str, created_at: str, *, verdict_type: str = "quality_breach"):
+    return verdict_to_event({"id": breach_id, "created_at": created_at,
+                             "type": verdict_type, "service": "checkout"})
+
+
+# 12:10+01:00 is 11:10Z: the earliest instant, though the latest as text.
+_A = ("vrd-a", "2026-12-27T12:10:00+01:00")
+_B = ("vrd-b", "2026-12-27T11:30:00+00:00")
+_C = ("vrd-c", "not-a-time")
+
+
+async def _snapshot(*events, service="checkout", environment="production") -> dict:
+    client = AsyncMock()
+    client.get_changes = AsyncMock(
+        return_value=APIResult(ok=True, status_code=200, data=[], error=None, detail=None))
+    client.get_manifest = AsyncMock(
+        return_value=APIResult(ok=False, status_code=404, data=None, error="x", detail=None))
+    window = SessionWindow(domain=CorrelationDomain(service, environment))
+    window.events = list(events)
+    return await CorrelateSessionModule(client=client)._build_snapshot(window)
+
+
+async def test_snapshot_id_is_the_same_for_the_same_first_breach():
+    snapshot = await _snapshot(_breach(*_A), _breach(*_B))
+    assert re.fullmatch(r"csn-checkout-production-[0-9a-f]{16}", snapshot["id"])
+    reordered = await _snapshot(_breach(*_C), _breach(*_B), _breach(*_A))
+    assert reordered["id"] == snapshot["id"]
+    assert reordered["data"]["parent_ids"] == ["vrd-a", "vrd-b", "vrd-c"]
+
+
+async def test_snapshot_id_differs_by_first_breach_service_and_environment():
+    ids = {
+        (await _snapshot(_breach(*_A)))["id"],
+        (await _snapshot(_breach(*_B)))["id"],
+        (await _snapshot(_breach(*_A), service="search"))["id"],
+        (await _snapshot(_breach(*_A), environment="staging"))["id"],
+    }
+    assert len(ids) == 4

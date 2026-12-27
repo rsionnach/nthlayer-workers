@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import re
 from abc import ABC, abstractmethod
@@ -14,8 +15,15 @@ from nthlayer_common.telemetry import emit_llm_event
 from nthlayer_common.verdicts import Verdict
 from nthlayer_common.verdicts import create as verdict_create
 
+from nthlayer_workers.derived_ids import derived_id
 from nthlayer_workers.llm_provider import provider_for_model
+from nthlayer_workers.respond.context_store import result_from_dict
 from nthlayer_workers.respond.types import AgentRole, IncidentContext
+from nthlayer_workers.respond.verdict_submission import (
+    StoredVerdictUnreadable,
+    Submission,
+    submit_verdict_to_core,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -153,7 +161,12 @@ class AgentBase(ABC):
     # Transport: verdict emission                                          #
     # ------------------------------------------------------------------ #
 
-    async def _emit_verdict(
+    async def _emit_verdict(self, *args: Any, **kwargs: Any) -> Verdict:
+        """``_submit_verdict`` for a caller that has no use for the outcome."""
+        verdict, _ = await self._submit_verdict(*args, **kwargs)
+        return verdict
+
+    async def _submit_verdict(
         self,
         context: IncidentContext,
         subject_summary: str,
@@ -163,7 +176,7 @@ class AgentBase(ABC):
         tags: list[str] | None = None,
         dimensions: dict | None = None,
         metadata: dict | None = None,
-    ) -> Verdict:
+    ) -> tuple[Verdict, Submission]:
         """Create, wire lineage, persist, and register a verdict.
 
         P3-E.1: async. Persists via either a CoreAPIClient (worker mode) or
@@ -238,15 +251,31 @@ class AgentBase(ABC):
         # for the next verdict; the next verdict will instead chain to the
         # previous successfully-submitted verdict (or to the trigger if none).
         if self._client is not None:
-            from nthlayer_workers.respond.verdict_submission import submit_verdict_to_core
-            ok = await submit_verdict_to_core(self._client, v, deployment_id=self._deployment_id)
-            if not ok:
-                return v  # not appended; next verdict chains to last successful predecessor
+            # The pipeline step, as communication runs in two of them. A
+            # degraded verdict may follow the step's normal one, so it has an
+            # id of its own [opensrm-vsgd].
+            last_step = context.last_completed_step_index
+            v.id = derived_id("vrd", context.id, self.role.value,
+                              str(0 if last_step is None else last_step + 1), action)
+            sent = await submit_verdict_to_core(self._client, v, deployment_id=self._deployment_id)
+            if sent is Submission.FAILED:
+                return v, sent  # not appended; next verdict chains to last successful predecessor
         else:
             self._verdict_store.put(v)
-        context.verdict_chain.append(v.id)
+            sent = Submission.STORED
+        if v.id not in context.verdict_chain:  # there already when a step runs again
+            context.verdict_chain.append(v.id)
 
-        return v
+        return v, sent
+
+    async def _stored_result(self, verdict_id: str) -> Any:
+        """The result in the verdict core kept for this step. Raises
+        StoredVerdictUnreadable when core cannot be read, and anything else
+        (a degraded verdict, so a person) when the verdict holds no result."""
+        read = await self._client.get_verdict(verdict_id)
+        if not read.ok:
+            raise StoredVerdictUnreadable(f"{verdict_id}: {read.status_code} {read.error}")
+        return result_from_dict(self.role, read.data["metadata"]["custom"]["result"])
 
     def _write_decision_verdict(
         self,
@@ -576,21 +605,26 @@ class AgentBase(ABC):
             log.info("agent_response", role=self.role.value,
                      response_length=len(response), body=body_preview)
             result = self.parse_response(response, context)
-            context = self._apply_result(context, result)
             confidence = getattr(result, "root_cause_confidence", None) or getattr(result, "confidence", None) or 0.0
             summary = self._build_summary(context, result)
-            verdict = await self._emit_verdict(
+            custom = (self._build_metadata(result) or {}).get("custom", {})
+            verdict, sent = await self._submit_verdict(
                 context,
                 subject_summary=summary,
                 action="flag",
                 confidence=confidence,
                 reasoning=getattr(result, "reasoning", ""),
-                metadata=self._build_metadata(result),
+                metadata={"custom": {**custom, "result": dataclasses.asdict(result)}},
             )
+            if sent is Submission.ALREADY_STORED:
+                result = await self._stored_result(verdict.id)
+            context = self._apply_result(context, result)
             self._write_decision_verdict(context, verdict, system, user, response)
             # Slack notification (fail-open, opt-in via SLACK_WEBHOOK_URL)
             await self._notify_slack(context)
             context = await self._post_execute(context, result)
+        except StoredVerdictUnreadable:
+            raise
         except Exception as exc:  # noqa: BLE001
             log.warning("agent_execute_failed", role=self.role.value,
                         error=str(exc), exc_info=True)

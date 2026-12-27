@@ -20,6 +20,7 @@ from nthlayer_workers.respond.types import (
     IncidentContext,
     IncidentState,
 )
+from nthlayer_workers.respond.verdict_submission import StoredVerdictUnreadable
 
 logger = structlog.get_logger(__name__)
 
@@ -340,6 +341,9 @@ class Coordinator:
                     await asyncio.wait_for(coro, timeout=timeout)
                 else:
                     await coro
+            except StoredVerdictUnreadable as exc:
+                logger.warning("step_waits_for_stored_verdict", incident=context.id, error=str(exc))
+                return context  # this step runs again next cycle
             except TimeoutError:
                 step_label = (
                     step_roles[0].value
@@ -402,6 +406,10 @@ class Coordinator:
         """
         tasks = [self._agents[role].execute(context) for role in roles]
         results = await asyncio.gather(*tasks, return_exceptions=True)
+
+        for result in results:
+            if isinstance(result, StoredVerdictUnreadable):
+                raise result
 
         # strict=True: asyncio.gather preserves task order, so len(results)
         # must equal len(roles) — surface any future drift loudly.

@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, TypedDict
 import structlog
 from nthlayer_common.api_client import APIResult, CoreAPIClient
 
+from nthlayer_workers.derived_ids import derived_id
 from nthlayer_workers.late_events import read_again_from, still_read_again
 from nthlayer_workers.respond import measure_verdict
 from nthlayer_workers.respond.approval import (
@@ -656,7 +657,8 @@ class RespondModule:
             data.get("domain", {}).get("service") or "unknown"
         ]
         tiers = await self._resolve_tiers(affected)
-        ctx = open_from_snapshot(snap, self.config, tiers=tiers)
+        ctx = open_from_snapshot(
+            snap, self.config, tiers=tiers, covered=self._incidents_triggered_from())
         self._incidents[ctx.id] = ctx
 
         service = ctx.service
@@ -999,7 +1001,9 @@ class RespondModule:
     ) -> None:
         """Run the approved action, once.
 
-        Refused before anything runs, escalating: no action or target, an
+        What runs is the action and target in the verdict that was approved.
+        Refused before anything runs, escalating: no action or target, one
+        that is not what this incident holds [opensrm-vsgd], an
         action the registry does not hold, a stub binding (a stub's success
         is not an execution), or a cooldown still running.
 
@@ -1012,10 +1016,13 @@ class RespondModule:
         """
         approval = {"approval_id": read.approval_id, "approved_by": read.approved_by}
         remediation = context.remediation
-        action = remediation.proposed_action if remediation else None
-        target = remediation.target if remediation else None
+        action, target = read.action, read.target
         if remediation is None or not action or not target:
             await self._escalate_approval(context, "no_proposed_action", **approval)
+            return
+        if (action, target) != (remediation.proposed_action, remediation.target):
+            await self._escalate_approval(
+                context, "proposal_differs", detail=f"approved: {action} on {target}", **approval)
             return
         registry = self._ensure_registry()
         try:
@@ -1258,7 +1265,10 @@ class RespondModule:
         """
         from nthlayer_common.verdicts import create as verdict_create
 
-        from nthlayer_workers.respond.verdict_submission import submit_verdict_to_core
+        from nthlayer_workers.respond.verdict_submission import (
+            Submission,
+            submit_verdict_to_core,
+        )
 
         remediation = context.remediation
         v = verdict_create(
@@ -1283,7 +1293,9 @@ class RespondModule:
         v.lineage.context = list(context.trigger_verdict_ids)
         v.lineage.parent = parent
         v.parent_ids = [parent] if parent else list(context.trigger_verdict_ids)
-        if await submit_verdict_to_core(self.client, v, deployment_id=self.deployment_id):
+        v.id = derived_id("vrd", context.id, "approval", parent or "", judgment_action)
+        sent = await submit_verdict_to_core(self.client, v, deployment_id=self.deployment_id)
+        if sent is not Submission.FAILED:
             context.verdict_chain.append(v.id)
 
     @staticmethod

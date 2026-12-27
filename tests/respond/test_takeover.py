@@ -1,0 +1,243 @@
+"""A respond worker that repeats another's unsaved work [opensrm-vsgd].
+
+Two modules share one core and nothing else: the second starts without the
+first's state, as a standby does when the first stopped before saving. The
+fake core answers a repeated id as nthlayer-core does (server.py
+``_conflict_response`` and the ``duplicate: True`` replies, opensrm-rmf9):
+200 for identical content, 409 ``duplicate`` otherwise.
+"""
+from __future__ import annotations
+
+import copy
+import json
+from unittest.mock import AsyncMock
+
+import pytest
+
+from nthlayer_workers.respond.config import RespondConfig
+from nthlayer_workers.respond.safe_actions.registry import SafeAction, SafeActionRegistry
+from nthlayer_workers.respond.types import AgentRole, IncidentState
+from nthlayer_workers.respond.worker import RespondModule
+from nthlayer_workers.respond.worker_helpers import open_from_breach, open_from_snapshot
+from tests.respond.test_approval import _Core, _ok, _refused
+
+BREACH = {
+    "id": "vrd-breach-1", "created_at": "2026-12-27T12:00:00+00:00",
+    "type": "quality_breach", "service": "fraud-detect",
+    "subject": {"type": "agent_output", "service": "fraud-detect", "summary": "breach"},
+    "metadata": {"custom": {}},
+}
+SNAPSHOT = {
+    "id": "csn-1", "created_at": "2026-12-27T12:01:00+00:00",
+    "kind": "correlation_snapshot", "service": "fraud-detect",
+    "data": {
+        "domain": {"service": "fraud-detect", "environment": "production"},
+        "parent_ids": ["vrd-breach-1"], "affected_services": ["fraud-detect"],
+        "blast_radius": [], "peak_severity": 0.9, "event_count": 1, "nl_summary": "s",
+    },
+}
+
+
+class _SharedCore(_Core):
+    def __init__(self) -> None:
+        super().__init__()
+        self.cases: dict[str, dict] = {}
+        self.unreadable: set[str] = set()
+
+    async def get_assessments(self, **_kw):
+        return _ok([copy.deepcopy(SNAPSHOT)])
+
+    async def get_manifest(self, _name):
+        return _refused(404, "not_found")
+
+    async def create_case(self, case):
+        if case["id"] in self.cases:
+            return _refused(409, "duplicate")
+        self.cases[case["id"]] = case
+        return _ok({"id": case["id"]}, status_code=201)
+
+    async def get_verdict(self, verdict_id):
+        if verdict_id in self.unreadable:
+            return _refused(503, "unavailable")
+        return await super().get_verdict(verdict_id)
+
+    async def submit_verdict(self, envelope):
+        verdict = envelope["data"]
+        held = self.verdicts.get(verdict["id"])
+        if held is not None:
+            return _ok({"id": held["id"], "duplicate": True}) if held == verdict else (
+                _refused(409, "duplicate"))
+        return await super().submit_verdict(envelope)
+
+
+def _answers(tag: str, *, action: str = "rollback", target: str = "fraud-detect") -> dict:
+    """What the model says at each step; ``tag`` marks whose answer it is."""
+    return {
+        AgentRole.TRIAGE: {
+            "severity": 1 if tag == "first" else 3, "blast_radius": [tag],
+            "affected_slos": [], "assigned_team": tag, "reasoning": tag, "confidence": 0.9},
+        AgentRole.INVESTIGATION: {
+            "hypotheses": [{"description": tag, "confidence": 0.8, "evidence": [tag],
+                            "change_candidate": None}],
+            "root_cause": tag, "root_cause_confidence": 0.8, "reasoning": tag},
+        AgentRole.COMMUNICATION: {
+            "updates": [{"channel": "status_page", "content": tag, "update_type": "initial"}],
+            "updates_sent": [{"channel": "status_page", "content": tag,
+                              "update_type": "initial"}],
+            "reasoning": tag, "confidence": 0.7},
+        AgentRole.REMEDIATION: {
+            "proposed_action": action, "target": target, "risk_assessment": tag,
+            "requires_human_approval": True, "reasoning": tag, "confidence": 0.8},
+    }
+
+
+def _worker(core: _SharedCore, answers: dict) -> RespondModule:
+    module = RespondModule(
+        client=core,  # type: ignore[arg-type]
+        config=RespondConfig(cycle_interval_seconds=1.0, terminal_retention_seconds=3600.0),
+    )
+    module._agents = module._build_agents()
+    for role, agent in module._agents.items():
+        agent._call_model_structured = AsyncMock(return_value=json.dumps(answers[role]))
+    return module
+
+
+def _incident(module: RespondModule):
+    (incident,) = module._incidents.values()
+    return incident
+
+
+async def test_a_takeover_writes_nothing_twice_and_goes_on_from_the_stored_answers():
+    core = _SharedCore()
+    first = _worker(core, _answers("first"))
+    await first.process_cycle()
+    stored = copy.deepcopy(core.verdicts)
+    # triage, then investigation and communication, then remediation
+    assert len(stored) == 4
+
+    second = _worker(core, _answers("second", action="scale_up", target="payment-api"))
+    await second.process_cycle()
+
+    assert core.verdicts == stored
+    assert len(core.cases) == 1
+    before, after = _incident(first), _incident(second)
+    assert after.id == before.id
+    assert after.state == before.state == IncidentState.AWAITING_APPROVAL
+    assert after.verdict_chain == before.verdict_chain
+    for role in AgentRole:
+        assert getattr(after, role.value) == getattr(before, role.value), role
+    assert after.remediation.proposed_action == "rollback"
+
+
+async def test_an_action_the_first_worker_ran_is_not_run_again():
+    """An action that needs no approval runs once: the worker that finds the
+    proposal stored cannot tell whether it ran, so it waits for a person."""
+    ran: list[str] = []
+
+    async def run(target, context, **_kwargs) -> dict:
+        ran.append(target)
+        return {"success": True, "detail": "done", "verified": True}
+
+    core = _SharedCore()
+    modules = []
+    for tag in ("first", "second"):
+        answers = _answers(tag, action="restart_canary")
+        answers[AgentRole.REMEDIATION]["requires_human_approval"] = False
+        module = _worker(core, answers)
+        registry = SafeActionRegistry()
+        registry.register(SafeAction(
+            name="restart_canary", description="d", target_type="service",
+            requires_approval=False, cooldown_seconds=0, handler=run))
+        module._agents[AgentRole.REMEDIATION]._registry = registry
+        await module.process_cycle()
+        modules.append(module)
+
+    assert ran == ["fraud-detect"]
+    assert _incident(modules[0]).remediation.executed is True
+    assert _incident(modules[1]).state == IncidentState.AWAITING_APPROVAL
+    assert _incident(modules[1]).remediation.executed is False
+
+
+@pytest.mark.parametrize("role", list(AgentRole))
+async def test_an_incident_waits_while_the_stored_verdict_cannot_be_read(role):
+    core = _SharedCore()
+    first = _worker(core, _answers("first"))
+    await first.process_cycle()
+    stored = copy.deepcopy(core.verdicts)
+    (held,) = [i for i, v in stored.items() if v["type"] == role.value]
+    core.unreadable = {held}
+
+    second = _worker(core, _answers("second"))
+    await second.process_cycle()
+    waiting = _incident(second)
+    assert waiting.state not in (IncidentState.AWAITING_APPROVAL, IncidentState.FAILED,
+                                 IncidentState.ESCALATED, IncidentState.RESOLVED)
+    assert getattr(waiting, role.value) is None  # not the answer core does not hold
+    assert core.verdicts == stored  # no degraded verdict either
+
+    core.unreadable = set()
+    await second.process_cycle()
+    assert _incident(second).state == IncidentState.AWAITING_APPROVAL
+    assert getattr(_incident(second), role.value) == getattr(_incident(first), role.value)
+    chain = _incident(second).verdict_chain
+    assert sorted(chain) == sorted(stored)
+    assert len(chain) == len(set(chain))
+    assert chain[-1] == _incident(first).verdict_chain[-1]
+
+
+async def test_a_stored_verdict_without_a_result_is_handed_to_a_person():
+    core = _SharedCore()
+    await _worker(core, _answers("first")).process_cycle()
+    (triage,) = [v for v in core.verdicts.values() if v["type"] == "triage"]
+    del triage["metadata"]["custom"]["result"]
+
+    second = _worker(core, _answers("second"))
+    await second.process_cycle()
+
+    assert _incident(second).triage is None
+    (degraded,) = [v for v in core.verdicts.values()
+                   if v["type"] == "triage" and v["judgment"]["action"] == "escalate"]
+    assert degraded["id"] != triage["id"]
+    assert _incident(second).state == IncidentState.ESCALATED
+
+
+async def test_the_two_communication_steps_have_different_ids():
+    core = _SharedCore()
+    module = _worker(core, _answers("first"))
+    await module.process_cycle()
+    incident = _incident(module)
+    agent = module._agents[AgentRole.COMMUNICATION]
+    before = [i for i, v in core.verdicts.items() if v["type"] == "communication"]
+    incident.last_completed_step_index = 2
+    await agent.execute(incident)
+    after = [i for i, v in core.verdicts.items() if v["type"] == "communication"]
+    assert len(before) == 1 and len(after) == 2
+
+
+def test_an_incident_has_one_id_from_either_trigger():
+    config = RespondConfig()
+    from_snapshot = open_from_snapshot(SNAPSHOT, config)
+    assert open_from_breach(BREACH, config).id == from_snapshot.id
+    other = {**SNAPSHOT, "data": {**SNAPSHOT["data"], "parent_ids": ["vrd-breach-2"]}}
+    assert open_from_snapshot(other, config).id != from_snapshot.id
+
+
+def test_a_snapshot_without_breaches_gives_its_own_id():
+    config = RespondConfig()
+    bare = {**SNAPSHOT, "data": {**SNAPSHOT["data"], "parent_ids": []}}
+    assert open_from_snapshot(bare, config).id == open_from_snapshot(bare, config).id
+    assert open_from_snapshot({**bare, "id": "csn-2"}, config).id != (
+        open_from_snapshot(bare, config).id)
+
+
+async def test_a_snapshot_of_a_breach_already_open_and_a_new_one_opens_another():
+    """Without ``covered`` the second incident would replace the first."""
+    core = _SharedCore()
+    module = _worker(core, _answers("first"))
+    opened = await module._open_incident_from_breach(BREACH)
+    both = {**SNAPSHOT, "data": {**SNAPSHOT["data"],
+                                 "parent_ids": ["vrd-breach-1", "vrd-breach-2"]}}
+    second = await module._open_incident_from_snapshot(both)
+    assert second != opened
+    assert set(module._incidents) == {opened, second}
+    assert len(core.cases) == 2

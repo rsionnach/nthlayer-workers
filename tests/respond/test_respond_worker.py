@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
@@ -733,8 +734,8 @@ def test_open_from_snapshot_id_format():
     snap = _snapshot(service="payment-api")
     ctx = open_from_snapshot(snap, cfg)
     assert ctx.id.startswith("INC-PAYMENT-API-")
-    # Format: INC-<SVC>-YYYYMMDD-HHMMSS-<uuid8>
-    assert ctx.id.count("-") >= 4
+    # Format: INC-<SVC>-<16 hex>
+    assert re.fullmatch(r"INC-PAYMENT-API-[0-9a-f]{16}", ctx.id)
 
 
 def test_open_from_snapshot_captures_escalation_threshold():
@@ -871,8 +872,13 @@ async def test_fallback_path_lineage_walk(fake_client, config):
 
     # Run pipeline-like sequence: 4 verdicts (triage → investigation → comm → remediation)
     v1 = await agent._emit_verdict(ctx, "triage", "flag", 0.5, "r")
+    ctx.last_completed_step_index = 0
+    agent.role = AgentRole.INVESTIGATION
     v2 = await agent._emit_verdict(ctx, "investigation", "flag", 0.6, "r")
+    agent.role = AgentRole.COMMUNICATION
     v3 = await agent._emit_verdict(ctx, "communication", "flag", 0.5, "r")
+    ctx.last_completed_step_index = 1
+    agent.role = AgentRole.REMEDIATION
     v4 = await agent._emit_verdict(ctx, "remediation", "flag", 0.5, "r")
 
     # Walk parent_ids back through the chain

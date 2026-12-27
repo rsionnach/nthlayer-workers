@@ -8,6 +8,8 @@ from typing import Protocol
 
 from nthlayer_workers.respond.types import (
     TERMINAL_STATES,
+    AgentResult,
+    AgentRole,
     CommunicationResult,
     CommunicationUpdate,
     Hypothesis,
@@ -45,6 +47,27 @@ def incident_context_to_dict(ctx: IncidentContext) -> dict:
     return dataclasses.asdict(ctx)
 
 
+def result_from_dict(role: AgentRole, data: dict) -> AgentResult:
+    """An agent's result from its ``dataclasses.asdict`` form."""
+    if role is AgentRole.TRIAGE:
+        return TriageResult(**data)
+    if role is AgentRole.INVESTIGATION:
+        return InvestigationResult(
+            hypotheses=[Hypothesis(**h) for h in data.get("hypotheses", [])],
+            root_cause=data.get("root_cause"),
+            root_cause_confidence=data.get("root_cause_confidence", 0.0),
+            reasoning=data.get("reasoning", ""),
+            confidence=data.get("confidence"),
+        )
+    if role is AgentRole.COMMUNICATION:
+        return CommunicationResult(
+            updates_sent=[CommunicationUpdate(**u) for u in data.get("updates_sent", [])],
+            reasoning=data.get("reasoning", ""),
+            confidence=data.get("confidence"),
+        )
+    return RemediationResult(**data)
+
+
 _REQUIRED_INCIDENT_FIELDS = ("id", "state", "created_at", "updated_at", "trigger_source")
 
 
@@ -65,35 +88,10 @@ def incident_context_from_dict(data: dict) -> IncidentContext:
     # Reconstruct nested dataclasses manually because dict unpacking alone
     # would leave them as plain dicts.
 
-    triage: TriageResult | None = None
-    if data.get("triage") is not None:
-        triage = TriageResult(**data["triage"])
-
-    investigation: InvestigationResult | None = None
-    if data.get("investigation") is not None:
-        inv = data["investigation"]
-        hypotheses = [Hypothesis(**h) for h in inv.get("hypotheses", [])]
-        investigation = InvestigationResult(
-            hypotheses=hypotheses,
-            root_cause=inv.get("root_cause"),
-            root_cause_confidence=inv.get("root_cause_confidence", 0.0),
-            reasoning=inv.get("reasoning", ""),
-            confidence=inv.get("confidence"),
-        )
-
-    communication: CommunicationResult | None = None
-    if data.get("communication") is not None:
-        comm = data["communication"]
-        updates_sent = [CommunicationUpdate(**u) for u in comm.get("updates_sent", [])]
-        communication = CommunicationResult(
-            updates_sent=updates_sent,
-            reasoning=comm.get("reasoning", ""),
-            confidence=comm.get("confidence"),
-        )
-
-    remediation: RemediationResult | None = None
-    if data.get("remediation") is not None:
-        remediation = RemediationResult(**data["remediation"])
+    results = {
+        role.value: result_from_dict(role, data[role.value])
+        for role in AgentRole if data.get(role.value) is not None
+    }
 
     # ``state`` must round-trip from get_state(), so missing/unknown is a
     # genuine corruption. Default to TRIGGERED (an actual IncidentState value)
@@ -108,10 +106,7 @@ def incident_context_from_dict(data: dict) -> IncidentContext:
         trigger_source=data.get("trigger_source", ""),
         trigger_verdict_ids=data.get("trigger_verdict_ids", []),
         topology=data.get("topology", {}),
-        triage=triage,
-        investigation=investigation,
-        communication=communication,
-        remediation=remediation,
+        **results,
         verdict_chain=data.get("verdict_chain", []),
         last_completed_step_index=data.get("last_completed_step_index"),
         error=data.get("error"),

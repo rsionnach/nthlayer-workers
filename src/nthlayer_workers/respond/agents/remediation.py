@@ -192,6 +192,13 @@ class RemediationAgent(AgentBase):
         context.remediation = result
         return context
 
+    async def _stored_result(self, verdict_id: str) -> RemediationResult:
+        result = await super()._stored_result(verdict_id)
+        # Whoever stored the proposal may have run it already, so it is not
+        # run again without a person.
+        result.requires_human_approval = True
+        return result
+
     def _build_metadata(self, result: RemediationResult) -> dict:
         # Structured fields for downstream consumers (bench brief,
         # post-incident review, P3-E.3 safe-action execution, audit tooling).
