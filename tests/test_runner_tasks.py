@@ -52,7 +52,7 @@ class _Core:
         self.asked_for: list[str] = []
         self.saved: list[str] = []
         self.heartbeats: list[dict[str, Any]] = []
-        self.senders: set[tuple[str, str]] = set()
+        self.senders: set[tuple[Any, ...]] = set()
 
     async def get_component_state(self, name: str) -> APIResult:
         self.asked_for.append(name)
@@ -69,7 +69,7 @@ class _Core:
     async def heartbeat(self, *, component: str, instance_id: str,
                         state: dict[str, Any]) -> APIResult:
         self.heartbeats.append(state["module_status"])
-        self.senders.add((component, instance_id))
+        self.senders.add((component, instance_id, *state["modules"]))
         answer = None
         if self.on_heartbeat is not None:
             answer = await self.on_heartbeat(len(self.heartbeats))
@@ -252,6 +252,29 @@ class TestOneFailureStopsThemAll:
         assert busy.cut_off is True
         assert (refused.started, core.saved) == (0, [])
 
+    async def test_a_refusal_is_raised_when_other_tasks_end_in_the_same_instant(self):
+        # 20 modules end for good, on the turn of the loop core refuses one.
+        answer_now = asyncio.Event()
+
+        async def bad_state() -> APIResult:
+            await answer_now.wait()
+            return _NOT_FOUND
+
+        async def refused() -> APIResult:
+            await answer_now.wait()
+            await asyncio.sleep(0)  # the others' last tick
+            return _UNAUTHORIZED
+
+        ending = [_Module(f"m{n}", restore_error=ValueError("bad state")) for n in range(20)]
+        core = _Core({m.name: [_UNREACHABLE, bad_state] for m in ending}
+                     | {"a": [_UNREACHABLE, refused]})
+        runner = _runner(core, *ending, _Module("a"), restore_retry_seconds=0)
+        runner.tick_interval = 0
+        asyncio.get_running_loop().call_later(SOON, answer_now.set)
+        asyncio.get_running_loop().call_later(4 * SOON, runner.request_shutdown)
+        with pytest.raises(CoreAuthRefused):
+            await asyncio.wait_for(runner.run(), BOUND)
+
     async def test_a_stray_cancellation_is_raised_and_the_rest_cancelled(self):
         busy = _Module("busy", _hang)
 
@@ -433,12 +456,14 @@ class TestHeartbeat:
     async def test_an_idle_runner_still_reports_in(self):
         # `serve --modules observe.topology` runs once a day; core calls a
         # component degraded after 30s of silence (its GET /heartbeats).
-        module = _Module("a")
+        # One module that will never run does not silence the other.
+        bad, module = _Module("bad", restore_error=ValueError("bad state")), _Module("a")
         core = _Core()
         await _run_until(
-            _runner(core, module, interval=3600, heartbeat_interval=0.03, instance_id="split-a"),
-            lambda: len(core.heartbeats) >= 4)
-        assert core.senders == {("workers", "split-a")}
+            _runner(core, bad, module, interval=3600, heartbeat_interval=0.03,
+                    instance_id="split-a"),
+            lambda: len(core.heartbeats) >= 8)
+        assert core.senders == {("workers", "split-a", "bad", "a")}
         assert module.finished == 1
 
     async def test_the_keep_alive_waits_its_interval_each_time(self):

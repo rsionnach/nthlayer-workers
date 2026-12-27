@@ -588,6 +588,18 @@ async def test_an_open_window_s_events_are_read_again_however_old(no_llm):
     assert len(window.events) == 14
 
 
+async def test_every_open_window_holds_the_cursor(no_llm):
+    # Read in one poll, newest first, so b's window opens before the older one.
+    core = _Core()
+    core.rows += [_assessment(f"a{ago}", _now(-ago)) for ago in range(400, 0, -50)]
+    core.rows.append({**_assessment("b", _now()), "service": "b"})
+    module = CorrelateSessionModule(client=core, gap_seconds=1000)
+    await module.process_cycle()
+    after = await _restarted(module, core)
+    await after.process_cycle()
+    assert [len(w.events) for w in after._manager.open_windows.values()] == [1, 8]
+
+
 async def test_a_restart_reads_an_open_window_s_events_again():
     # A window is saved without its events, so they must be read again for
     # its snapshot to hold them.
