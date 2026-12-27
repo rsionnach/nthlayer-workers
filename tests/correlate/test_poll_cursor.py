@@ -548,12 +548,12 @@ async def test_a_read_that_always_fails_does_not_hold_the_cursor_for_good(clock)
 
 async def test_a_breach_s_snapshot_is_sent_before_the_others(no_llm):
     core = _Core()
-    module = CorrelateSessionModule(client=core, gap_seconds=0.05)
+    module = CorrelateSessionModule(client=core, gap_seconds=1000)
     # More than are summarised at once, so the breach goes in the first round.
     core.rows += [{**_assessment(f"a{n}", _now()), "service": f"s{n}"} for n in range(25)]
     await module.process_cycle()
     assert core.snapshots == []  # their windows are open, and older
-    await asyncio.sleep(0.06)
+    module.gap_seconds = module._manager.gap_seconds = 0  # now they all close
     core.rows.append(_verdict("breach", _now()))
     await module.process_cycle()
     assert core.snapshots == [["breach"]] + [[]] * 25
