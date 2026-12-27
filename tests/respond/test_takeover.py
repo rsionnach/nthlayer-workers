@@ -13,10 +13,18 @@ import json
 from unittest.mock import AsyncMock
 
 import pytest
+from nthlayer_common.verdicts import create as verdict_create
 
 from nthlayer_workers.respond.config import RespondConfig
+from nthlayer_workers.respond.context_store import result_from_dict
 from nthlayer_workers.respond.safe_actions.registry import SafeAction, SafeActionRegistry
-from nthlayer_workers.respond.types import AgentRole, IncidentState
+from nthlayer_workers.respond.types import (
+    AgentRole,
+    CommunicationResult,
+    IncidentState,
+    InvestigationResult,
+)
+from nthlayer_workers.respond.verdict_submission import Submission, submit_verdict_to_core
 from nthlayer_workers.respond.worker import RespondModule
 from nthlayer_workers.respond.worker_helpers import open_from_breach, open_from_snapshot
 from tests.respond.test_approval import _Core, _ok, _refused
@@ -43,6 +51,7 @@ class _SharedCore(_Core):
         super().__init__()
         self.cases: dict[str, dict] = {}
         self.unreadable: set[str] = set()
+        self.sources: set[str] = set()
 
     async def get_assessments(self, **_kw):
         return _ok([copy.deepcopy(SNAPSHOT)])
@@ -62,6 +71,7 @@ class _SharedCore(_Core):
         return await super().get_verdict(verdict_id)
 
     async def submit_verdict(self, envelope):
+        self.sources.add(envelope["source"])
         verdict = envelope["data"]
         held = self.verdicts.get(verdict["id"])
         if held is not None:
@@ -77,13 +87,12 @@ def _answers(tag: str, *, action: str = "rollback", target: str = "fraud-detect"
             "severity": 1 if tag == "first" else 3, "blast_radius": [tag],
             "affected_slos": [], "assigned_team": tag, "reasoning": tag, "confidence": 0.9},
         AgentRole.INVESTIGATION: {
-            "hypotheses": [{"description": tag, "confidence": 0.8, "evidence": [tag],
-                            "change_candidate": None}],
+            "hypotheses": [{"description": f"{tag} {n}", "confidence": 0.8, "evidence": [tag],
+                            "change_candidate": None} for n in (1, 2)],
             "root_cause": tag, "root_cause_confidence": 0.8, "reasoning": tag},
         AgentRole.COMMUNICATION: {
-            "updates": [{"channel": "status_page", "content": tag, "update_type": "initial"}],
-            "updates_sent": [{"channel": "status_page", "content": tag,
-                              "update_type": "initial"}],
+            "updates": [{"channel": channel, "content": tag, "update_type": "initial"}
+                        for channel in ("status_page", "slack")],
             "reasoning": tag, "confidence": 0.7},
         AgentRole.REMEDIATION: {
             "proposed_action": action, "target": target, "risk_assessment": tag,
@@ -95,6 +104,7 @@ def _worker(core: _SharedCore, answers: dict) -> RespondModule:
     module = RespondModule(
         client=core,  # type: ignore[arg-type]
         config=RespondConfig(cycle_interval_seconds=1.0, terminal_retention_seconds=3600.0),
+        deployment_id="site-7",
     )
     module._agents = module._build_agents()
     for role, agent in module._agents.items():
@@ -114,6 +124,12 @@ async def test_a_takeover_writes_nothing_twice_and_goes_on_from_the_stored_answe
     stored = copy.deepcopy(core.verdicts)
     # triage, then investigation and communication, then remediation
     assert len(stored) == 4
+    assert all("site-7" in source for source in core.sources)
+    (proposal,) = [v for v in stored.values() if v["type"] == "remediation"]
+    custom = proposal["metadata"]["custom"]
+    assert (custom["proposed_action"], custom["target"]) == ("rollback", "fraud-detect")
+    assert len(_incident(first).investigation.hypotheses) == 2
+    assert len(_incident(first).communication.updates_sent) == 2
 
     second = _worker(core, _answers("second", action="scale_up", target="payment-api"))
     await second.process_cycle()
@@ -212,6 +228,75 @@ async def test_the_two_communication_steps_have_different_ids():
     await agent.execute(incident)
     after = [i for i, v in core.verdicts.items() if v["type"] == "communication"]
     assert len(before) == 1 and len(after) == 2
+
+
+async def test_two_incidents_do_not_share_verdict_ids():
+    core = _SharedCore()
+    module = _worker(core, _answers("first"))
+    for breach_id in ("vrd-breach-1", "vrd-breach-2"):
+        await module._open_incident_from_breach({**BREACH, "id": breach_id})
+    one, two = module._incidents.values()
+    await module._drive_active_incidents()
+    assert len(one.verdict_chain) == len(two.verdict_chain) == 4
+    assert not set(one.verdict_chain) & set(two.verdict_chain)
+
+
+async def _approval_id(core, *, incident="INC-1", approval="vrd-approval-1", action="escalate"):
+    module = _worker(core, _answers("first"))
+    context = open_from_breach(BREACH, RespondConfig())
+    context.id = incident
+    await module._emit_approval_verdict(
+        context, judgment_action=action, confidence=0.0, summary="s", reasoning="r",
+        approval_id=approval, approved_by="operator-1")
+    (verdict_id,) = context.verdict_chain
+    return verdict_id
+
+
+async def test_what_an_approval_led_to_is_recorded_once():
+    core = _SharedCore()
+    first = await _approval_id(core)
+    assert await _approval_id(core) == first
+    assert list(core.verdicts) == [first]
+    assert all("site-7" in source for source in core.sources)
+    others = [await _approval_id(core, incident="INC-2"),
+              await _approval_id(core, approval="vrd-approval-2"),
+              await _approval_id(core, action="approve")]
+    assert len({first, *others}) == 4
+
+
+@pytest.mark.parametrize(("reply", "expected"), [
+    (_ok({"id": "v"}, status_code=201), Submission.STORED),
+    (_ok({"id": "v", "duplicate": True}), Submission.STORED),
+    (_refused(409, "duplicate"), Submission.ALREADY_STORED),
+    (_refused(409, "conflict"), Submission.FAILED),
+    (_refused(503, "unavailable"), Submission.FAILED),
+])
+async def test_what_each_answer_from_core_means(reply, expected):
+    client = AsyncMock()
+    client.submit_verdict = AsyncMock(return_value=reply)
+    verdict = verdict_create(
+        subject={"type": "triage", "ref": "INC-1", "summary": "s"},
+        judgment={"action": "flag", "confidence": 0.5, "reasoning": "r"},
+        producer={"system": "nthlayer-respond"})
+    assert await submit_verdict_to_core(client, verdict) is expected
+
+
+@pytest.mark.parametrize(("role", "expected"), [
+    (AgentRole.INVESTIGATION, InvestigationResult([], None, 0.0, "", None)),
+    (AgentRole.COMMUNICATION, CommunicationResult([], "", None)),
+])
+def test_a_stored_result_with_fields_missing_reads_as_empty(role, expected):
+    assert result_from_dict(role, {}) == expected
+
+
+def test_the_first_breach_without_an_incident_sets_the_id():
+    config = RespondConfig()
+    both = {**SNAPSHOT, "data": {**SNAPSHOT["data"],
+                                 "parent_ids": ["vrd-breach-1", "vrd-breach-2"]}}
+    one = open_from_breach(BREACH, config).id
+    two = open_from_breach({**BREACH, "id": "vrd-breach-2"}, config).id
+    assert open_from_snapshot(both, config).id == one
+    assert open_from_snapshot(both, config, covered={"vrd-breach-1"}).id == two
 
 
 def test_an_incident_has_one_id_from_either_trigger():

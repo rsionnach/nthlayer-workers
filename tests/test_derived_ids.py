@@ -31,10 +31,11 @@ def _breach(breach_id: str, created_at: str, *, verdict_type: str = "quality_bre
                              "type": verdict_type, "service": "checkout"})
 
 
-# 12:10+01:00 is 11:10Z: the earliest instant, though the latest as text.
-_A = ("vrd-a", "2026-12-27T12:10:00+01:00")
-_B = ("vrd-b", "2026-12-27T11:30:00+00:00")
-_C = ("vrd-c", "not-a-time")
+# 12:10+01:00 is 11:10Z: the earliest instant, though the latest as text and
+# the last by id. A time that does not parse goes last.
+_A = ("vrd-z", "2026-12-27T12:10:00+01:00")
+_B = ("vrd-m", "2026-12-27T11:30:00+00:00")
+_C = ("vrd-a", "not-a-time")
 
 
 async def _snapshot(*events, service="checkout", environment="production") -> dict:
@@ -53,7 +54,22 @@ async def test_snapshot_id_is_the_same_for_the_same_first_breach():
     assert re.fullmatch(r"csn-checkout-production-[0-9a-f]{16}", snapshot["id"])
     reordered = await _snapshot(_breach(*_C), _breach(*_B), _breach(*_A))
     assert reordered["id"] == snapshot["id"]
-    assert reordered["data"]["parent_ids"] == ["vrd-a", "vrd-b", "vrd-c"]
+    assert reordered["data"]["parent_ids"] == ["vrd-z", "vrd-m", "vrd-a"]
+
+
+async def test_an_earlier_event_that_is_not_a_breach_does_not_set_the_id():
+    earlier = _breach("vrd-other", "2026-12-27T10:00:00+00:00", verdict_type="judgment")
+    with_other = await _snapshot(earlier, _breach(*_A), _breach(*_B))
+    assert with_other["id"] == (await _snapshot(_breach(*_A)))["id"]
+    assert with_other["data"]["parent_ids"] == ["vrd-z", "vrd-m"]
+
+
+async def test_without_a_breach_the_earliest_event_sets_the_id():
+    early = _breach("vrd-y", "2026-12-27T10:00:00+00:00", verdict_type="judgment")
+    late = _breach("vrd-x", "2026-12-27T11:00:00+00:00", verdict_type="judgment")
+    both = await _snapshot(late, early)
+    assert both["id"] == (await _snapshot(early))["id"]
+    assert both["id"] != (await _snapshot(late))["id"]
 
 
 async def test_snapshot_id_differs_by_first_breach_service_and_environment():

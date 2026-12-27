@@ -251,12 +251,11 @@ class AgentBase(ABC):
         # for the next verdict; the next verdict will instead chain to the
         # previous successfully-submitted verdict (or to the trigger if none).
         if self._client is not None:
-            # The pipeline step, as communication runs in two of them. A
-            # degraded verdict may follow the step's normal one, so it has an
-            # id of its own [opensrm-vsgd].
-            last_step = context.last_completed_step_index
+            # The last completed step, as communication runs in two steps. The
+            # action, as a degraded verdict may follow the same step's normal
+            # one [opensrm-vsgd].
             v.id = derived_id("vrd", context.id, self.role.value,
-                              str(0 if last_step is None else last_step + 1), action)
+                              str(context.last_completed_step_index), action)
             sent = await submit_verdict_to_core(self._client, v, deployment_id=self._deployment_id)
             if sent is Submission.FAILED:
                 return v, sent  # not appended; next verdict chains to last successful predecessor

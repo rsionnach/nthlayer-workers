@@ -60,7 +60,7 @@ async def submit_verdict_to_core(
     # Submit full envelope; core auto-detects and unwraps.
     # See docs/superpowers/decisions/envelope-contract-auto-detect-to-mandatory.md
     result = await client.submit_verdict(envelope)
-    if result.status_code == 409 and result.error == "duplicate":
+    if result.error == "duplicate":
         logger.warning("respond_verdict_already_stored", verdict_id=verdict.id)
         return Submission.ALREADY_STORED
     if not result.ok:
