@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, TypedDict
 import structlog
 from nthlayer_common.api_client import APIResult, CoreAPIClient
 
+from nthlayer_workers.derived_ids import derived_id
 from nthlayer_workers.late_events import read_again_from, still_read_again
 from nthlayer_workers.respond import measure_verdict
 from nthlayer_workers.respond.approval import (
@@ -293,8 +294,9 @@ class RespondModule:
 
     **Single-instance contract (v1.5):** RespondModule does NOT acquire a lease
     on triggers or incidents. Two RespondModule instances polling the same core
-    will both ingest the same snapshots/breaches and open duplicate incidents
-    (different INC-... ids, identical trigger_verdict_ids). v1.5 deployments
+    will both ingest the same snapshots/breaches and drive the same incidents
+    (the ids are derived, so they match [opensrm-vsgd]): each repeats the
+    other's work and overwrites its saved state. v1.5 deployments
     must run exactly one workers process per core. Multi-instance HA is a v2
     concern (see spec "Out of P3-E.1 scope" — case-API integration covers
     lease-based ownership for incidents).
@@ -656,7 +658,8 @@ class RespondModule:
             data.get("domain", {}).get("service") or "unknown"
         ]
         tiers = await self._resolve_tiers(affected)
-        ctx = open_from_snapshot(snap, self.config, tiers=tiers)
+        ctx = open_from_snapshot(
+            snap, self.config, tiers=tiers, covered=self._incidents_triggered_from())
         self._incidents[ctx.id] = ctx
 
         service = ctx.service
@@ -999,7 +1002,9 @@ class RespondModule:
     ) -> None:
         """Run the approved action, once.
 
-        Refused before anything runs, escalating: no action or target, an
+        What runs is the action and target in the verdict that was approved.
+        Refused before anything runs, escalating: no action or target, one
+        that is not what this incident holds [opensrm-vsgd], an
         action the registry does not hold, a stub binding (a stub's success
         is not an execution), or a cooldown still running.
 
@@ -1012,10 +1017,15 @@ class RespondModule:
         """
         approval = {"approval_id": read.approval_id, "approved_by": read.approved_by}
         remediation = context.remediation
-        action = remediation.proposed_action if remediation else None
-        target = remediation.target if remediation else None
+        action, target = read.action, read.target
         if remediation is None or not action or not target:
-            await self._escalate_approval(context, "no_proposed_action", **approval)
+            await self._escalate_approval(
+                context, "no_proposed_action", approved=(action, target), **approval)
+            return
+        if (action, target) != (remediation.proposed_action, remediation.target):
+            await self._escalate_approval(
+                context, "proposal_differs", approved=(action, target),
+                detail=f"held: {remediation.proposed_action} on {remediation.target}", **approval)
             return
         registry = self._ensure_registry()
         try:
@@ -1092,7 +1102,7 @@ class RespondModule:
             context, judgment_action="approve", confidence=1.0,
             summary=f"executed: {action} on {target}",
             reasoning=f"{who} approved {action} on {target} ({read.approval_id}): {detail}",
-            **approval,
+            action=action, target=target, **approval,
         )
         logger.info(
             "respond_approval_executed", incident_id=context.id, action=action,
@@ -1210,8 +1220,12 @@ class RespondModule:
         approval_id: str | None = None,
         approved_by: str | None = None,
         detail: str | None = None,
+        approved: tuple[str | None, str | None] | None = None,
     ) -> None:
         """Move the incident to ESCALATED, recording why in a verdict.
+
+        ``approved`` is the action and target to record, when they are not
+        the ones the incident holds.
 
         From AWAITING_APPROVAL, or from RESOLVED when a reject is found to
         have landed while the action ran (``rejected_during_run``). The
@@ -1225,13 +1239,13 @@ class RespondModule:
         # incident escalated, not waiting to be acted on again.
         self._leave_approval(context, IncidentState.ESCALATED)
         remediation = context.remediation
-        action = remediation.proposed_action if remediation else None
-        target = remediation.target if remediation else None
+        held = (remediation.proposed_action, remediation.target) if remediation else (None, None)
+        action, target = approved or held
         await self._emit_approval_verdict(
             context, judgment_action="escalate", confidence=0.0,
             summary=_escalation_summary(reason, action, target),
             reasoning=f"{reason}: {detail}" if detail else reason,
-            approval_id=approval_id, approved_by=approved_by,
+            approval_id=approval_id, approved_by=approved_by, action=action, target=target,
         )
         logger.warning(
             "respond_approval_escalated", incident_id=context.id, reason=reason,
@@ -1248,6 +1262,8 @@ class RespondModule:
         reasoning: str,
         approval_id: str | None,
         approved_by: str | None,
+        action: str | None,
+        target: str | None,
     ) -> None:
         """Submit a remediation verdict recording what the approval led to.
 
@@ -1258,9 +1274,11 @@ class RespondModule:
         """
         from nthlayer_common.verdicts import create as verdict_create
 
-        from nthlayer_workers.respond.verdict_submission import submit_verdict_to_core
+        from nthlayer_workers.respond.verdict_submission import (
+            Submission,
+            submit_verdict_to_core,
+        )
 
-        remediation = context.remediation
         v = verdict_create(
             subject={
                 "type": "remediation",
@@ -1271,8 +1289,8 @@ class RespondModule:
             judgment={"action": judgment_action, "confidence": confidence, "reasoning": reasoning},
             producer={"system": "nthlayer-respond", "instance": "approval"},
             metadata={"custom": {
-                "approved_action": remediation.proposed_action if remediation else None,
-                "target": remediation.target if remediation else None,
+                "approved_action": action,
+                "target": target,
                 "approved_by": approved_by,
                 "approval_id": approval_id,
             }},
@@ -1283,7 +1301,9 @@ class RespondModule:
         v.lineage.context = list(context.trigger_verdict_ids)
         v.lineage.parent = parent
         v.parent_ids = [parent] if parent else list(context.trigger_verdict_ids)
-        if await submit_verdict_to_core(self.client, v, deployment_id=self.deployment_id):
+        v.id = derived_id("vrd", context.id, "approval", parent or "", judgment_action)
+        sent = await submit_verdict_to_core(self.client, v, deployment_id=self.deployment_id)
+        if sent is not Submission.FAILED:
             context.verdict_chain.append(v.id)
 
     @staticmethod

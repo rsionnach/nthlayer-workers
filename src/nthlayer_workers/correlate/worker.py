@@ -27,6 +27,7 @@ from nthlayer_workers.correlate.session import (
 )
 from nthlayer_workers.correlate.timestamps import parse_aware
 from nthlayer_workers.correlate.types import EventType, SitRepEvent
+from nthlayer_workers.derived_ids import derived_id, verdict_service
 from nthlayer_workers.late_events import LATE_SECONDS
 
 logger = structlog.get_logger()
@@ -306,9 +307,11 @@ class CorrelateSessionModule:
         # the bench's verdict-ancestors lineage walk).
         # See docs/superpowers/decisions/verdict-assessment-taxonomy-boundary.md
         # See docs/superpowers/decisions/eager-case-creation.md
-        trigger_verdict_ids = [
-            e.id for e in window.events if e.type == EventType.QUALITY_SCORE
-        ]
+        # Earliest first, so that the first, which respond derives the
+        # incident's id from, does not depend on the order they were read in.
+        events = sorted(window.events, key=_by_time)
+        trigger_verdict_ids = [e.id for e in events if e.type == EventType.QUALITY_SCORE]
+        first = _id_event(events)
 
         snapshot_data = {
             "domain": {
@@ -361,7 +364,8 @@ class CorrelateSessionModule:
         )
 
         return {
-            "id": f"csn-{window.domain.service}-{window.domain.environment}-{uuid.uuid4().hex[:8]}",
+            "id": derived_id(
+                f"csn-{window.domain.service}-{window.domain.environment}", first.id),
             "created_at": now.isoformat(),
             "kind": "correlation_snapshot",
             "service": window.domain.service,
@@ -392,7 +396,7 @@ def verdict_to_event(verdict: dict) -> SitRepEvent:
         timestamp=verdict.get("created_at", datetime.now(UTC).isoformat()),
         source=f"verdict:{verdict.get('type', 'unknown')}",
         type=EventType.QUALITY_SCORE if verdict.get("type") == "quality_breach" else EventType.VERDICT,
-        service=verdict.get("service") or "unknown",  # core stores a null one
+        service=verdict_service(verdict),
         environment=verdict.get("environment") or "production",
         severity=_severity_from_verdict(verdict),
         payload=verdict,
@@ -446,6 +450,26 @@ def _count_by_type(events: list[SitRepEvent]) -> dict[str, int]:
     for e in events:
         counts[e.type.value] = counts.get(e.type.value, 0) + 1
     return counts
+
+
+def _id_event(events: list[SitRepEvent]) -> SitRepEvent:
+    """The event a snapshot's id comes from: the first quality breach, else
+    the first infrastructure breach, else the first event. ``events`` is
+    earliest first.
+
+    A window read again may hold newer events. While this event is the same,
+    so is the id, and core keeps the snapshot it has [opensrm-vsgd].
+    """
+    for kind in (EventType.QUALITY_SCORE, EventType.METRIC_BREACH):
+        for event in events:
+            if event.type == kind:
+                return event
+    return events[0]
+
+
+def _by_time(event: SitRepEvent) -> tuple[datetime, str]:
+    """Sort key: by instant, then id. A time that does not parse goes last."""
+    return parse_aware(event.timestamp) or datetime.max.replace(tzinfo=UTC), event.id
 
 
 def _window_anchor(window: SessionWindow) -> datetime:

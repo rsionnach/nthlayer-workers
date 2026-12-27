@@ -8,9 +8,10 @@ into the open helpers as the ``tiers`` mapping.
 """
 from __future__ import annotations
 
-import uuid
+from collections.abc import Collection
 from datetime import UTC, datetime
 
+from nthlayer_workers.derived_ids import derived_id, verdict_service
 from nthlayer_workers.respond import measure_verdict
 from nthlayer_workers.respond.config import RespondConfig
 from nthlayer_workers.respond.types import (
@@ -19,18 +20,10 @@ from nthlayer_workers.respond.types import (
 )
 
 
-def _make_incident_id(service: str) -> str:
-    """Build INC-<SERVICE>-YYYYMMDD-HHMMSS-<uuid8> id from current UTC time.
-
-    Includes an 8-char uuid suffix to disambiguate incidents opened within
-    the same second for the same service (rare but possible — two snapshots
-    flushing back-to-back, or a snapshot + its orphan-breach fallback racing).
-    """
-    now = datetime.now(UTC)
-    stamp = now.strftime("%Y%m%d-%H%M%S")
-    safe_svc = service.upper().replace("/", "-")
-    suffix = uuid.uuid4().hex[:8]
-    return f"INC-{safe_svc}-{stamp}-{suffix}"
+def _make_incident_id(service: str, trigger_id: str) -> str:
+    """``INC-<SERVICE>-<hex>``, the same whenever ``trigger_id`` opens it:
+    from a snapshot, from the fallback, or again after a takeover."""
+    return derived_id(f"INC-{service.upper().replace('/', '-')}", trigger_id)
 
 
 def open_from_snapshot(
@@ -38,6 +31,7 @@ def open_from_snapshot(
     config: RespondConfig,
     *,
     tiers: dict[str, str] | None = None,
+    covered: Collection[str] = (),
 ) -> IncidentContext:
     """Build IncidentContext from a correlation_snapshot assessment.
 
@@ -46,6 +40,10 @@ def open_from_snapshot(
     worker after fetching manifests from core; without it the triage agent
     would see a hardcoded ``"standard"`` tier for every service, which would
     distort severity derivation for critical services.
+
+    ``covered`` are triggers that already have an incident. The id comes from
+    the first breach not among them, so that a snapshot the fallback opened
+    only in part does not take that incident's id.
     """
     data = snap.get("data") or {}
     domain = data.get("domain") or {}
@@ -98,7 +96,8 @@ def open_from_snapshot(
 
     affected = data.get("affected_services") or [service]
     return IncidentContext(
-        id=_make_incident_id(service),
+        id=_make_incident_id(
+            service, next((b for b in parent_ids if b not in covered), snap["id"])),
         state=IncidentState.TRIGGERED,
         created_at=now,
         updated_at=now,
@@ -156,7 +155,7 @@ def open_from_breach(
     reference. Appropriate, since the fallback only fires when correlate is
     degraded.
     """
-    service = breach.get("service") or breach.get("subject", {}).get("service") or "unknown"
+    service = verdict_service(breach)
     now = datetime.now(UTC).isoformat()
 
     metadata: dict = {
@@ -169,7 +168,7 @@ def open_from_breach(
 
     tiers = tiers or {}
     return IncidentContext(
-        id=_make_incident_id(service),
+        id=_make_incident_id(service, breach["id"]),
         state=IncidentState.TRIGGERED,
         created_at=now,
         updated_at=now,

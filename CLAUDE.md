@@ -127,9 +127,9 @@ verdict chain, or make module composition impossible.
 
 13. **Verdict submission is fail-open + structured failure metric.**
     `verdict_submission.submit_verdict_to_core(client, verdict, *,
-    deployment_id) -> bool` never raises. On failure: logged +
+    deployment_id) -> Submission` never raises. On failure: logged +
     `errors_total(component="respond",
-    error_type="verdict_submit").inc()` + returns False so the caller
+    error_type="verdict_submit").inc()` + returns `FAILED` so the caller
     skips appending to `verdict_chain` (keeps in-memory chain
     consistent with core lineage, avoids dangling `parent_ids`).
 

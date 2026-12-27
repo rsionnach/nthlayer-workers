@@ -268,10 +268,10 @@ def _respond_verdict(verdict_id: str, role: str, **metadata) -> dict:
     )
 
 
-def _remediation_verdict() -> dict:
+def _remediation_verdict(action: str | None = ACTION, target: str | None = TARGET) -> dict:
     """The remediation agent's verdict (agents/remediation.py puts the
     proposal in metadata.custom)."""
-    return _respond_verdict(REM, "remediation", custom={"proposed_action": ACTION, "target": TARGET})
+    return _respond_verdict(REM, "remediation", custom={"proposed_action": action, "target": target})
 
 
 # A run whose call succeeded and whose verify check passed: the only kind
@@ -329,7 +329,7 @@ def _waiting(core: _Core, module: RespondModule, *, action: str = ACTION) -> Inc
         topology={}, verdict_chain=["vrd-triage", REM], service=TARGET,
         remediation=RemediationResult(proposed_action=action, target=TARGET),
     )
-    core.add(_remediation_verdict())
+    core.add(_remediation_verdict(action))
     module._incidents[context.id] = context
     return context
 
@@ -543,6 +543,8 @@ async def test_approved_action_runs_once_and_confirms_the_outcome():
     assert run["parent_ids"] == ["vrd-approval-1"]
     assert run["judgment"]["action"] == "approve"
     assert "proposed_action" not in run["metadata"]["custom"]
+    assert run["metadata"]["custom"]["approved_action"] == ACTION
+    assert run["metadata"]["custom"]["target"] == TARGET
     assert run["metadata"]["custom"]["approved_by"] == "operator-1"
     # The cooldown is in the state core will hold.
     assert TARGET in (await module.get_state())["cooldowns"][ACTION]
@@ -976,6 +978,50 @@ async def test_unknown_action_escalates():
     assert context.state == IncidentState.ESCALATED
     assert context.metadata[APPROVAL_DECISION]["reason"] == "unknown_action"
     assert handler.calls == []
+    custom = core.verdicts[context.verdict_chain[-1]]["metadata"]["custom"]
+    assert (custom["approved_action"], custom["target"]) == ("not_in_registry", TARGET)
+
+
+async def test_an_escalation_without_a_remediation_names_no_action():
+    core = _Core()
+    module, _ = _module(core)
+    context = _waiting(core, module)
+    context.remediation = None
+    core.settle(REM, "confirmed", child_id="out-1")
+    await module.process_cycle()
+    assert context.state == IncidentState.ESCALATED
+    custom = core.verdicts[context.verdict_chain[-1]]["metadata"]["custom"]
+    assert (custom["approved_action"], custom["target"]) == (None, None)
+
+
+@pytest.mark.parametrize(("approved", "reason"), [
+    ({"action": "rollback"}, "proposal_differs"),
+    ({"target": "payment-api"}, "proposal_differs"),
+    ({"action": None}, "no_proposed_action"),
+    ({"target": None}, "no_proposed_action"),
+])
+async def test_nothing_runs_unless_the_approved_proposal_is_the_one_held(approved, reason):
+    """The operator approved what core holds. When this incident holds
+    another action or target, neither runs [opensrm-vsgd]."""
+    core = _Core()
+    module, handler = _module(core)
+    context = _waiting(core, module)
+    core.verdicts[REM] = _remediation_verdict(**approved)
+    core.approve(REM)
+    await module.process_cycle()
+    assert handler.calls == []
+    assert context.state == IncidentState.ESCALATED
+    assert context.metadata[APPROVAL_DECISION]["reason"] == reason
+    # The record names what the operator approved, not what respond held.
+    named = {"action": ACTION, "target": TARGET, **approved}
+    record = core.verdicts[context.verdict_chain[-1]]
+    assert record["metadata"]["custom"] == {
+        "approved_action": named["action"], "target": named["target"],
+        "approved_by": "operator-1", "approval_id": "vrd-approval-1"}
+    subject = f": {named['action']} on {named['target']}" if reason == "proposal_differs" else ""
+    assert record["subject"]["summary"] == f"approved action not run ({reason}){subject}"
+    assert context.metadata[APPROVAL_DECISION]["detail"] == (
+        f"held: {ACTION} on {TARGET}" if reason == "proposal_differs" else None)
 
 
 async def test_cooldown_restored_from_core_blocks_the_run():

@@ -8,6 +8,7 @@ on escalation / human approval.
 from __future__ import annotations
 
 import asyncio
+import copy
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -20,6 +21,7 @@ from nthlayer_workers.respond.types import (
     IncidentContext,
     IncidentState,
 )
+from nthlayer_workers.respond.verdict_submission import StoredVerdictUnreadable
 
 logger = structlog.get_logger(__name__)
 
@@ -331,6 +333,9 @@ class Coordinator:
 
             # Execute step (P3-E.1: bounded by step_timeout_seconds when set on config)
             timeout = self._step_timeout()
+            # The communication agent adds to the updates it finds, so a step
+            # that has to run again must start from the ones it had.
+            communication_before = copy.deepcopy(context.communication)
             try:
                 if len(step_roles) == 1:
                     coro = self._run_serial_step(context, step_roles[0])
@@ -340,6 +345,10 @@ class Coordinator:
                     await asyncio.wait_for(coro, timeout=timeout)
                 else:
                     await coro
+            except StoredVerdictUnreadable as exc:
+                logger.warning("step_waits_for_stored_verdict", incident=context.id, error=str(exc))
+                context.communication = communication_before
+                return context
             except TimeoutError:
                 step_label = (
                     step_roles[0].value
@@ -402,6 +411,10 @@ class Coordinator:
         """
         tasks = [self._agents[role].execute(context) for role in roles]
         results = await asyncio.gather(*tasks, return_exceptions=True)
+
+        for result in results:
+            if isinstance(result, StoredVerdictUnreadable):
+                raise result
 
         # strict=True: asyncio.gather preserves task order, so len(results)
         # must equal len(roles) — surface any future drift loudly.

@@ -461,11 +461,8 @@ class TestHeartbeat:
         a, b = (_Module(name, restore_error=ValueError("bad state")) for name in "ab")
         core = _Core({"b": [_UNREACHABLE, restored_late]}, on_heartbeat=hold_the_first)
         runner = _runner(core, a, b, restore_retry_seconds=0.05)
-        task = asyncio.create_task(runner.run())
-        await asyncio.sleep(0.3)
-        assert [h["b"]["restore_failed"] for h in core.heartbeats] == [False, True]
-        runner.request_shutdown()
-        await asyncio.wait_for(task, BOUND)
+        await _run_until(runner, lambda: len(core.heartbeats) >= 2)
+        assert [h["b"]["restore_failed"] for h in core.heartbeats][:2] == [False, True]
 
     @pytest.mark.parametrize("bad_first", [True, False])
     async def test_an_idle_runner_still_reports_in(self, bad_first):

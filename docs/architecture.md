@@ -688,7 +688,9 @@ column when opened [opensrm-ffpk].
   (from the verdict's `metadata.custom`: `slo_name` else `threshold_key`,
   `current_value`, `target`, `severity`). Missing or non-numeric values
   are null. Id format
-  `"csn-{service}-{environment}-{uuid4hex8}"`. Orphaned empty
+  `"csn-{service}-{environment}-{hex16}"` (derived_ids.py: from the first
+  quality breach, else the first infrastructure breach, else the earliest
+  event, opensrm-vsgd). Orphaned empty
   windows skipped.
   - `verdict_to_event`: `quality_breach` → QUALITY_SCORE + 0.9;
     others → VERDICT + 0.5.
@@ -910,14 +912,16 @@ in 8.0.0 [opensrm-1knc.1]: an approval is an operator's verdict in core
 (`approval.py`), and `docs/upgrading-8.0.md` says what to do instead.
 
 `verdict_submission.py` — P3-E.1:
-`submit_verdict_to_core(client, verdict, *, deployment_id) -> bool`.
+`submit_verdict_to_core(client, verdict, *, deployment_id) -> Submission`:
+`STORED`, `ALREADY_STORED` (409: core holds another verdict under the id) or
+`FAILED`. All three are truthy, so compare, never test the value.
 Calls `to_dict(verdict)` before `wrap_verdict` — serialises Verdict
 dataclass to wire-canonical dict (id / type / created_at field
 names). Wraps in CloudEvents envelope via
 `wrap_verdict(component="respond")`. Submits via
 `CoreAPIClient.submit_verdict()`. Never raises — failure logged +
 `errors_total(component="respond",
-error_type="verdict_submit").inc()`. Returns False on failure so
+error_type="verdict_submit").inc()`. Returns `Submission.FAILED` so
 caller skips appending to `verdict_chain` (keeps in-memory chain
 consistent with core lineage, avoids dangling `parent_ids`).
 
@@ -933,7 +937,7 @@ unstamped one does not count and logs `respond_approval_unstamped`,
 opensrm-95ni), reject wins, an outcome other than
 pending → escalate). Reject escalates and writes nothing. Approve runs the
 action only with `RESPOND_APPROVED_ACTIONS` on: refused (escalate) for no
-action, an unknown action, a `stub` binding or a running cooldown; else
+action, an action other than the one held (`proposal_differs`), an unknown action, a `stub` binding or a running cooldown; else
 marker to core (`put_component_state`), re-read, handler (with the
 approval id as `idempotency_key`, sent as the `Idempotency-Key` header).
 Success means the call succeeded AND its verify check passed (`verified`
@@ -1031,8 +1035,15 @@ per core (no lease; multi-instance HA is v2). Pre-designed split:
   `service`; `"unknown"` when none is named; the worker opens the case
   with the same value), which `_emit_verdict` stamps on every respond
   verdict (opensrm-dm33).
-- `_make_incident_id(service) -> "INC-{SERVICE}-YYYYMMDD-HHMMSS-{uuid8}"`
-  (uuid suffix disambiguates same-second opens).
+- `_make_incident_id(service, trigger_id) -> "INC-{SERVICE}-{hex16}"`, derived
+  from the first breach with no incident yet, else the snapshot, so a repeat
+  after a takeover gives the same incident [opensrm-vsgd].
+- An agent's verdict id is derived from the incident, role, pipeline step and
+  judgment action, and `metadata.custom.result` holds the agent's whole
+  result. On a 409 the agent reads the stored verdict and goes on from that
+  result; a remediation taken that way always waits for a person. While it
+  cannot be read, the step runs again next cycle. An approved action runs only
+  if it is the one in the approved verdict (else `proposal_differs`).
 - `filter_after(records, cursor)`: records with `created_at > cursor`.
 - `breach_ids_with_snapshots(snapshot_page) -> set` of breach IDs
   with an associated snapshot (used for fallback dedup without

@@ -90,6 +90,9 @@ class RemediationResult:
     confidence: float | None = None
 
 
+AgentResult = TriageResult | InvestigationResult | CommunicationResult | RemediationResult
+
+
 @dataclass
 class IncidentContext:
     id: str  # INC-YYYY-NNNN

@@ -33,6 +33,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from nthlayer_workers.respond.measure_verdict import payload
+
 REMEDIATION = "remediation"
 APPROVAL = "approval"
 APPROVE = "approve"
@@ -55,6 +57,10 @@ class DecisionRead:
     approval_id: str | None = None
     # Who approved: the approval's core-stamped ``recorded_by``.
     approved_by: str | None = None
+    # What was approved, read from the remediation verdict itself: what
+    # respond holds in memory may be another answer [opensrm-vsgd].
+    action: str | None = None
+    target: str | None = None
     # The ids of approvals of this verdict without core's stamp, sorted:
     # they do not count.
     unstamped: tuple[str, ...] = ()
@@ -124,7 +130,9 @@ def read_decision(remediation_id: str, verdict: dict, descendants: list) -> Deci
     if not stamped:
         return DecisionRead(Decision.WAIT, unstamped=unstamped)
     approval = min(stamped, key=_approval_order)
+    proposal = payload(verdict)
     return DecisionRead(
         Decision.APPROVE, approval_id=approval["id"],
         approved_by=approval["recorded_by"], unstamped=unstamped,
+        action=_str(proposal.get("proposed_action")), target=_str(proposal.get("target")),
     )
