@@ -322,6 +322,20 @@ class TestShutdown:
         assert (first.finished, second.finished) == (1, 1)
         assert sorted(core.saved) == ["first", "first", "second", "second"]
 
+    async def test_the_first_to_finish_its_drain_does_not_cut_off_the_rest(self):
+        # Nor when a heartbeat is still on its way.
+        async def stuck(count: int) -> None:
+            if count == 1:
+                await _hang()
+
+        first = _Module("first", lambda: asyncio.sleep(0.1))
+        second = _Module("second", lambda: asyncio.sleep(0.3))
+        core = _Core(on_heartbeat=stuck)
+        await _run_until(_runner(core, first, second, interval=3600, drain_timeout=3),
+                         lambda: second.started == 1 and len(core.heartbeats) == 1)
+        assert (first.finished, second.finished) == (1, 1)
+        assert {"first", "second"} <= set(core.saved)
+
     async def test_a_module_restored_after_the_signal_starts_no_cycle(self):
         restoring, answer = asyncio.Event(), asyncio.Event()
 
@@ -453,17 +467,19 @@ class TestHeartbeat:
         runner.request_shutdown()
         await asyncio.wait_for(task, BOUND)
 
-    async def test_an_idle_runner_still_reports_in(self):
+    @pytest.mark.parametrize("bad_first", [True, False])
+    async def test_an_idle_runner_still_reports_in(self, bad_first):
         # `serve --modules observe.topology` runs once a day; core calls a
         # component degraded after 30s of silence (its GET /heartbeats).
         # One module that will never run does not silence the other.
         bad, module = _Module("bad", restore_error=ValueError("bad state")), _Module("a")
+        modules = [bad, module] if bad_first else [module, bad]
         core = _Core()
         await _run_until(
-            _runner(core, bad, module, interval=3600, heartbeat_interval=0.03,
+            _runner(core, *modules, interval=3600, heartbeat_interval=0.03,
                     instance_id="split-a"),
             lambda: len(core.heartbeats) >= 8)
-        assert core.senders == {("workers", "split-a", "bad", "a")}
+        assert core.senders == {("workers", "split-a", *(m.name for m in modules))}
         assert module.finished == 1
 
     async def test_the_keep_alive_waits_its_interval_each_time(self):

@@ -177,8 +177,12 @@ async def test_a_restored_window_with_no_events_sends_no_snapshot(no_llm):
     module = CorrelateSessionModule(client=core)
     await module.restore_state({"windows": {"svc:production": {
         "opened_at": _now(-700), "last_event_at": _now(-600), "has_trigger": True}}})
+    # Another service's window, closed after it in the same cycle, sends its own.
+    core.rows.append({**_assessment("b", _now(-600)), "service": "b"})
     await module.process_cycle()
-    assert (module._manager.open_windows, core.submit.await_count) == ({}, 0)
+    assert module._manager.open_windows == {}
+    (sent,) = _posted(core)
+    assert sent["service"] == "b"
 
 
 async def test_no_event_is_ingested_twice():
@@ -506,17 +510,24 @@ async def test_a_failed_read_after_a_restart_does_not_pass_the_window_s_events(n
 
 
 async def test_each_outage_of_a_read_holds_the_cursor(clock):
-    # The second starts its own wait: a read worked in between.
+    # The second starts its own wait: a read worked in between. The other
+    # reads all work, those made after this one too.
     core = _Core()
     module = CorrelateSessionModule(client=core)
     readable = core.get_verdicts
-    core.get_verdicts = AsyncMock(return_value=_REFUSED)
+
+    async def no_breaches(*, verdict_type, **params):
+        if verdict_type == "quality_breach":
+            return _REFUSED
+        return await readable(verdict_type=verdict_type, **params)
+
+    core.get_verdicts = no_breaches
     await _ids(module)
     core.get_verdicts = readable
     await _ids(module)
     clock.now += 1000
 
-    core.get_verdicts = AsyncMock(return_value=_REFUSED)
+    core.get_verdicts = no_breaches
     core.rows += [_verdict("breach", _at(0)), _assessment("newer", _at(200))]
     assert await _ids(module) == ["newer"]
     core.get_verdicts = readable
@@ -538,13 +549,14 @@ async def test_a_read_that_always_fails_does_not_hold_the_cursor_for_good(clock)
 async def test_a_breach_s_snapshot_is_sent_before_the_others(no_llm):
     core = _Core()
     module = CorrelateSessionModule(client=core, gap_seconds=0.05)
-    core.rows += [{**_assessment(f"a{n}", _now()), "service": f"s{n}"} for n in range(3)]
+    # More than are summarised at once, so the breach goes in the first round.
+    core.rows += [{**_assessment(f"a{n}", _now()), "service": f"s{n}"} for n in range(25)]
     await module.process_cycle()
     assert core.snapshots == []  # their windows are open, and older
     await asyncio.sleep(0.06)
     core.rows.append(_verdict("breach", _now()))
     await module.process_cycle()
-    assert core.snapshots == [["breach"], [], [], []]
+    assert core.snapshots == [["breach"]] + [[]] * 25
 
 
 async def test_the_breaches_of_a_burst_are_summarised_at_the_same_time(monkeypatch):
@@ -588,16 +600,20 @@ async def test_an_open_window_s_events_are_read_again_however_old(no_llm):
     assert len(window.events) == 14
 
 
-async def test_every_open_window_holds_the_cursor(no_llm):
-    # Read in one poll, newest first, so b's window opens before the older one.
+@pytest.mark.parametrize("polls", [1, 2])
+async def test_every_open_window_holds_the_cursor(no_llm, polls):
+    # Read in one poll, newest first, b's window opens before the older one;
+    # read in two, after it.
     core = _Core()
-    core.rows += [_assessment(f"a{ago}", _now(-ago)) for ago in range(400, 0, -50)]
-    core.rows.append({**_assessment("b", _now()), "service": "b"})
     module = CorrelateSessionModule(client=core, gap_seconds=1000)
+    core.rows += [_assessment(f"a{ago}", _now(-ago)) for ago in range(400, 0, -50)]
+    if polls == 2:
+        await module.process_cycle()
+    core.rows.append({**_assessment("b", _now()), "service": "b"})
     await module.process_cycle()
     after = await _restarted(module, core)
     await after.process_cycle()
-    assert [len(w.events) for w in after._manager.open_windows.values()] == [1, 8]
+    assert sorted(len(w.events) for w in after._manager.open_windows.values()) == [1, 8]
 
 
 async def test_a_restart_reads_an_open_window_s_events_again():

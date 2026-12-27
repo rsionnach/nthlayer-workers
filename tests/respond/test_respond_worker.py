@@ -471,6 +471,22 @@ async def test_a_breach_read_again_after_its_incident_was_pruned_opens_no_other(
     assert list(after._cursors.breaches_read) == ["vrd-new"]
 
 
+async def test_a_breach_its_snapshot_covered_is_remembered_as_read(fake_client, config):
+    fake_client.get_assessments = AsyncMock(side_effect=[
+        _ok_result([_snapshot(snap_id="asm-1", created_at="2026-04-25T11:00:10+00:00",
+                              parent_ids=["vrd-1"])]),
+        _err_result(503),  # so nothing else says the breach is covered
+    ])
+    fake_client.get_verdicts = AsyncMock(return_value=_ok_result(
+        [_breach(breach_id="vrd-1", created_at="2026-04-25T11:00:00+00:00")]))
+    module = RespondModule(client=fake_client, config=config)
+    await module._ingest_triggers()
+    assert len(module._incidents) == 1
+    module._incidents.clear()  # pruned
+    await module._ingest_triggers()
+    assert module._incidents == {}
+
+
 @pytest.mark.parametrize("created_at", ["2026-04-25T11:00:00", "1745578800"])
 async def test_a_breach_time_core_keeps_as_it_came_is_read_once(fake_client, config, created_at):
     # Core stores a time with no zone, or one that does not parse, unchanged,
