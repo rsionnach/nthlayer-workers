@@ -18,7 +18,7 @@ import pytest
 from nthlayer_common.api_client import APIResult
 from structlog.testing import capture_logs
 
-from nthlayer_workers.leases import LeaseTimes, ModuleLease, new_holder
+from nthlayer_workers.leases import LeaseTimes, ModuleLease, _now, new_holder
 from nthlayer_workers.runner import ModuleRunner
 from tests.core_leases import CoreLeases
 
@@ -383,6 +383,32 @@ class TestLosingTheLease:
         assert core.log == []
         assert [e["reason"] for e in _named(logs, "shutdown_persist_skipped")] == ["lease_lost"]
 
+    async def test_a_final_save_is_cut_off_when_the_term_ends(self):
+        # Core may be slow to take it, and another holder may have saved.
+        core = _Core()
+        process = _Process(core)
+        (reg,) = process.runner._modules
+        process.runner._unsaveable = {}
+        reg.lease = ModuleLease(core, "m", "one/1", LeaseTimes(stop_after=0.05))
+        await reg.lease.take()
+
+        async def slow(name: str, state: dict[str, Any]) -> APIResult:
+            await asyncio.Event().wait()
+
+        core.put_component_state = slow
+        with capture_logs() as logs:
+            await asyncio.wait_for(process.runner._persist_all_state(), BOUND)
+        (failed,) = _named(logs, "shutdown_persist_failed")
+        assert (failed["module"], failed["error"]) == ("m", "lease_lost")
+
+    async def test_a_term_that_ran_out_while_the_host_slept_ends_at_once(self, start):
+        # The keeper still sleeps: its timer did not count the suspended time.
+        core = _Core()
+        process = start(core, times=LeaseTimes(renew_every=60))
+        await _until(lambda: process.cycles > 0)
+        process.runner._modules[0].lease._stop_at = 0.0
+        await _until(lambda: len(process.built) == 2 and process.built[1].cycles > 0)
+
     async def test_a_renewal_still_on_its_way_does_not_keep_the_old_instance(self, start):
         # The module sees the term end while its keeper is still giving up on
         # a renewal, as a connection that is slow to close makes it do.
@@ -428,6 +454,25 @@ class TestLosingTheLease:
         assert len(process.built) == 1
 
 
+class _LateRenewal(_Core):
+    """Renewals reach the lease table only after the lease was released."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.renewing, self.released = asyncio.Event(), asyncio.Event()
+
+    async def acquire_named_lease(self, *args: Any) -> APIResult:
+        if M in self.leases:
+            self.renewing.set()
+            await self.released.wait()
+        return await super().acquire_named_lease(*args)
+
+    async def release_named_lease(self, *args: Any) -> APIResult:
+        result = await super().release_named_lease(*args)
+        self.released.set()
+        return result
+
+
 class TestNoLease:
     @pytest.mark.parametrize(("answer", "event"), [
         (_NO_ROUTE, "lease_unsupported"), (_UNREACHABLE, "lease_not_taken"),
@@ -446,6 +491,15 @@ class TestNoLease:
             assert core.statuses["workers-1"]["m"]["consecutive_failures"] > 0
             core.lease_answer = None
             await _until(lambda: process.cycles > 0)
+
+    async def test_what_core_objects_to_is_said(self, start):
+        core = _Core()
+        core.lease_answer = APIResult(ok=False, status_code=422, error="invalid_parameter",
+                                      detail={"param": "holder"})
+        with capture_logs() as logs:
+            start(core)
+            await _until(lambda: len(_named(logs, "lease_not_taken")) == 1)
+        assert _named(logs, "lease_not_taken")[0]["detail"] == {"param": "holder"}
 
     async def test_the_same_failure_is_said_again_after_core_answered(self, start):
         core = _Core()
@@ -471,22 +525,16 @@ class TestNoLease:
         assert process.cycles == 0
 
     async def test_that_release_is_not_undone_by_a_renewal_on_its_way(self, start):
-        class _Slow(_Core):
-            async def acquire_named_lease(self, *args: Any) -> APIResult:
-                if M in self.leases:
-                    renewing.set()
-                    await asyncio.sleep(0.05)
-                return await super().acquire_named_lease(*args)
+        core = _LateRenewal()
 
-            async def get_component_state(self, name: str) -> APIResult:
-                await renewing.wait()
-                return APIResult(ok=True, status_code=200, data={"count": "not a number"})
+        async def unusable(name: str) -> APIResult:
+            await core.renewing.wait()
+            return APIResult(ok=True, status_code=200, data={"count": "not a number"})
 
-        renewing = asyncio.Event()
-        core = _Slow()
-        start(core, times=LeaseTimes(renew_every=0.02, retry_every=1.0))
-        await _until(lambda: ("released", M) in core.lease_calls)
-        await asyncio.sleep(0.1)  # time for the renewal to arrive
+        core.get_component_state = unusable
+        start(core, times=LeaseTimes(renew_every=0.02))
+        await asyncio.wait_for(core.released.wait(), BOUND)
+        await asyncio.sleep(0.05)  # for a renewal that was let through
         assert core.holder_of(M) is None
 
     async def test_a_forced_stop_releases_nothing(self, start):
@@ -500,28 +548,20 @@ class TestNoLease:
 
 
     async def test_a_renewal_on_its_way_does_not_take_a_released_lease_back(self, start):
-        class _Slow(_Core):
-            on_its_way = False
+        core = _LateRenewal()
+        process = start(core, times=LeaseTimes(renew_every=0.02))
+        await asyncio.wait_for(core.renewing.wait(), BOUND)
+        beat = core.heartbeat
 
-            async def acquire_named_lease(self, *args: Any) -> APIResult:
-                if M in self.leases:
-                    self.on_its_way = True
-                    await asyncio.sleep(0.05)
-                return await super().acquire_named_lease(*args)
+        async def slow_heartbeat(**kwargs: Any) -> APIResult:
+            if core.released.is_set():
+                await asyncio.sleep(0.05)  # run() goes on past the release
+            return await beat(**kwargs)
 
-            async def heartbeat(self, **kwargs: Any) -> APIResult:
-                if "release" in self.log:
-                    await asyncio.sleep(0.2)  # time for the renewal to arrive
-                return await super().heartbeat(**kwargs)
-
-        core = _Slow()
-        times = LeaseTimes(renew_every=0.02, retry_every=1.0)
-        process = start(core, times=times)
-        await _until(lambda: core.on_its_way)
+        core.heartbeat = slow_heartbeat
         await process.stop()
         assert core.log[-1] == "release"
         assert core.holder_of(M) is None
-
 
 class TestConfirm:
     async def test_the_runner_gives_it_to_every_instance(self, start):
@@ -548,6 +588,16 @@ class TestConfirm:
         core.expire(M)
         assert await lease.confirm() is False
         assert (lease.held, await lease.confirm()) == (False, False)
+
+    async def test_a_lapse_shows_even_when_the_answer_that_said_so_was_lost(self):
+        core = _Core()
+        lease = await self._lease(core)
+        core.expire(M)
+        await core.acquire_named_lease(M, "other/1", 30)
+        await core.release_named_lease(M, "other/1")
+        await core.acquire_named_lease(M, lease.holder, 30)  # granted, unheard
+        assert await lease.confirm() is False  # core says "renewed"
+        assert (core.lease_calls[-1], lease.held) == (("renewed", M), False)
 
     async def test_a_lease_another_took_is_not_confirmed(self):
         core = _Core()
@@ -597,13 +647,14 @@ class TestConfirm:
     async def test_a_term_that_ended_is_not_revived_by_a_late_answer(self, monkeypatch):
         # Core is right to say "renewed", but the module may have stopped.
         now = [100.0]
-        monkeypatch.setattr("nthlayer_workers.leases.time.monotonic", lambda: now[0])
+        monkeypatch.setattr("nthlayer_workers.leases._now", lambda: now[0])
         core = _Core()
         lease = await self._lease(core)
 
         async def late(*args: Any) -> APIResult:
             now[0] = 126.0
-            return APIResult(ok=True, status_code=200, data={"status": "renewed"})
+            return APIResult(ok=True, status_code=200, data={
+                "status": "renewed", "acquired_at": core.acquired[M]})
 
         core.acquire_named_lease = late
         now[0] = 124.0
@@ -653,14 +704,15 @@ class TestTheTerm:
 
     async def test_a_renewal_is_counted_from_when_it_was_sent_too(self, monkeypatch):
         now = [100.0]
-        monkeypatch.setattr("nthlayer_workers.leases.time.monotonic", lambda: now[0])
+        monkeypatch.setattr("nthlayer_workers.leases._now", lambda: now[0])
         core = _Core()
         lease = ModuleLease(core, "m", "one/1", LeaseTimes(stop_after=25.0))
         await lease.take()
 
         async def four_seconds(*args: Any) -> APIResult:
             now[0] += 4
-            return APIResult(ok=True, status_code=200, data={"status": "renewed"})
+            return APIResult(ok=True, status_code=200, data={
+                "status": "renewed", "acquired_at": core.acquired[M]})
 
         core.acquire_named_lease = four_seconds
         now[0] = 110.0
@@ -752,5 +804,18 @@ class TestTheTerm:
         # Two renewals can fail before the module has to stop.
         assert times.renew_every + 2 * times.retry_every < times.stop_after
 
-    def test_no_two_holders_are_alike(self):
-        assert new_holder("workers-1") != new_holder("workers-1")
+    @pytest.mark.parametrize("instance_id", ["workers-1", "p" * 300], ids=["short", "long"])
+    async def test_no_two_holders_are_alike_and_core_takes_them(self, instance_id):
+        first, second = new_holder(instance_id), new_holder(instance_id)
+        assert first != second
+        assert first.startswith(instance_id[:200])
+        lease = ModuleLease(_Core(), "m", first)
+        assert (await lease.take()).ok is True
+
+    @pytest.mark.parametrize("has_boottime", [True, False])
+    def test_the_clock_counts_suspended_time_where_it_can(self, monkeypatch, has_boottime):
+        monkeypatch.setattr(time, "CLOCK_BOOTTIME", 7, raising=False)
+        monkeypatch.setattr(time, "clock_gettime", lambda clock: {7: -1.0}[clock], raising=False)
+        if not has_boottime:
+            monkeypatch.delattr(time, "CLOCK_BOOTTIME")
+        assert (_now() == -1.0) is has_boottime

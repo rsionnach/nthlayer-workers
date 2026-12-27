@@ -461,7 +461,7 @@ class ModuleRunner:
                              remedy=f"run nthlayer-core {LEASES_SINCE_CORE} or later")
             else:
                 logger.warning("lease_not_taken", module=name, status_code=result.status_code,
-                               error=result.error)
+                               error=result.error, detail=result.detail)
         return False
 
     async def _run_until_lost(self, reg: RegisteredModule) -> None:
@@ -477,12 +477,13 @@ class ModuleRunner:
             if not work.done():
                 work.cancel()
                 await asyncio.gather(work, return_exceptions=True)
-        if work in done:
-            work.result()  # raises what ended it, a stray cancellation included
-        if keeper.done() or reg.lost_lease:
-            # The work can see the end of the term before the keeper does,
-            # which may still be giving up on a renewal.
-            self._replace(reg, await keeper)
+        for task in done:
+            task.result()  # raises what ended it, a stray cancellation included
+        if reg.lost_lease:
+            # The work can see it before the keeper does, which may be asleep
+            # or still giving up on a renewal.
+            await self._stop_keeping([keeper])
+            self._replace(reg, reg.lease.lost_because)
         elif not reg.can_run:
             await self._stop_keeping([keeper])
             await reg.lease.release()  # another process may do better
@@ -510,7 +511,8 @@ class ModuleRunner:
 
     @staticmethod
     async def _stop_keeping(keepers: list[asyncio.Task]) -> None:
-        """Before a release: a renewal on its way could take the lease back."""
+        """Always before a release: a renewal on its way could take the lease
+        back."""
         for keeper in keepers:
             keeper.cancel()
         await asyncio.gather(*keepers, return_exceptions=True)
@@ -674,14 +676,20 @@ class ModuleRunner:
             if reason is not None:
                 logger.warning("shutdown_persist_skipped", module=reg.module.name, reason=reason)
                 continue
+            term = asyncio.timeout(reg.lease.time_left if reg.lease is not None else None)
             try:
-                state = await reg.module.get_state()
-                result = await self._state_client(reg).put_component_state(
-                    reg.module.name, state)
+                async with term:  # past it, core's copy may be another's
+                    state = await reg.module.get_state()
+                    result = await self._state_client(reg).put_component_state(
+                        reg.module.name, state)
                 if not result.ok:
                     _log_save_failure("shutdown_persist_failed", reg.module.name, result)
             except Exception:
-                logger.exception("shutdown_persist_failed", module=reg.module.name)
+                if term.expired():
+                    logger.warning("shutdown_persist_failed", module=reg.module.name,
+                                   error="lease_lost")
+                else:
+                    logger.exception("shutdown_persist_failed", module=reg.module.name)
 
     async def _emit_heartbeat(self) -> bool:
         """Emit a single heartbeat to core; False, and logged, when core did

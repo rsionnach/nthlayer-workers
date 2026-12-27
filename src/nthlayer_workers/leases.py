@@ -20,11 +20,23 @@ logger = structlog.get_logger()
 LEASES_SINCE_CORE = "5.3.0"
 
 
+# Longest holder core takes.
+_HOLDER_MAX = 256
+
+
 def new_holder(instance_id: str) -> str:
-    """A holder name no other process has. Core takes a repeat by the same
-    holder as a renewal, so two processes with one ``--instance-id`` would
-    otherwise both hold the lease."""
-    return f"{instance_id}/{uuid.uuid4().hex[:12]}"
+    """This process's name as a lease holder. The random part tells apart two
+    processes on one ``--instance-id``, and a restarted one from its past."""
+    suffix = f"/{uuid.uuid4().hex[:12]}"
+    return instance_id[:_HOLDER_MAX - len(suffix)] + suffix
+
+
+def _now() -> float:
+    """A steady clock that also counts the time the host was suspended, where
+    the platform has one: core's lease runs on meanwhile."""
+    if hasattr(time, "CLOCK_BOOTTIME"):
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    return time.monotonic()
 
 
 @dataclass(frozen=True)
@@ -52,8 +64,10 @@ class ModuleLease:
 
     # Who has it, when core last said that another holder does.
     other_holder: str | None = field(default=None, init=False)
-    # time.monotonic() at which this process stops, or None while not held.
+    # When this process stops, by _now(), or None while not held.
     _stop_at: float | None = field(default=None, init=False)
+    # Core's stamp of the grant. A renewal keeps it, so another one means a gap.
+    _acquired_at: str | None = field(default=None, init=False)
     _lost: asyncio.Event = field(default_factory=asyncio.Event, init=False)
     _lost_because: str = field(default="", init=False)
 
@@ -63,7 +77,16 @@ class ModuleLease:
 
     @property
     def held(self) -> bool:
-        return self._stop_at is not None and time.monotonic() < self._stop_at
+        return self._stop_at is not None and _now() < self._stop_at
+
+    @property
+    def time_left(self) -> float:
+        """Seconds until this process has to stop."""
+        return 0.0 if self._stop_at is None else max(0.0, self._stop_at - _now())
+
+    @property
+    def lost_because(self) -> str:
+        return self._lost_because or "not_renewed"
 
     @property
     def current_holder(self) -> str | None:
@@ -75,10 +98,11 @@ class ModuleLease:
         self._stop_at = None
         self._lost = asyncio.Event()
         self._lost_because = ""
-        sent = time.monotonic()
+        sent = _now()
         result = await self._ask(self.times.retry_every)
         if result.ok:
             self._stop_at = sent + self.times.stop_after
+            self._acquired_at = result.data.get("acquired_at")
         self._note_holder(result)
         return result
 
@@ -87,14 +111,14 @@ class ModuleLease:
         wait = self.times.renew_every
         while self.held:
             try:
-                async with asyncio.timeout(min(wait, self._time_left())):
+                async with asyncio.timeout(min(wait, self.time_left)):
                     await self._lost.wait()
             except TimeoutError:
                 pass
             if self.held:
                 renewed = await self._renew()
                 wait = self.times.renew_every if renewed else self.times.retry_every
-        return self._lost_because or "not_renewed"
+        return self.lost_because
 
     async def confirm(self) -> bool:
         """Whether core says, now, that this process has held the lease
@@ -117,27 +141,29 @@ class ModuleLease:
                            status_code=result.status_code, error=result.error)
 
     async def _renew(self) -> bool:
-        """Renew once. ``granted`` or a refusal from core ends the term; no
-        answer leaves it to be asked again."""
-        sent = time.monotonic()
-        result = await self._ask(min(self.times.retry_every, self._time_left()))
+        """Renew once. A lapse or a refusal ends the term; no answer leaves
+        it to be asked again."""
+        sent = _now()
+        result = await self._ask(min(self.times.retry_every, self.time_left))
         if not self.held:
             # The term ended while this was on its way, and stays ended: the
             # module may have stopped for it already.
             return False
         self._note_holder(result)
-        if result.ok and result.data["status"] == "renewed":
+        if (result.ok and result.data["status"] == "renewed"
+                and result.data.get("acquired_at") == self._acquired_at):
             self._stop_at = max(self._stop_at, sent + self.times.stop_after)
             return True
         if result.ok:
-            # Granted afresh: it had expired, and another may have held it.
+            # Granted afresh, now or by an answer that never came: it had
+            # expired, and another may have held it.
             self._lose("lapsed")
         elif result.status_code == 409:
             self._lose("taken")
         else:
             logger.warning("lease_renewal_failed", lease=self.name,
                            status_code=result.status_code, error=result.error,
-                           seconds_left=round(self._time_left(), 1))
+                           seconds_left=round(self.time_left, 1))
         return False
 
     async def _ask(self, timeout: float) -> APIResult:
@@ -156,9 +182,6 @@ class ModuleLease:
     def _note_holder(self, result: APIResult) -> None:
         held_elsewhere = result.status_code == 409 and isinstance(result.detail, dict)
         self.other_holder = result.detail.get("holder") if held_elsewhere else None
-
-    def _time_left(self) -> float:
-        return 0.0 if self._stop_at is None else max(0.0, self._stop_at - time.monotonic())
 
     def _lose(self, reason: str) -> None:
         self._stop_at = None
