@@ -206,6 +206,25 @@ async def test_an_incident_waits_while_the_stored_verdict_cannot_be_read(role):
     assert chain[-1] == _incident(first).verdict_chain[-1]
 
 
+async def test_waiting_does_not_repeat_updates_the_step_began_with():
+    """A worker stopped inside the parallel step can save its communication
+    updates with the step not completed, so the step starts with them."""
+    core = _SharedCore()
+    first = _worker(core, _answers("first"))
+    await first.process_cycle()
+    (held,) = [i for i, v in core.verdicts.items() if v["type"] == "investigation"]
+    core.unreadable = {held}
+
+    second = _worker(core, _answers("second"))
+    second._incidents = dict(first._incidents)
+    incident = _incident(second)
+    incident.state, incident.last_completed_step_index = IncidentState.INVESTIGATING, 0
+    began_with = copy.deepcopy(incident.communication)
+    for _ in range(3):
+        await second.process_cycle()
+        assert incident.communication == began_with
+
+
 async def test_a_stored_verdict_without_a_result_is_handed_to_a_person():
     core = _SharedCore()
     await _worker(core, _answers("first")).process_cycle()

@@ -8,6 +8,7 @@ on escalation / human approval.
 from __future__ import annotations
 
 import asyncio
+import copy
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -332,7 +333,7 @@ class Coordinator:
 
             # Execute step (P3-E.1: bounded by step_timeout_seconds when set on config)
             timeout = self._step_timeout()
-            communication = context.communication
+            communication = copy.deepcopy(context.communication)
             try:
                 if len(step_roles) == 1:
                     coro = self._run_serial_step(context, step_roles[0])
