@@ -174,7 +174,9 @@ async def test_an_action_the_first_worker_ran_is_not_run_again():
     assert _incident(modules[1]).remediation.executed is False
 
 
-@pytest.mark.parametrize("role", list(AgentRole))
+@pytest.mark.parametrize("role", [
+    AgentRole.TRIAGE, AgentRole.INVESTIGATION, AgentRole.COMMUNICATION, AgentRole.REMEDIATION,
+])
 async def test_an_incident_waits_while_the_stored_verdict_cannot_be_read(role):
     core = _SharedCore()
     first = _worker(core, _answers("first"))
