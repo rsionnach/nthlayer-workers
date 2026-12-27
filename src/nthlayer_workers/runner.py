@@ -492,7 +492,7 @@ class ModuleRunner:
         self._unsaveable[name] = "lease_lost"
         self._status_changed = True
         reg.restored = False
-        reg.restore_retry_at = 0.0
+        reg.restore_retry_at = 0.0  # not the old instance's
         if reg.rebuild is None:
             reg.spent = True
             return
