@@ -6,6 +6,18 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [8.2.0](https://github.com/rsionnach/nthlayer-workers/compare/v8.1.0...v8.2.0) (2026-12-27)
+
+
+### Features
+
+* derive worker record ids from their inputs [opensrm-vsgd] ([a922465](https://github.com/rsionnach/nthlayer-workers/commit/a922465e13079c82dc1489df40501b314322b8bc))
+
+
+### Documentation
+
+* upgrade note and clearer names for derived ids [opensrm-vsgd] ([6475ce1](https://github.com/rsionnach/nthlayer-workers/commit/6475ce1a05a0478fa500baec3f2f00295d27cb2e))
+
 ## [8.1.0](https://github.com/rsionnach/nthlayer-workers/compare/v8.0.1...v8.1.0) (2026-12-27)
 
 
