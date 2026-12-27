@@ -284,14 +284,17 @@ async def test_two_incidents_do_not_share_verdict_ids():
     assert not set(one.verdict_chain) & set(two.verdict_chain)
 
 
-async def _approval_id(core, *, incident="INC-1", approval="vrd-approval-1", action="escalate"):
+async def _approval_id(core, *, incident="INC-1", approval="vrd-approval-1", action="escalate",
+                       chain=()):
     module = _worker(core, _answers("first"))
     context = open_from_breach(BREACH, RespondConfig())
     context.id = incident
+    context.verdict_chain = list(chain)
     await module._emit_approval_verdict(
         context, judgment_action=action, confidence=0.0, summary="s", reasoning="r",
         approval_id=approval, approved_by="operator-1", action="rollback", target=None)
-    (verdict_id,) = context.verdict_chain
+    *before, verdict_id = context.verdict_chain
+    assert before == list(chain)
     return verdict_id
 
 
@@ -306,6 +309,15 @@ async def test_what_an_approval_led_to_is_recorded_once():
               await _approval_id(core, approval="vrd-approval-2"),
               await _approval_id(core, action="approve")]
     assert len({first, *others}) == 4
+
+
+async def test_without_an_approval_the_remediation_verdict_sets_the_id():
+    core = _SharedCore()
+    first = await _approval_id(core, approval=None, chain=["vrd-triage", "vrd-rem-1"])
+    assert await _approval_id(core, approval=None, chain=["vrd-triage", "vrd-rem-1"]) == first
+    assert list(core.verdicts) == [first]
+    assert core.verdicts[first]["parent_ids"] == ["vrd-rem-1"]
+    assert await _approval_id(core, approval=None, chain=["vrd-triage", "vrd-rem-2"]) != first
 
 
 @pytest.mark.parametrize(("reply", "expected"), [

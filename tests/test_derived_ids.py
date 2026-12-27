@@ -79,6 +79,13 @@ async def test_an_earlier_event_that_is_not_a_breach_does_not_set_the_id():
     assert with_other["data"]["parent_ids"] == ["vrd-z", "vrd-m"]
 
 
+async def test_breaches_at_one_instant_give_one_id_in_either_order():
+    one, two = _breach("vrd-a", _B[1]), _breach("vrd-b", _B[1])
+    snapshot, reordered = await _snapshot(one, two), await _snapshot(two, one)
+    assert reordered["id"] == snapshot["id"]
+    assert reordered["data"]["parent_ids"] == snapshot["data"]["parent_ids"] == ["vrd-a", "vrd-b"]
+
+
 def _slo_status(assessment_id: str, minute: int, status: str):
     return assessment_to_event({
         "id": assessment_id, "created_at": f"2026-12-27T10:{minute:02}:00+00:00",
