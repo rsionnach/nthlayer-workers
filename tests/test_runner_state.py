@@ -64,6 +64,11 @@ def _runner(client: AsyncMock, *modules: _Module) -> ModuleRunner:
     return runner
 
 
+async def _restore_all(runner: ModuleRunner) -> None:
+    for reg in runner._modules:
+        await runner._restore_module(reg)
+
+
 def _events(logs: list[dict], name: str) -> list[dict]:
     return [entry for entry in logs if entry["event"] == name]
 
@@ -173,7 +178,7 @@ class TestRestore:
         module = _Module()
         runner = _runner(client, module)
         with structlog.testing.capture_logs() as logs:
-            await runner._restore_all_state()
+            await _restore_all(runner)
         assert module.restored == saved
         assert _restored_event(logs) == {
             "event": "state_restored", "log_level": "info", "module": "measure",
@@ -190,7 +195,7 @@ class TestRestore:
         module = _Module()
         runner = _runner(client, module)
         with structlog.testing.capture_logs() as logs:
-            await runner._restore_all_state()
+            await _restore_all(runner)
         assert module.restored == legacy
         assert _restored_event(logs)["had_state"] is False
         assert _restored_event(logs)["keys"] == []
@@ -201,7 +206,7 @@ class TestRestore:
             ok=True, status_code=200, data={"component": "measure"})
         runner = _runner(client, _Module())
         with structlog.testing.capture_logs() as logs:
-            await runner._restore_all_state()
+            await _restore_all(runner)
         assert (_restored_event(logs)["had_state"], _restored_event(logs)["keys"]) == (False, [])
 
     @pytest.mark.parametrize("value", [0, False, "", [], {}])
@@ -212,7 +217,7 @@ class TestRestore:
             ok=True, status_code=200, data={"cursor": value, "component": "measure"})
         runner = _runner(client, _Module())
         with structlog.testing.capture_logs() as logs:
-            await runner._restore_all_state()
+            await _restore_all(runner)
         assert (_restored_event(logs)["had_state"], _restored_event(logs)["keys"]) == (
             True, ["cursor"])
 
@@ -222,7 +227,7 @@ class TestRestore:
         module = _Module()
         runner = _runner(client, module)
         with structlog.testing.capture_logs() as logs:
-            await runner._restore_all_state()
+            await _restore_all(runner)
         assert module.restored is None
         assert (_restored_event(logs)["had_state"], _restored_event(logs)["keys"]) == (False, [])
 
@@ -233,7 +238,7 @@ class TestRestore:
         module = _Module()
         runner = _runner(client, module)
         with structlog.testing.capture_logs() as logs:
-            await runner._restore_all_state()
+            await _restore_all(runner)
         assert module.restored == data       # passed on as before; the module decides
         assert (_restored_event(logs)["had_state"], _restored_event(logs)["keys"]) == (False, [])
 
@@ -246,7 +251,7 @@ class TestRestore:
         learn, respond = _Module("learn"), _Module("respond")
         runner = _runner(client, learn, respond)
         with structlog.testing.capture_logs() as logs:
-            await runner._restore_all_state()
+            await _restore_all(runner)
         assert learn.restored == {"cursor": "x", "component": "learn"}
         assert respond.restored is None
         assert [(e["module"], e["had_state"]) for e in _events(logs, "state_restored")] == [
@@ -289,7 +294,7 @@ class TestRestoreNotFetched:
         runner = _runner(client, module)
         runner._unsaveable = {"measure": "not_restored"}
         with structlog.testing.capture_logs() as logs:
-            await runner._restore_all_state()
+            await _restore_all(runner)
         assert module.restored == "never called"
         assert runner._modules[0].restored is False
         assert runner._unsaveable == {"measure": "not_restored"}
@@ -303,7 +308,7 @@ class TestRestoreNotFetched:
         module = _Module()
         runner = _runner(client, module)
         runner._unsaveable = {"measure": "not_restored"}
-        await runner._restore_all_state()
+        await _restore_all(runner)
         assert (module.restored, runner._modules[0].restored, runner._unsaveable) == (
             None, True, {})
 
@@ -397,7 +402,7 @@ class TestRestoreRetryCadence:
         runner.register(module, interval_seconds=0.02)
 
         with structlog.testing.capture_logs() as logs:
-            await runner._restore_all_state()
+            await _restore_all(runner)
         assert [e["retry_seconds"] for e in _events(logs, "state_restore_deferred")] == [0.02]
 
 
@@ -416,7 +421,7 @@ class TestRestoreTransportError:
         runner = _runner(client, module)
         runner._unsaveable = {"measure": "not_restored"}
         with structlog.testing.capture_logs() as logs:
-            await runner._restore_all_state()
+            await _restore_all(runner)
         assert (module.restored, runner._unsaveable) == ("never called", {"measure": "not_restored"})
         (event,) = _events(logs, "state_restore_deferred")
         assert (event["status_code"], event["error"]) == (None, repr(error))
@@ -477,7 +482,7 @@ class TestRestoreStateRaises:
         runner = _runner(client, module)
         runner._unsaveable = {"measure": "not_restored"}
         with structlog.testing.capture_logs() as logs:
-            await runner._restore_all_state()
+            await _restore_all(runner)
         reg = runner._modules[0]
         assert (reg.restored, reg.restore_failed) == (False, True)
         assert runner._unsaveable == {"measure": "restore_failed"}
@@ -574,6 +579,7 @@ class TestHeartbeatModuleStatus:
                 "restored": False, "restore_failed": False,
                 "last_success": None, "last_failure": None,
                 "consecutive_failures": 0, "running_since": None,
+                "lease_held": False, "lease_holder": None,
             }},
         }
 
@@ -583,7 +589,7 @@ class TestHeartbeatModuleStatus:
         client.put_component_state.return_value = _STORED
         ok, failing = _Counting(name="observe"), _FailingCycle(name="measure")
         runner = _runner(client, ok, failing)
-        await runner._restore_all_state()
+        await _restore_all(runner)
         for _ in range(3):
             for reg in runner._modules:
                 await runner._run_module(reg)
@@ -602,7 +608,7 @@ class TestHeartbeatModuleStatus:
         client.put_component_state.return_value = _STORED
         module = _FailingCycle()
         runner = _runner(client, module)
-        await runner._restore_all_state()
+        await _restore_all(runner)
         reg = runner._modules[0]
         await runner._run_module(reg)
         await runner._run_module(reg)
@@ -617,7 +623,7 @@ class TestHeartbeatModuleStatus:
         client = AsyncMock()
         client.get_component_state.return_value = _UNREACHABLE
         runner = _runner(client, _Module())
-        await runner._restore_all_state()
+        await _restore_all(runner)
         await runner._restore_module(runner._modules[0])
         await runner._emit_heartbeat()
         status = _heartbeat_state(client)["module_status"]["measure"]
@@ -631,7 +637,7 @@ class TestHeartbeatModuleStatus:
         client.get_component_state.return_value = _NOT_FOUND
         client.put_component_state.return_value = _STORED
         runner = _runner(client, _Counting())
-        await runner._restore_all_state()
+        await _restore_all(runner)
         await runner._run_module(runner._modules[0])
         stamp = runner._modules[0].last_success
         assert datetime.fromisoformat(stamp).utcoffset().total_seconds() == 0

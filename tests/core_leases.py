@@ -1,0 +1,58 @@
+"""Core's named leases for client doubles, with the answers nthlayer-core gives.
+
+Source: nthlayer-core v5.6.5, ``Store.acquire_named_lease`` and
+``release_named_lease`` (store.py) and ``post_lease`` / ``delete_lease``
+(server.py): core's own clock, 200 ``granted`` or ``renewed``, 409
+``lease_held`` naming the holder, 404 ``not_found`` for a release of a lease
+no one holds. A lease is expired from the instant ``expires_at``.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+from nthlayer_common.api_client import APIResult
+
+
+class CoreLeases:
+    """The lease methods of CoreAPIClient, over a table shared by every client
+    that is given the same ``leases``."""
+
+    def __init__(self) -> None:
+        self.leases: dict[str, tuple[str, float]] = {}  # name -> holder, expiry
+        self.lease_calls: list[tuple[str, str]] = []  # (what core did, lease name)
+
+    def holder_of(self, name: str) -> str | None:
+        holder, expires_at = self.leases.get(name, ("", 0.0))
+        return holder if expires_at > time.monotonic() else None
+
+    def expire(self, name: str) -> None:
+        """As if the TTL had passed."""
+        holder, _ = self.leases[name]
+        self.leases[name] = (holder, 0.0)
+
+    def _refused(self, name: str) -> APIResult:
+        self.lease_calls.append(("refused", name))
+        return APIResult(ok=False, status_code=409, error="lease_held", detail={
+            "name": name, "holder": self.leases[name][0], "expires_at": "2026-12-27T00:00:30.000000Z"})
+
+    async def acquire_named_lease(self, name: str, holder: str, ttl_seconds: int) -> APIResult:
+        current = self.holder_of(name)
+        if current not in (None, holder):
+            return self._refused(name)
+        status = "granted" if current is None else "renewed"
+        self.leases[name] = (holder, time.monotonic() + ttl_seconds)
+        self.lease_calls.append((status, name))
+        data: dict[str, Any] = {"name": name, "holder": holder, "status": status}
+        return APIResult(ok=True, status_code=200, data=data)
+
+    async def release_named_lease(self, name: str, holder: str) -> APIResult:
+        current = self.holder_of(name)
+        if current is None:
+            return APIResult(ok=False, status_code=404, error="not_found")
+        if current != holder:
+            return self._refused(name)
+        del self.leases[name]
+        self.lease_calls.append(("released", name))
+        return APIResult(ok=True, status_code=200, data={"released": True, "name": name})

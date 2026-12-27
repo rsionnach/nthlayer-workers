@@ -24,6 +24,7 @@ from nthlayer_common.api_client import APIResult
 from structlog.testing import capture_logs
 
 from nthlayer_workers.runner import CoreAuthRefused, ModuleRunner
+from tests.core_leases import CoreLeases
 
 BOUND = 5.0  # how long a run may take before the test fails instead of hanging
 SOON = 0.05  # long enough for several ticks of 0.01s
@@ -39,7 +40,7 @@ async def _hang() -> None:
     await asyncio.Event().wait()
 
 
-class _Core:
+class _Core(CoreLeases):
     """A core client double: ``restores`` queues a module's restore answers
     (an APIResult, or a coroutine function to await), the last one repeating."""
 
@@ -47,6 +48,7 @@ class _Core:
 
     def __init__(self, restores: dict[str, list[Any]] | None = None,
                  on_heartbeat: Callable[[int], Awaitable[APIResult | None]] | None = None):
+        super().__init__()
         self.restores = restores or {}
         self.on_heartbeat = on_heartbeat
         self.asked_for: list[str] = []
@@ -169,18 +171,11 @@ class TestASlowModuleHoldsNoOther:
 
 
 class TestStartAndStop:
-    async def test_no_module_runs_before_all_have_been_restored(self):
-        a = _Module("a")
-        started_before = []
-
-        async def slow() -> APIResult:
-            await asyncio.sleep(SOON)
-            started_before.append(a.started)
-            return _NOT_FOUND
-
-        b = _Module("b")
-        await _run_until(_runner(_Core({"b": [slow]}), a, b), lambda: b.finished > 0)
-        assert started_before == [0]
+    async def test_a_restore_that_takes_long_holds_no_other_module(self):
+        # Each is restored once its own lease is taken [opensrm-6aww].
+        a, b = _Module("a"), _Module("b")
+        await _run_until(_runner(_Core({"b": [_hang]}), a, b), lambda: a.finished > 1)
+        assert b.started == 0
 
     async def test_a_token_refused_during_the_drain_is_still_an_error(self):
         async def refused() -> APIResult:
@@ -272,7 +267,8 @@ class TestOneFailureStopsThemAll:
         runner.tick_interval = 0
         asyncio.get_running_loop().call_later(SOON, answer_now.set)
         asyncio.get_running_loop().call_later(4 * SOON, runner.request_shutdown)
-        with pytest.raises(CoreAuthRefused):
+        # capture_logs: printing 20 tracebacks can take longer than BOUND.
+        with capture_logs(), pytest.raises(CoreAuthRefused):
             await asyncio.wait_for(runner.run(), BOUND)
 
     async def test_a_stray_cancellation_is_raised_and_the_rest_cancelled(self):

@@ -3,6 +3,8 @@
 Runs all configured worker modules on their specified intervals, each in its
 own asyncio task, so a slow cycle delays no other module. Each module
 implements the WorkerModule protocol: restore_state → process_cycle → persist_state.
+A module runs only while this process holds its lease in core, so any number of
+processes may register it (leases.py).
 
 One heartbeat for the whole process (not per module). State persisted to
 core via the HTTP API after each cycle. Graceful shutdown on SIGTERM: finish
@@ -21,12 +23,15 @@ from __future__ import annotations
 import asyncio
 import signal
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Protocol, runtime_checkable
 
 import structlog
 from nthlayer_common.api_client import CORE_TOKEN_ENV, APIResult, CoreAPIClient, Whoami
+
+from nthlayer_workers.leases import LEASES_SINCE_CORE, LeaseTimes, ModuleLease, new_holder
 
 logger = structlog.get_logger()
 
@@ -46,7 +51,12 @@ class CoreAuthRefused(RuntimeError):
 
 @runtime_checkable
 class WorkerModule(Protocol):
-    """Protocol that all worker modules implement."""
+    """Protocol that all worker modules implement.
+
+    A module may also have a ``confirm_lease`` attribute, which the runner sets
+    to ``ModuleLease.confirm``: await it right before a step that two processes
+    must not both do, and skip the step when it is false.
+    """
 
     @property
     def name(self) -> str:
@@ -74,6 +84,15 @@ class RegisteredModule:
     interval_seconds: float
     # Restores and saves this module's state; None is the runner's client.
     client: CoreAPIClient | None = None
+    # Builds a new instance of the module, to replace one whose lease was lost.
+    rebuild: Callable[[], WorkerModule] | None = None
+    # This process's claim on the module, once run() has begun.
+    lease: ModuleLease | None = None
+    # Whether the lease was lost with no ``rebuild`` to replace the instance:
+    # it is not run again.
+    spent: bool = False
+    # The last failure to ask for the lease, logged once until it changes.
+    lease_error: tuple[int, str | None] | None = None
     # time.monotonic() of the last run; None until the first, which is due at
     # once. (A 0.0 start made the first run wait until the host's uptime
     # passed the interval: a day for topology on a fresh node [opensrm-8in7].)
@@ -102,6 +121,15 @@ class RegisteredModule:
     # what shows it [opensrm-xko6].
     running_since: str | None = None
 
+    @property
+    def can_run(self) -> bool:
+        """Whether it may still run in this process, now or later."""
+        return not (self.restore_failed or self.spent)
+
+    @property
+    def lost_lease(self) -> bool:
+        return self.lease is not None and not self.lease.held
+
     def record_success(self) -> None:
         self.last_success = _utc_now()
         self.consecutive_failures = 0
@@ -119,6 +147,8 @@ class RegisteredModule:
             "last_failure": self.last_failure,
             "consecutive_failures": self.consecutive_failures,
             "running_since": self.running_since,
+            "lease_held": self.lease is not None and self.lease.held,
+            "lease_holder": None if self.lease is None else self.lease.current_holder,
         }
 
 
@@ -126,12 +156,17 @@ class RegisteredModule:
 class ModuleRunner:
     """Orchestrates worker modules on configured intervals.
 
-    Startup restores every module in turn. Then each module has its own task,
-    which looks every ``tick_interval`` whether the module is due, runs its
-    cycle and persists its state. A module never overlaps itself, and a slow
-    one delays no other [opensrm-xko6]. Modules share the event loop, so a
+    Each module has its own task. It takes the module's lease, restores its
+    state, then looks every ``tick_interval`` whether the module is due, runs
+    its cycle and persists its state. A module never overlaps itself, and a
+    slow one delays no other [opensrm-xko6]. Modules share the event loop, so a
     cycle must await its I/O or hand it to a thread: a blocking call holds
-    them all.
+    them all, and one longer than the lease loses it.
+
+    While another process holds the lease the task stands by, asking again
+    every ``lease_times.retry_every``. A module that loses its lease is cancelled
+    where it is and not saved. A new instance takes its place, restored from
+    core once the lease is back [opensrm-6aww].
 
     The heartbeat has a task too: one per tick in which a module's status
     changed, and one after ``heartbeat_interval`` without any.
@@ -151,6 +186,8 @@ class ModuleRunner:
     half-advanced state over core's copy. Core keeps the last state that
     module saved.
 
+    The leases are renewed until the final save is done, then given up.
+
     One limit: cancelling stops an await, not a thread. A blocking call a
     module runs through ``asyncio.to_thread`` (an LLM request, say) keeps
     going, and the process exits only once it returns.
@@ -167,6 +204,7 @@ class ModuleRunner:
     # again (or its own interval, if shorter). Not the module's interval: a
     # day-long one would keep it down a day after core came back.
     restore_retry_seconds: float = 30.0
+    lease_times: LeaseTimes = LeaseTimes()
     # After SIGTERM: how long work in flight may run on, then how long the
     # final save may take. Together well inside Kubernetes' default 30s grace.
     drain_timeout: float = 10.0
@@ -185,6 +223,8 @@ class ModuleRunner:
     _work: asyncio.Task | None = field(default=None, init=False)
     _final_save: asyncio.Task | None = field(default=None, init=False)
     _drain_timer: asyncio.TimerHandle | None = field(default=None, init=False)
+    # Renew the leases, until the final save is done.
+    _keepers: set[asyncio.Task] = field(default_factory=set, init=False)
     # Modules the final save must not save, with why.
     _unsaveable: dict[str, str] = field(default_factory=dict, init=False)
     # Set when a cycle ends or a restore_state raises: the next heartbeat tick
@@ -194,18 +234,24 @@ class ModuleRunner:
     _status_changed: bool = field(default=False, init=False)
 
     def register(self, module: WorkerModule, interval_seconds: float,
-                 client: CoreAPIClient | None = None) -> None:
+                 client: CoreAPIClient | None = None,
+                 rebuild: Callable[[], WorkerModule] | None = None) -> None:
         """Register a module to run at the specified interval.
 
         Give each module a ``client`` of its own, the one it was built with.
         When a call cannot connect, ``CoreAPIClient`` closes its connections,
         which fails every other call in flight on it, and modules run and
         save their state at the same time [opensrm-xko6].
+
+        ``rebuild`` returns a new instance of the module, on the same client.
+        Without it, a module that loses its lease stays stopped until the
+        worker restarts.
         """
         self._modules.append(RegisteredModule(
             module=module,
             interval_seconds=interval_seconds,
             client=client,
+            rebuild=rebuild,
         ))
         logger.info("module_registered", module=module.name, interval=interval_seconds)
 
@@ -219,10 +265,16 @@ class ModuleRunner:
             self.client = CoreAPIClient(base_url=self.core_url)
         await self._check_core_identity()
         self._unsaveable = {reg.module.name: "not_restored" for reg in self._modules}
+        holder = new_holder(self.instance_id)
+        for reg in self._modules:
+            # On the runner's client: a module's own must not be closed under
+            # it by a renewal that cannot connect (see register()).
+            reg.lease = ModuleLease(self.client, reg.module.name, holder, self.lease_times)
+            self._offer_lease(reg)
         self._install_signal_handlers()
         try:
             logger.info("runner_starting", modules=[m.module.name for m in self._modules])
-            self._work = asyncio.create_task(self._restore_and_run())
+            self._work = asyncio.create_task(self._run_tasks())
             await _wait_settled(self._work)
             # Cancelled by the drain or a second signal: a clean stop. An
             # error in a module's task is raised, and so is a cancellation no
@@ -235,7 +287,7 @@ class ModuleRunner:
                 logger.warning("runner_stopped", final_save=False)
                 return
             logger.info("runner_shutting_down", not_saved=dict(self._unsaveable))
-            self._final_save = asyncio.create_task(self._save_and_heartbeat())
+            self._final_save = asyncio.create_task(self._save_and_leave())
             await _wait_settled(self._final_save, self.final_save_timeout)
             if not self._final_save.done():
                 logger.warning("final_save_timed_out", seconds=self.final_save_timeout)
@@ -245,6 +297,7 @@ class ModuleRunner:
         finally:
             if self._drain_timer is not None:
                 self._drain_timer.cancel()
+            await self._stop_keepers()
             self._remove_signal_handlers()
 
     async def _check_core_identity(self) -> None:
@@ -336,10 +389,6 @@ class ModuleRunner:
             logger.warning("drain_timed_out", seconds=self.drain_timeout)
             self._work.cancel()
 
-    async def _restore_and_run(self) -> None:
-        await self._restore_all_state()
-        await self._run_tasks()
-
     async def _run_tasks(self) -> None:
         """Run every module's task and the heartbeat's until shutdown.
 
@@ -370,12 +419,105 @@ class ModuleRunner:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _module_loop(self, reg: RegisteredModule) -> None:
-        """Run one module on its interval, restoring it first if need be."""
-        while not (self._shutdown or self._tasks_ending or reg.restore_failed):
+        """Run one module whenever this process holds its lease."""
+        while reg.can_run and not (self._shutdown or self._tasks_ending):
+            if await self._take_lease(reg):
+                await self._run_until_lost(reg)
+            else:
+                await self._pause(self.lease_times.retry_every)
+
+    async def _pause(self, seconds: float) -> None:
+        """Sleep, but not through a shutdown."""
+        until = time.monotonic() + seconds
+        while not self._shutdown and (left := until - time.monotonic()) > 0:
+            await asyncio.sleep(min(left, self.tick_interval))
+
+    async def _take_lease(self, reg: RegisteredModule) -> bool:
+        """Ask core for the module's lease; False when this process may not
+        run it now. Raises ``CoreAuthRefused`` when core refuses the token."""
+        name = reg.module.name
+        before = reg.lease.other_holder
+        result = await reg.lease.take()
+        if reg.lease.held:
+            reg.lease_error = None
+            self._status_changed = True
+            logger.info("lease_taken", module=name, holder=reg.lease.holder)
+            return True
+        if result.status_code == 409:
+            reg.lease_error = None
+            if reg.lease.other_holder != before:
+                self._status_changed = True
+                logger.info("lease_held_elsewhere", module=name, holder=reg.lease.other_holder)
+            return False
+        self._refuse_on_auth(result)
+        reg.record_failure()
+        error = (result.status_code, result.error)
+        if error != reg.lease_error:
+            reg.lease_error = error
+            self._status_changed = True
+            if result.status_code in (404, 405):  # core answers neither for a lease
+                logger.error("lease_unsupported", module=name, status_code=result.status_code,
+                             remedy=f"run nthlayer-core {LEASES_SINCE_CORE} or later")
+            else:
+                logger.warning("lease_not_taken", module=name, status_code=result.status_code,
+                               error=result.error)
+        return False
+
+    async def _run_until_lost(self, reg: RegisteredModule) -> None:
+        """Run the module until its lease is lost, or it stops by itself: a
+        shutdown, or a state it could not restore."""
+        keeper = asyncio.create_task(reg.lease.keep(), name=f"lease:{reg.module.name}")
+        self._keepers.add(keeper)
+        keeper.add_done_callback(self._keepers.discard)
+        work = asyncio.create_task(self._run_while_held(reg), name=f"work:{reg.module.name}")
+        try:
+            await asyncio.wait({keeper, work}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            if not work.done():
+                work.cancel()
+                await asyncio.gather(work, return_exceptions=True)
+        if keeper.done():
+            self._replace(reg, keeper.result())
+            return
+        work.result()  # raises what ended it, a stray cancellation included
+        if not reg.can_run:
+            await reg.lease.release()  # another process may do better
+
+    def _replace(self, reg: RegisteredModule, reason: str) -> None:
+        """Drop an instance that lost its lease: what it holds is stale, and
+        no later restore is bound to clear it."""
+        name = reg.module.name
+        logger.warning("lease_lost", module=name, reason=reason,
+                       holder=reg.lease.other_holder, will_run_again=reg.rebuild is not None)
+        self._unsaveable[name] = "lease_lost"
+        self._status_changed = True
+        reg.restored = False
+        reg.restore_retry_at = 0.0
+        if reg.rebuild is None:
+            reg.spent = True
+            return
+        reg.module = reg.rebuild()
+        self._offer_lease(reg)
+
+    @staticmethod
+    def _offer_lease(reg: RegisteredModule) -> None:
+        if hasattr(reg.module, "confirm_lease"):
+            reg.module.confirm_lease = reg.lease.confirm
+
+    async def _stop_keepers(self) -> None:
+        keepers = list(self._keepers)
+        for keeper in keepers:
+            keeper.cancel()
+        await asyncio.gather(*keepers, return_exceptions=True)
+
+    async def _run_while_held(self, reg: RegisteredModule) -> None:
+        """Run the module on its interval, restoring it first if need be."""
+        while reg.can_run and not (self._shutdown or self._tasks_ending or reg.lost_lease):
             if (
                 self._is_due(reg)
                 and (reg.restored or await self._restore_module(reg))
-                and not self._shutdown  # it may have come during the restore
+                # Either may have come during the restore.
+                and not (self._shutdown or reg.lost_lease)
             ):
                 await self._run_module(reg)
             await asyncio.sleep(self.tick_interval)
@@ -399,23 +541,18 @@ class ModuleRunner:
         delivered = True
         while not self._shutdown:
             silent_too_long = time.monotonic() - last_tried >= self.heartbeat_interval
-            can_run = any(not reg.restore_failed for reg in self._modules)
+            can_run = any(reg.can_run for reg in self._modules)
             if self._status_changed or (silent_too_long and (can_run or not delivered)):
                 self._status_changed = False
                 delivered = await self._emit_heartbeat()
                 last_tried = time.monotonic()
             await asyncio.sleep(self.tick_interval)
 
-    async def _save_and_heartbeat(self) -> None:
+    async def _save_and_leave(self) -> None:
         await self._persist_all_state()
+        await self._stop_keepers()  # or one could take its lease back
+        await asyncio.gather(*(reg.lease.release() for reg in self._modules))
         await self._emit_heartbeat()
-
-    async def _restore_all_state(self) -> None:
-        """Restore state for all modules from core API."""
-        for reg in self._modules:
-            if self._shutdown:
-                break
-            await self._restore_module(reg)
 
     async def _restore_module(self, reg: RegisteredModule) -> bool:
         """Restore one module's state; False when core could not send it.
@@ -509,6 +646,10 @@ class ModuleRunner:
         reg.record_success()
         self._status_changed = True
 
+        if reg.lost_lease:
+            # The cycle outran its cancellation. Core's copy is now another's.
+            logger.warning("state_not_persisted", module=name, reason="lease_lost")
+            return
         try:
             state = await reg.module.get_state()
             result = await self._state_client(reg).put_component_state(name, state)
@@ -523,6 +664,8 @@ class ModuleRunner:
         """Persist state for all modules (shutdown path)."""
         for reg in self._modules:
             reason = self._unsaveable.get(reg.module.name)
+            if reason is None and reg.lost_lease:
+                reason = "lease_lost"
             if reason is not None:
                 logger.warning("shutdown_persist_skipped", module=reg.module.name, reason=reason)
                 continue
@@ -544,6 +687,8 @@ class ModuleRunner:
         and failed, how many failures in a row it has had, and since when a
         cycle has been running, so a module that is failing, hanging or never
         ran does not hide behind one that ran [opensrm-mxb5, opensrm-xko6].
+        It also says whether this process holds the module's lease, and who
+        does: a standby's modules are neither restored nor run [opensrm-6aww].
         """
         try:
             result = await self.client.heartbeat(

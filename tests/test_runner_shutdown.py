@@ -25,6 +25,7 @@ import pytest
 from nthlayer_common.api_client import APIResult
 
 from nthlayer_workers.runner import ModuleRunner
+from tests.core_leases import CoreLeases
 
 SHORT = 0.05  # drain and final-save timeouts in these tests
 BOUND = 2.0  # how long run() may take to return after the shutdown request
@@ -35,10 +36,11 @@ BOUND = 2.0  # how long run() may take to return after the shutdown request
 K8S_DEFAULT_GRACE_SECONDS = 30
 
 
-class _Core:
+class _Core(CoreLeases):
     """A core client double. Methods named in `hang` never return."""
 
     def __init__(self, *, hang: set[str] = frozenset(), state: dict[str, Any] | None = None):
+        super().__init__()
         self.hang = set(hang)
         self.state = state or {}
         self.calls: list[tuple[str, str]] = []

@@ -13,7 +13,7 @@ A single Python process running five cooperating modules behind a `ModuleRunner`
 
 - **Apache 2.0** licensed.
 - **No direct DB access.** Everything goes through the core HTTP API.
-- **Each module runs in one process at a time.** One process runs them all by default; `serve --modules` splits them across processes. Running the same module twice (HA) is not supported yet.
+- **Each module runs in one process at a time.** A process takes a lease in core for each module it runs. Start a second process and it stands by, taking over within 35 seconds if the first one dies. `serve --modules` splits the modules across processes. Needs nthlayer-core 5.3.0 or later.
 
 ## The five modules
 
@@ -154,11 +154,11 @@ docker run --rm -e NTHLAYER_LLM_STUB=canned nthlayer-workers \
 - Workers listen on no port and keep no local state (state lives in core,
   under `component_state`), so the image exposes nothing and has no volume.
   A worker container can be restarted or replaced at any time.
-- Run each module in one process only: one replica, or several with
-  `--modules` lists that do not overlap. Each module's `component_state` is
-  keyed by the module's name, not by `--instance-id`, so two processes running
-  the same module would overwrite each other's state and do its work twice.
-  Nothing checks this yet.
+- Run as many replicas as you like. For each module, one process holds the
+  lease in core and runs it, and the others stand by. A clean stop hands over
+  in about 5 seconds. After a crash it takes up to 35, and that includes
+  restarting a single worker that was killed. A module that hangs keeps its
+  lease: watch `running_since` in the heartbeat's `module_status`.
 - Give each process its own `--instance-id` (default `workers-1`). It labels
   the heartbeat, and core keeps one heartbeat per id, so processes sharing one
   hide each other.

@@ -29,7 +29,8 @@ uv run ruff check src/ tests/          # lint
 docker build -t nthlayer-workers .     # container image (Dockerfile)
 scripts/docker_smoke.sh                # build the image and smoke-test it (see its header)
 
-# Run all worker modules in one process (or some: --modules respond,learn)
+# Run the worker modules (or some: --modules respond,learn). A second process
+# stands by: each module runs where its lease in core is held
 nthlayer-workers serve \
   --core-url http://localhost:8000 \
   --instance-id worker-0 \

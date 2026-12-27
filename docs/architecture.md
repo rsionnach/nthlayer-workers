@@ -18,6 +18,7 @@ src/nthlayer_workers/
                     #   package-data files live [opensrm-tpxk]
   late_events.py    # LATE_SECONDS: how far back pollers read again
                     #   for records that land late [opensrm-xko6]
+  leases.py         # ModuleLease: one process runs a module at a time (see below)
   runner.py         # ModuleRunner orchestrator (see below)
 ```
 
@@ -26,7 +27,7 @@ src/nthlayer_workers/
 `WorkerModule` Protocol (`name`, `restore_state`, `process_cycle`,
 `get_state`), `RegisteredModule` dataclass, `ModuleRunner(core_url,
 instance_id, tick_interval=1.0, heartbeat_interval=10.0, injectable client,
-drain_timeout=10.0, final_save_timeout=10.0)`. `request_shutdown()` stops it as SIGTERM
+drain_timeout=10.0, final_save_timeout=10.0, lease_times)`. `request_shutdown()` stops it as SIGTERM
 does; a second call stops it at once, skipping the final save.
 
 `run()`:
@@ -39,10 +40,12 @@ does; a second call stops it at once, skipping the final save.
    with the reason on stderr. An admitted worker logs `core_identity`
    (principal, roles, auth mode). An unreachable core, a core older than
    /whoami (404) or an unexpected answer logs `core_identity_unchecked` and
-   the runner goes on, its restore waiting as below. A restore that gets a
-   401 or 403 stops the runner the same way, so a worker that started before
-   core still exits once core refuses its token.
-1. `restore_all_state` — calls each module's `restore_state` with
+   the runner goes on, its modules waiting as below. A lease request or a
+   restore that gets a 401 or 403 stops the runner the same way, so a worker
+   that started before core still exits once core refuses its token.
+1. The lease, then the state, per module. `ModuleLease.take` asks core for the
+   lease `workers:<module>` (below); without it the module waits, unrestored.
+   Then `_restore_module` calls the module's `restore_state` with
    prior persisted state, or None when core answers 404 `not_found`
    (nothing saved yet). Any other failure (core unreachable, a 5xx, a 404
    that is not core's) leaves the module unrestored and logs
@@ -50,24 +53,23 @@ does; a second call stops it at once, skipping the final save.
    shutdown, since a save would overwrite the state core still holds. Its
    task retries the restore every `restore_retry_seconds` (default 30, or
    the module's interval if shorter) and runs the module as soon as it is
-   restored [opensrm-zlkj]. The startup restore takes the modules in turn,
-   before any of them runs. A `restore_state` that raises (`state_restore_failed`)
+   restored [opensrm-zlkj]. A `restore_state` that raises (`state_restore_failed`)
    stops the module for the life of the process: it may hold part of the
    state, and a later restore need not clear that, so it is neither run,
    saved nor restored again, and the heartbeat reports
    `restore_failed: true` [opensrm-mxb5]. The operator fixes the saved
    state, or PUTs `{}` to `/component-state/{name}` for a fresh start, then
-   restarts the worker.
+   restarts the worker. Its lease is released, so a standby may try.
 2. One task per module (`_module_loop`), each on its registered cadence, so
    a slow cycle delays no other module and a module never overlaps itself
    [opensrm-xko6]. A module's first cycle is due at once, then each `interval_seconds`,
    whatever the host's uptime [opensrm-8in7]. They share one event loop, so a
    blocking call in a cycle still holds them all. `_run_tasks` supervises: a
    cycle's own errors stay in its task, and anything else a task raises (a
-   refused token on a restore retry, a stray `CancelledError`) cancels the
+   refused token, a stray `CancelledError`) cancels the
    rest and ends `run()` with that error.
-3. Heartbeat, a task of its own: one per tick in which a cycle ended or a
-   `restore_state` raised, and one after `heartbeat_interval` without any
+3. Heartbeat, a task of its own: one per tick in which a cycle ended, a
+   `restore_state` raised or a lease changed hands, and one after `heartbeat_interval` without any
    while some module can still run. Core calls a component degraded after 30s
    of silence, which a process running only slow modules would otherwise
    reach. One core did not take is logged (`heartbeat_failed`) and sent again
@@ -75,7 +77,8 @@ does; a second call stops it at once, skipping the final save.
    `module_status`: per module, `restored`, `restore_failed`, `last_success` and `last_failure` (UTC ISO 8601, or null)
    and `consecutive_failures` (cycles that raised and restores that failed
    in a row; a completed cycle resets it) [opensrm-mxb5], and
-   `running_since`, when the cycle in progress began (null between cycles). A
+   `running_since`, when the cycle in progress began (null between cycles),
+   `lease_held` (by this process) and `lease_holder`. A
    hung cycle does not stop the heartbeat, so an old `running_since` is what
    shows it.
 4. SIGTERM / SIGINT shutdown → `persist_all_state` + final heartbeat,
@@ -84,9 +87,29 @@ does; a second call stops it at once, skipping the final save.
    final save gets `final_save_timeout` more. A second signal stops at once
    with no final save. The final save skips (logging
    `shutdown_persist_skipped`) a module never restored or whose cycle was cut
-   off, so core keeps its last saved state. A blocking call already running
+   off or whose lease was lost, so core keeps its last saved state. The leases
+   are renewed until the save is done, then released. A blocking call already running
    in a thread is not bounded. `scripts/docker_smoke.sh` checks that
    `docker stop -t 30` ends serve with exit 0 while core is down.
+
+### `leases.py` — ModuleLease [opensrm-6aww]
+
+Decision: nthlayer `docs/superpowers/decisions/workers-module-leases.md`. Core's
+named leases (`/leases/{name}`, core 5.3.0) let any number of processes register
+a module and one run it.
+
+- The holder is `<instance-id>/<random>`, new for each `run()`.
+- `LeaseTimes`: 30s in core, renewed every 10s by a task of its own (`keep`),
+  asked for again every 5s after a failure or by a standby. `held` ends 25s
+  after the last good renewal was *sent*, before core lets another in.
+- Lost (`lease_lost`, `reason` `taken`, `lapsed`, `not_renewed`): the cycle is
+  cancelled, nothing is saved, and `register`'s `rebuild` makes the next
+  instance, restored once the lease is back. A renewal core answers with
+  `granted` is a loss (`lapsed`): another may have held it in between.
+- A standby logs `lease_held_elsewhere` once per holder. A core with no lease
+  route logs `lease_unsupported` and nothing runs.
+- `confirm` renews at once and is true only for `renewed`. The runner sets it as
+  the module's `confirm_lease`, which respond awaits before an approved action.
 
 State restored via `result.ok` check on `get_component_state`; the module
 gets the body as core sent it (with core 4.0.13, the saved object plus
@@ -1002,8 +1025,10 @@ verdict = `trigger_verdict_ids` (cross-module lineage bridge).
 Escalation flag `metadata["escalation_pending"]` set at write-time
 (no per-step API round-trips).
 
-Single-instance contract: v1.5 must run exactly one workers process
-per core (no lease; multi-instance HA is v2). Pre-designed split:
+One instance runs at a time, under the runner's lease on the module
+(`leases.py`). An approved action also awaits `confirm_lease` after its marker
+is written; unconfirmed, nothing runs and the incident waits
+(`respond_approved_action_waits_for_lease`). Pre-designed split:
 `RespondTriggerModule` (10s) + `RespondPipelineModule` (30s).
 `SQLiteVerdictStore` + `SQLiteContextStore` removed from worker path
 (kept for legacy CLI, deleted Phase 4).

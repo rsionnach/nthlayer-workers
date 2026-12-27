@@ -77,7 +77,7 @@ holds the others. Nothing needs changing to upgrade.
 A worker that repeats work after a restart, or after another takes over, now
 gives its snapshots, incidents and agent verdicts the ids they had, so core
 keeps one of each. Nothing needs changing to upgrade, and records already in
-core keep their ids. Still run each module in one process only.
+core keep their ids. Still run each module in one process only (9.0 lifts this).
 
 - **Ids look different.** An incident is `INC-<SERVICE>-<16 hex>` and a
   snapshot `csn-<service>-<environment>-<16 hex>`. An incident id no longer

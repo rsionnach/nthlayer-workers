@@ -5,6 +5,7 @@ import asyncio
 import math
 import sys
 from collections.abc import Callable
+from functools import partial
 
 from nthlayer_common.telemetry import init_telemetry
 
@@ -76,12 +77,14 @@ def build_parser() -> argparse.ArgumentParser:
     serve_parser.add_argument("--core-url", default="http://localhost:8000",
                               help="Core API URL (default: http://localhost:8000)")
     serve_parser.add_argument("--instance-id", default="workers-1",
-                              help="Instance ID for heartbeats (default: workers-1)")
+                              help="This process's name in heartbeats and leases "
+                                   "(default: workers-1)")
     serve_parser.add_argument("--modules", type=_module_selection, metavar="NAME[,NAME...]",
                               default=frozenset(SERVE_MODULES),
                               help="Run only these modules (default: all). A component name "
-                                   "selects all of its modules. Never run one module in two "
-                                   "processes, and give each process its own --instance-id. "
+                                   "selects all of its modules. One process runs a module at a "
+                                   "time; another that names it stands by. Give each process "
+                                   "its own --instance-id. "
                                    f"Modules: {', '.join(SERVE_MODULES)}")
     serve_parser.add_argument("--prometheus-url", default="http://localhost:9090",
                               help="Prometheus URL (default: http://localhost:9090)")
@@ -260,10 +263,12 @@ def main():
         for name, (build, interval_arg) in SERVE_MODULES.items():
             if name in args.modules:
                 client = CoreAPIClient(base_url=args.core_url)  # see register()
+                new_module = partial(build, client, args)
                 runner.register(
-                    build(client, args),
+                    new_module(),
                     interval_seconds=getattr(args, interval_arg),
                     client=client,
+                    rebuild=new_module,
                 )
 
         from nthlayer_workers.runner import CoreAuthRefused

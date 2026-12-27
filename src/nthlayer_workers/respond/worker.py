@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import math
 import os
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, TypedDict
@@ -292,18 +293,17 @@ class RespondModule:
     (fallback) from core, opens incident contexts, runs the agent pipeline,
     submits verdicts back to core, persists incident state to component_state.
 
-    **Single-instance contract (v1.5):** RespondModule does NOT acquire a lease
-    on triggers or incidents. Two RespondModule instances polling the same core
-    will both ingest the same snapshots/breaches and drive the same incidents
-    (the ids are derived, so they match [opensrm-vsgd]): each repeats the
-    other's work and overwrites its saved state. v1.5 deployments
-    must run exactly one workers process per core. Multi-instance HA is a v2
-    concern (see spec "Out of P3-E.1 scope" — case-API integration covers
-    lease-based ownership for incidents).
+    One instance runs at a time: the runner holds the module's lease in core
+    [opensrm-6aww]. This class takes no lease on incidents, so do not drive two
+    of them against one core outside the runner: each would repeat the other's
+    work (under the same ids [opensrm-vsgd]) and overwrite its saved state.
     """
     client: CoreAPIClient
     config: RespondConfig
     deployment_id: str | None = None
+    # Whether this process still has the module to itself; the runner sets it
+    # (WorkerModule). None outside a runner.
+    confirm_lease: Callable[[], Awaitable[bool]] | None = None
 
     # In-memory mirrors of component_state, restored on restore_state()
     _cursors: Cursors = field(default_factory=Cursors)
@@ -1009,9 +1009,9 @@ class RespondModule:
         is not an execution), or a cooldown still running.
 
         Otherwise, in order: write an execution-started marker to core, read
-        the decision again (an override since the first read wins), call the
-        handler. If the marker cannot be written nothing runs and the
-        incident waits. A run whose handler returns success true resolves
+        the decision again (an override since the first read wins), confirm the
+        module's lease, call the handler. If the marker cannot be written or
+        the lease not confirmed, nothing runs and the incident waits. A run whose handler returns success true resolves
         the incident and confirms the remediation verdict's outcome; any
         other result escalates and leaves that outcome pending.
         """
@@ -1065,6 +1065,14 @@ class RespondModule:
             del context.metadata[APPROVAL_EXECUTION]
             if again is not None:
                 await self._act_on_decision(context, remediation_id, again)
+            return
+
+        if self.confirm_lease is not None and not await self.confirm_lease():
+            # Nothing ran. If another process has the module now, it restored
+            # after the marker was written, so it escalates; if core only did
+            # not answer, this one tries again next cycle [opensrm-6aww].
+            del context.metadata[APPROVAL_EXECUTION]
+            logger.warning("respond_approved_action_waits_for_lease", incident_id=context.id)
             return
 
         try:
