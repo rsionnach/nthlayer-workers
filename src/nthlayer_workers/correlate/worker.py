@@ -311,6 +311,11 @@ class CorrelateSessionModule:
         # incident's id from, does not depend on the order they were read in.
         events = sorted(window.events, key=_by_time)
         trigger_verdict_ids = [e.id for e in events if e.type == EventType.QUALITY_SCORE]
+        # What the id comes from. A window read again may hold newer events:
+        # core keeps the stored snapshot if the first breach is the same, and
+        # takes this one if the breach is new [opensrm-vsgd].
+        first = next((e for kind in (EventType.QUALITY_SCORE, EventType.METRIC_BREACH)
+                      for e in events if e.type == kind), events[0])
 
         snapshot_data = {
             "domain": {
@@ -363,8 +368,8 @@ class CorrelateSessionModule:
         )
 
         return {
-            "id": derived_id(f"csn-{window.domain.service}-{window.domain.environment}",
-                             (trigger_verdict_ids or [events[0].id])[0]),
+            "id": derived_id(
+                f"csn-{window.domain.service}-{window.domain.environment}", first.id),
             "created_at": now.isoformat(),
             "kind": "correlation_snapshot",
             "service": window.domain.service,

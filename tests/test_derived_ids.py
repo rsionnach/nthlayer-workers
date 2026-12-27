@@ -8,7 +8,11 @@ import pytest
 from nthlayer_common.api_client import APIResult
 
 from nthlayer_workers.correlate.session import CorrelationDomain, SessionWindow
-from nthlayer_workers.correlate.worker import CorrelateSessionModule, verdict_to_event
+from nthlayer_workers.correlate.worker import (
+    CorrelateSessionModule,
+    assessment_to_event,
+    verdict_to_event,
+)
 from nthlayer_workers.derived_ids import derived_id
 
 
@@ -62,6 +66,32 @@ async def test_an_earlier_event_that_is_not_a_breach_does_not_set_the_id():
     with_other = await _snapshot(earlier, _breach(*_A), _breach(*_B))
     assert with_other["id"] == (await _snapshot(_breach(*_A)))["id"]
     assert with_other["data"]["parent_ids"] == ["vrd-z", "vrd-m"]
+
+
+def _slo_status(assessment_id: str, minute: int, status: str):
+    return assessment_to_event({
+        "id": assessment_id, "created_at": f"2026-12-27T10:{minute:02}:00+00:00",
+        "kind": "slo_status", "service": "checkout",
+        "data": {"slo_name": "availability", "status": status}})
+
+
+async def test_a_window_read_again_with_a_new_breach_gets_its_own_id():
+    """Core would refuse it under the stored snapshot's id, and nothing else
+    opens an incident for an infrastructure breach."""
+    warning, breach = _slo_status("asm-1", 0, "WARNING"), _slo_status("asm-2", 1, "EXHAUSTED")
+    stored = await _snapshot(warning)
+    again = await _snapshot(warning, breach)
+    assert again["id"] != stored["id"]
+    # The same breach still going on a minute later is not a new one.
+    later = await _snapshot(warning, _slo_status("asm-3", 2, "EXHAUSTED"), breach)
+    assert later["id"] == again["id"]
+
+
+async def test_a_quality_breach_sets_the_id_before_an_earlier_infrastructure_one():
+    infrastructure = _slo_status("asm-1", 0, "CRITICAL")
+    both = await _snapshot(infrastructure, _breach(*_A))
+    assert both["id"] == (await _snapshot(_breach(*_A)))["id"]
+    assert both["id"] != (await _snapshot(infrastructure))["id"]
 
 
 async def test_without_a_breach_the_earliest_event_sets_the_id():

@@ -689,7 +689,8 @@ column when opened [opensrm-ffpk].
   `current_value`, `target`, `severity`). Missing or non-numeric values
   are null. Id format
   `"csn-{service}-{environment}-{hex16}"` (derived_ids.py: from the first
-  breach id, else the earliest event id, opensrm-vsgd). Orphaned empty
+  quality breach, else the first infrastructure breach, else the earliest
+  event, opensrm-vsgd). Orphaned empty
   windows skipped.
   - `verdict_to_event`: `quality_breach` → QUALITY_SCORE + 0.9;
     others → VERDICT + 0.5.
@@ -918,7 +919,7 @@ names). Wraps in CloudEvents envelope via
 `wrap_verdict(component="respond")`. Submits via
 `CoreAPIClient.submit_verdict()`. Never raises — failure logged +
 `errors_total(component="respond",
-error_type="verdict_submit").inc()`. Returns False on failure so
+error_type="verdict_submit").inc()`. Returns `Submission.FAILED` so
 caller skips appending to `verdict_chain` (keeps in-memory chain
 consistent with core lineage, avoids dangling `parent_ids`).
 

@@ -996,10 +996,16 @@ async def test_nothing_runs_unless_the_approved_proposal_is_the_one_held(approve
     assert handler.calls == []
     assert context.state == IncidentState.ESCALATED
     assert context.metadata[APPROVAL_DECISION]["reason"] == reason
-    if reason == "proposal_differs":
-        named = {"action": ACTION, "target": TARGET, **approved}
-        assert context.metadata[APPROVAL_DECISION]["detail"] == (
-            f"approved: {named['action']} on {named['target']}")
+    # The record names what the operator approved, not what respond held.
+    named = {"action": ACTION, "target": TARGET, **approved}
+    record = core.verdicts[context.verdict_chain[-1]]
+    assert record["metadata"]["custom"] == {
+        "approved_action": named["action"], "target": named["target"],
+        "approved_by": "operator-1", "approval_id": "vrd-approval-1"}
+    subject = f": {named['action']} on {named['target']}" if reason == "proposal_differs" else ""
+    assert record["subject"]["summary"] == f"approved action not run ({reason}){subject}"
+    assert context.metadata[APPROVAL_DECISION]["detail"] == (
+        f"held: {ACTION} on {TARGET}" if reason == "proposal_differs" else None)
 
 
 async def test_cooldown_restored_from_core_blocks_the_run():

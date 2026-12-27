@@ -1018,11 +1018,13 @@ class RespondModule:
         remediation = context.remediation
         action, target = read.action, read.target
         if remediation is None or not action or not target:
-            await self._escalate_approval(context, "no_proposed_action", **approval)
+            await self._escalate_approval(
+                context, "no_proposed_action", approved=(action, target), **approval)
             return
         if (action, target) != (remediation.proposed_action, remediation.target):
             await self._escalate_approval(
-                context, "proposal_differs", detail=f"approved: {action} on {target}", **approval)
+                context, "proposal_differs", approved=(action, target),
+                detail=f"held: {remediation.proposed_action} on {remediation.target}", **approval)
             return
         registry = self._ensure_registry()
         try:
@@ -1099,7 +1101,7 @@ class RespondModule:
             context, judgment_action="approve", confidence=1.0,
             summary=f"executed: {action} on {target}",
             reasoning=f"{who} approved {action} on {target} ({read.approval_id}): {detail}",
-            **approval,
+            action=action, target=target, **approval,
         )
         logger.info(
             "respond_approval_executed", incident_id=context.id, action=action,
@@ -1217,8 +1219,12 @@ class RespondModule:
         approval_id: str | None = None,
         approved_by: str | None = None,
         detail: str | None = None,
+        approved: tuple[str | None, str | None] | None = None,
     ) -> None:
         """Move the incident to ESCALATED, recording why in a verdict.
+
+        ``approved`` is the action and target to record, when they are not
+        the ones the incident holds.
 
         From AWAITING_APPROVAL, or from RESOLVED when a reject is found to
         have landed while the action ran (``rejected_during_run``). The
@@ -1232,13 +1238,14 @@ class RespondModule:
         # incident escalated, not waiting to be acted on again.
         self._leave_approval(context, IncidentState.ESCALATED)
         remediation = context.remediation
-        action = remediation.proposed_action if remediation else None
-        target = remediation.target if remediation else None
+        if approved is None and remediation is not None:
+            approved = (remediation.proposed_action, remediation.target)
+        action, target = approved or (None, None)
         await self._emit_approval_verdict(
             context, judgment_action="escalate", confidence=0.0,
             summary=_escalation_summary(reason, action, target),
             reasoning=f"{reason}: {detail}" if detail else reason,
-            approval_id=approval_id, approved_by=approved_by,
+            approval_id=approval_id, approved_by=approved_by, action=action, target=target,
         )
         logger.warning(
             "respond_approval_escalated", incident_id=context.id, reason=reason,
@@ -1255,6 +1262,8 @@ class RespondModule:
         reasoning: str,
         approval_id: str | None,
         approved_by: str | None,
+        action: str | None,
+        target: str | None,
     ) -> None:
         """Submit a remediation verdict recording what the approval led to.
 
@@ -1270,7 +1279,6 @@ class RespondModule:
             submit_verdict_to_core,
         )
 
-        remediation = context.remediation
         v = verdict_create(
             subject={
                 "type": "remediation",
@@ -1281,8 +1289,8 @@ class RespondModule:
             judgment={"action": judgment_action, "confidence": confidence, "reasoning": reasoning},
             producer={"system": "nthlayer-respond", "instance": "approval"},
             metadata={"custom": {
-                "approved_action": remediation.proposed_action if remediation else None,
-                "target": remediation.target if remediation else None,
+                "approved_action": action,
+                "target": target,
                 "approved_by": approved_by,
                 "approval_id": approval_id,
             }},

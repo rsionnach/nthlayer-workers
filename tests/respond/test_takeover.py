@@ -187,6 +187,7 @@ async def test_an_incident_waits_while_the_stored_verdict_cannot_be_read(role):
 
     second = _worker(core, _answers("second"))
     await second.process_cycle()
+    await second.process_cycle()
     waiting = _incident(second)
     assert waiting.state not in (IncidentState.AWAITING_APPROVAL, IncidentState.FAILED,
                                  IncidentState.ESCALATED, IncidentState.RESOLVED)
@@ -196,7 +197,9 @@ async def test_an_incident_waits_while_the_stored_verdict_cannot_be_read(role):
     core.unreadable = set()
     await second.process_cycle()
     assert _incident(second).state == IncidentState.AWAITING_APPROVAL
-    assert getattr(_incident(second), role.value) == getattr(_incident(first), role.value)
+    for each in AgentRole:
+        assert getattr(_incident(second), each.value) == (
+            getattr(_incident(first), each.value)), each
     chain = _incident(second).verdict_chain
     assert sorted(chain) == sorted(stored)
     assert len(chain) == len(set(chain))
@@ -249,7 +252,7 @@ async def _approval_id(core, *, incident="INC-1", approval="vrd-approval-1", act
     context.id = incident
     await module._emit_approval_verdict(
         context, judgment_action=action, confidence=0.0, summary="s", reasoning="r",
-        approval_id=approval, approved_by="operator-1")
+        approval_id=approval, approved_by="operator-1", action="rollback", target=None)
     (verdict_id,) = context.verdict_chain
     return verdict_id
 

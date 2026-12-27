@@ -332,6 +332,7 @@ class Coordinator:
 
             # Execute step (P3-E.1: bounded by step_timeout_seconds when set on config)
             timeout = self._step_timeout()
+            communication = context.communication
             try:
                 if len(step_roles) == 1:
                     coro = self._run_serial_step(context, step_roles[0])
@@ -343,7 +344,10 @@ class Coordinator:
                     await coro
             except StoredVerdictUnreadable as exc:
                 logger.warning("step_waits_for_stored_verdict", incident=context.id, error=str(exc))
-                return context  # this step runs again next cycle
+                # This step runs again next cycle, and communication adds to
+                # the updates it finds.
+                context.communication = communication
+                return context
             except TimeoutError:
                 step_label = (
                     step_roles[0].value
