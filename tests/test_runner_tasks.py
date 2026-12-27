@@ -151,11 +151,11 @@ class TestASlowModuleHoldsNoOther:
         assert "waiting" not in core.saved
 
     async def test_a_heartbeat_that_never_ends_does_not_delay_the_modules(self):
-        async def hang_after_first(_count: int) -> None:
+        async def hang(_count: int) -> None:
             await _hang()
 
         module = _Module("a")
-        core = _Core(on_heartbeat=hang_after_first)
+        core = _Core(on_heartbeat=hang)
         runner = _runner(core, module)
         await _run_until(runner, lambda: bool(core.heartbeats) and module.finished >= 5)
 

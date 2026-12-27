@@ -4,6 +4,11 @@ A producer stamps ``created_at`` before it posts, and modules run at the same
 time, so a record whose POST is being retried lands behind records a poller
 has already read. A poller therefore reads ``LATE_SECONDS`` of them again and
 skips those it knows by id [opensrm-xko6].
+
+The two pollers keep the cursor differently. respond stores the latest record
+it read, and subtracts LATE_SECONDS on each read (the functions below).
+correlate stores a cursor already held back, since a window still open may
+hold it further back than that, and reads from it as it is.
 """
 
 from __future__ import annotations

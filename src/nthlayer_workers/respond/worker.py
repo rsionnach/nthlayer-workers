@@ -566,15 +566,15 @@ class RespondModule:
             seconds=self.config.fallback_threshold_seconds
         )
         cutoff_iso = cutoff.isoformat()
-        # Guard against created_after > created_before, which is undefined at
-        # the core API level. Can happen with clock skew, a stalled worker
-        # whose cursor advanced past now-cutoff, or a manual cursor injection.
         # A state saved before 8.1 names no breaches read, so it reads from
         # the cursor itself.
         known = self._cursors.breaches_read
         read_from = self._cursors.breach_after
         if known:
             read_from = read_again_from(read_from)
+        # Guard against created_after > created_before, which is undefined at
+        # the core API level. Can happen with clock skew, a stalled worker
+        # whose cursor advanced past now-cutoff, or a manual cursor injection.
         if read_from and read_from >= cutoff_iso:
             return
         result = await self.client.get_verdicts(

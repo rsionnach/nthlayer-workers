@@ -50,7 +50,7 @@ does; a second call stops it at once, skipping the final save.
    shutdown, since a save would overwrite the state core still holds. Its
    task retries the restore every `restore_retry_seconds` (default 30, or
    the module's interval if shorter) and runs the module as soon as it is
-   restored [opensrm-zlkj]. This first restore takes the modules in turn,
+   restored [opensrm-zlkj]. The startup restore takes the modules in turn,
    before any of them runs. A `restore_state` that raises (`state_restore_failed`)
    stops the module for the life of the process: it may hold part of the
    state, and a later restore need not clear that, so it is neither run,
@@ -60,7 +60,7 @@ does; a second call stops it at once, skipping the final save.
    restarts the worker.
 2. One task per module (`_module_loop`), each on its registered cadence, so
    a slow cycle delays no other module and a module never overlaps itself
-   [opensrm-xko6]. Every module runs at once, then each `interval_seconds`,
+   [opensrm-xko6]. A module's first cycle is due at once, then each `interval_seconds`,
    whatever the host's uptime [opensrm-8in7]. They share one event loop, so a
    blocking call in a cycle still holds them all. `_run_tasks` supervises: a
    cycle's own errors stay in its task, and anything else a task raises (a

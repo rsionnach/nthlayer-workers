@@ -393,6 +393,8 @@ class ModuleRunner:
         return reg.client if reg.client is not None else self.client
 
     async def _heartbeat_loop(self) -> None:
+        """Send a heartbeat when a module's status changes, as a keep-alive
+        while a module can still run, and again until core takes the last."""
         last_tried = time.monotonic()
         delivered = True
         while not self._shutdown:

@@ -125,6 +125,8 @@ class CorrelateSessionModule:
         # 4. Build and submit their snapshots
         if closed:
             await self._emit_snapshots(closed)
+
+        # 5. Last: the windows still open hold the cursor back
         self._advance_cursor()
 
     async def get_state(self) -> dict:

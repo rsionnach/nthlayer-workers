@@ -13,7 +13,7 @@ A single Python process running five cooperating modules behind a `ModuleRunner`
 
 - **Apache 2.0** licensed.
 - **No direct DB access.** Everything goes through the core HTTP API.
-- **Single-process, single-instance per core** in v1.5. Multi-instance HA is a v2 target.
+- **Each module runs in one process at a time.** One process runs them all by default; `serve --modules` splits them across processes. Running the same module twice (HA) is not supported yet.
 
 ## The five modules
 
