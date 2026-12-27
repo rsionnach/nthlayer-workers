@@ -297,7 +297,7 @@ class ModuleRunner:
         finally:
             if self._drain_timer is not None:
                 self._drain_timer.cancel()
-            await self._stop_keepers()
+            await self._stop_keeping(list(self._keepers))
             self._remove_signal_handlers()
 
     async def _check_core_identity(self) -> None:
@@ -443,8 +443,9 @@ class ModuleRunner:
             self._status_changed = True
             logger.info("lease_taken", module=name, holder=reg.lease.holder)
             return True
-        if result.status_code == 409:
+        if reg.lease.other_holder is not None:
             reg.lease_error = None
+            reg.consecutive_failures = 0  # core answers, and a standby runs no cycles
             if reg.lease.other_holder != before:
                 self._status_changed = True
                 logger.info("lease_held_elsewhere", module=name, holder=reg.lease.other_holder)
@@ -471,16 +472,19 @@ class ModuleRunner:
         keeper.add_done_callback(self._keepers.discard)
         work = asyncio.create_task(self._run_while_held(reg), name=f"work:{reg.module.name}")
         try:
-            await asyncio.wait({keeper, work}, return_when=asyncio.FIRST_COMPLETED)
+            done, _ = await asyncio.wait({keeper, work}, return_when=asyncio.FIRST_COMPLETED)
         finally:
             if not work.done():
                 work.cancel()
                 await asyncio.gather(work, return_exceptions=True)
-        if keeper.done():
-            self._replace(reg, keeper.result())
-            return
-        work.result()  # raises what ended it, a stray cancellation included
-        if not reg.can_run:
+        if work in done:
+            work.result()  # raises what ended it, a stray cancellation included
+        if keeper.done() or reg.lost_lease:
+            # The work can see the end of the term before the keeper does,
+            # which may still be giving up on a renewal.
+            self._replace(reg, await keeper)
+        elif not reg.can_run:
+            await self._stop_keeping([keeper])
             await reg.lease.release()  # another process may do better
 
     def _replace(self, reg: RegisteredModule, reason: str) -> None:
@@ -504,8 +508,9 @@ class ModuleRunner:
         if hasattr(reg.module, "confirm_lease"):
             reg.module.confirm_lease = reg.lease.confirm
 
-    async def _stop_keepers(self) -> None:
-        keepers = list(self._keepers)
+    @staticmethod
+    async def _stop_keeping(keepers: list[asyncio.Task]) -> None:
+        """Before a release: a renewal on its way could take the lease back."""
         for keeper in keepers:
             keeper.cancel()
         await asyncio.gather(*keepers, return_exceptions=True)
@@ -550,7 +555,7 @@ class ModuleRunner:
 
     async def _save_and_leave(self) -> None:
         await self._persist_all_state()
-        await self._stop_keepers()  # or one could take its lease back
+        await self._stop_keeping(list(self._keepers))
         await asyncio.gather(*(reg.lease.release() for reg in self._modules))
         await self._emit_heartbeat()
 

@@ -99,7 +99,7 @@ class ModuleLease:
     async def confirm(self) -> bool:
         """Whether core says, now, that this process has held the lease
         without a gap. For a step that must not be done by two processes."""
-        return self.held and await self._renew() and self.held
+        return self.held and await self._renew()
 
     async def release(self) -> None:
         """Give the lease up, so that another process need not wait it out.
@@ -117,14 +117,16 @@ class ModuleLease:
                            status_code=result.status_code, error=result.error)
 
     async def _renew(self) -> bool:
-        """Renew once. Any other answer than ``renewed`` from core ends the
-        term; no answer leaves it to be asked again."""
+        """Renew once. ``granted`` or a refusal from core ends the term; no
+        answer leaves it to be asked again."""
         sent = time.monotonic()
         result = await self._ask(min(self.times.retry_every, self._time_left()))
-        if self._stop_at is None:  # lost while this was on its way
+        if not self.held:
+            # The term ended while this was on its way, and stays ended: the
+            # module may have stopped for it already.
             return False
         self._note_holder(result)
-        if result.ok and result.data.get("status") == "renewed":
+        if result.ok and result.data["status"] == "renewed":
             self._stop_at = max(self._stop_at, sent + self.times.stop_after)
             return True
         if result.ok:
@@ -141,10 +143,15 @@ class ModuleLease:
     async def _ask(self, timeout: float) -> APIResult:
         try:
             async with asyncio.timeout(timeout):
-                return await self.client.acquire_named_lease(
+                result = await self.client.acquire_named_lease(
                     self.name, self.holder, self.times.ttl)
         except Exception as exc:  # noqa: BLE001 - as in the runner's restore, some escape
             return APIResult(ok=False, status_code=0, error=repr(exc))
+        if result.ok and not (isinstance(result.data, dict)
+                              and result.data.get("status") in ("granted", "renewed")):
+            # A proxy's page, say: no lease was given.
+            return APIResult(ok=False, status_code=result.status_code, error="not_a_lease")
+        return result
 
     def _note_holder(self, result: APIResult) -> None:
         held_elsewhere = result.status_code == 409 and isinstance(result.detail, dict)

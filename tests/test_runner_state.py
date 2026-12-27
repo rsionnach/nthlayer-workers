@@ -31,6 +31,7 @@ import structlog
 from nthlayer_common.api_client import APIResult
 
 from nthlayer_workers.runner import ModuleRunner, RegisteredModule
+from tests.core_leases import mock_client
 
 
 class _Module:
@@ -91,7 +92,7 @@ _STORED = APIResult(ok=True, status_code=200, data={"ok": True, "component": "me
 
 class TestSaveAfterACycle:
     async def test_a_stored_save_logs_no_failure(self):
-        client = AsyncMock()
+        client = mock_client()
         client.put_component_state.return_value = _STORED
         module = _Module()
         runner = _runner(client, module)
@@ -103,7 +104,7 @@ class TestSaveAfterACycle:
     @pytest.mark.parametrize("result", [_REFUSED, _RESERVED, _UNREACHABLE],
                              ids=["refused", "reserved-key", "unreachable"])
     async def test_a_failed_save_is_logged_with_why(self, result):
-        client = AsyncMock()
+        client = mock_client()
         client.put_component_state.return_value = result
         runner = _runner(client, _Module())
         with structlog.testing.capture_logs() as logs:
@@ -115,7 +116,7 @@ class TestSaveAfterACycle:
         }]
 
     async def test_a_failed_save_does_not_stop_the_schedule(self):
-        client = AsyncMock()
+        client = mock_client()
         client.put_component_state.return_value = _REFUSED
         runner = _runner(client, _Module())
         reg: RegisteredModule = runner._modules[0]
@@ -124,7 +125,7 @@ class TestSaveAfterACycle:
         assert reg.last_run > 0.0
 
     async def test_an_exception_while_saving_is_still_logged_as_before(self):
-        client = AsyncMock()
+        client = mock_client()
         runner = _runner(client, _Module(fail_get_state=True))
         with structlog.testing.capture_logs() as logs:
             await runner._run_module(runner._modules[0])
@@ -135,7 +136,7 @@ class TestSaveAfterACycle:
 
 class TestSaveAtShutdown:
     async def test_each_module_s_failure_is_logged_and_the_rest_still_save(self):
-        client = AsyncMock()
+        client = mock_client()
         client.put_component_state.side_effect = [_REFUSED, _STORED, _UNREACHABLE]
         modules = [_Module("measure"), _Module("correlate"), _Module("respond")]
         runner = _runner(client, *modules)
@@ -151,7 +152,7 @@ class TestSaveAtShutdown:
         ]
 
     async def test_all_stored_logs_no_failure(self):
-        client = AsyncMock()
+        client = mock_client()
         client.put_component_state.return_value = _STORED
         runner = _runner(client, _Module("measure"), _Module("learn"))
         with structlog.testing.capture_logs() as logs:
@@ -173,7 +174,7 @@ class TestRestore:
     async def test_a_saved_state_is_passed_on_and_logged_by_its_keys(self):
         saved = {"slo_status": {"svc:a": "breach"}, "autonomy_levels": {"svc": "advisor"},
                  "threshold_last_run": None, "component": "measure"}
-        client = AsyncMock()
+        client = mock_client()
         client.get_component_state.return_value = APIResult(ok=True, status_code=200, data=saved)
         module = _Module()
         runner = _runner(client, module)
@@ -190,7 +191,7 @@ class TestRestore:
         none of the module's keys were kept."""
         legacy = {"component": "measure", "last_cursor": None,
                   "hysteresis_state": None, "dedup_cache": None}
-        client = AsyncMock()
+        client = mock_client()
         client.get_component_state.return_value = APIResult(ok=True, status_code=200, data=legacy)
         module = _Module()
         runner = _runner(client, module)
@@ -201,7 +202,7 @@ class TestRestore:
         assert _restored_event(logs)["keys"] == []
 
     async def test_an_empty_saved_state_is_no_state(self):
-        client = AsyncMock()
+        client = mock_client()
         client.get_component_state.return_value = APIResult(
             ok=True, status_code=200, data={"component": "measure"})
         runner = _runner(client, _Module())
@@ -212,7 +213,7 @@ class TestRestore:
     @pytest.mark.parametrize("value", [0, False, "", [], {}])
     async def test_a_saved_falsy_value_still_counts(self, value):
         """Only null is "nothing saved": a 0 cursor or an empty map is state."""
-        client = AsyncMock()
+        client = mock_client()
         client.get_component_state.return_value = APIResult(
             ok=True, status_code=200, data={"cursor": value, "component": "measure"})
         runner = _runner(client, _Module())
@@ -222,7 +223,7 @@ class TestRestore:
             True, ["cursor"])
 
     async def test_no_row_restores_none(self):
-        client = AsyncMock()
+        client = mock_client()
         client.get_component_state.return_value = _NOT_FOUND
         module = _Module()
         runner = _runner(client, module)
@@ -233,7 +234,7 @@ class TestRestore:
 
     @pytest.mark.parametrize("data", [["not", "a", "dict"], "text", None, 7])
     async def test_a_body_that_is_not_an_object_is_logged_as_no_state(self, data):
-        client = AsyncMock()
+        client = mock_client()
         client.get_component_state.return_value = APIResult(ok=True, status_code=200, data=data)
         module = _Module()
         runner = _runner(client, module)
@@ -243,7 +244,7 @@ class TestRestore:
         assert (_restored_event(logs)["had_state"], _restored_event(logs)["keys"]) == (False, [])
 
     async def test_every_module_is_restored_with_its_own_state(self):
-        client = AsyncMock()
+        client = mock_client()
         client.get_component_state.side_effect = [
             APIResult(ok=True, status_code=200, data={"cursor": "x", "component": "learn"}),
             _NOT_FOUND,
@@ -288,7 +289,7 @@ class _Counting(_Module):
 class TestRestoreNotFetched:
     @pytest.mark.parametrize("result", _NOT_FETCHED, ids=_NOT_FETCHED_IDS)
     async def test_the_module_is_left_unrestored(self, result):
-        client = AsyncMock()
+        client = mock_client()
         client.get_component_state.return_value = result
         module = _Module()
         runner = _runner(client, module)
@@ -303,7 +304,7 @@ class TestRestoreNotFetched:
         assert _events(logs, "state_restored") == []
 
     async def test_nothing_saved_is_a_fresh_start(self):
-        client = AsyncMock()
+        client = mock_client()
         client.get_component_state.return_value = _NOT_FOUND
         module = _Module()
         runner = _runner(client, module)
@@ -314,7 +315,7 @@ class TestRestoreNotFetched:
 
     @pytest.mark.parametrize("result", _NOT_FETCHED, ids=_NOT_FETCHED_IDS)
     async def test_an_unrestored_module_neither_runs_nor_saves(self, result):
-        client = AsyncMock()
+        client = mock_client()
         client.get_component_state.return_value = result
         client.put_component_state.return_value = _STORED
         module = _Counting()
@@ -333,7 +334,7 @@ class TestRestoreNotFetched:
 
     async def test_the_restore_is_retried_until_core_answers(self):
         saved = {"cursor": "c-9", "component": "measure"}
-        client = AsyncMock()
+        client = mock_client()
         client.get_component_state.side_effect = [
             _UNREACHABLE, _UNREACHABLE,
             APIResult(ok=True, status_code=200, data=saved),
@@ -358,7 +359,7 @@ class TestRestoreRetryCadence:
     async def test_a_long_interval_module_runs_once_core_answers(self):
         """Its retry does not wait out its day-long interval."""
         saved = {"cursor": "c-9", "component": "topology"}
-        client = AsyncMock()
+        client = mock_client()
         client.get_component_state.side_effect = [
             _UNREACHABLE, _UNREACHABLE, APIResult(ok=True, status_code=200, data=saved)]
         client.put_component_state.return_value = _STORED
@@ -376,7 +377,7 @@ class TestRestoreRetryCadence:
         assert (module.restored, module.cycles) == (saved, 1)
 
     async def test_retries_wait_the_retry_interval(self):
-        client = AsyncMock()
+        client = mock_client()
         client.get_component_state.return_value = _UNREACHABLE
         module = _Counting()
         runner = ModuleRunner(core_url="http://core", client=client, tick_interval=0.01,
@@ -394,7 +395,7 @@ class TestRestoreRetryCadence:
         assert [e["retry_seconds"] for e in _events(logs, "state_restore_deferred")] == [60]
 
     async def test_a_short_interval_bounds_the_retry(self):
-        client = AsyncMock()
+        client = mock_client()
         client.get_component_state.return_value = _UNREACHABLE
         module = _Counting()
         runner = ModuleRunner(core_url="http://core", client=client, tick_interval=0.01,
@@ -415,7 +416,7 @@ class TestRestoreTransportError:
                                        httpx.RemoteProtocolError("closed")],
                              ids=["read-error", "protocol-error"])
     async def test_a_raised_fetch_defers_the_module(self, error):
-        client = AsyncMock()
+        client = mock_client()
         client.get_component_state.side_effect = error
         module = _Module()
         runner = _runner(client, module)
@@ -430,7 +431,7 @@ class TestRestoreTransportError:
         """Core flapping: the startup fetch fails, a retry is reset, the next
         one answers. The module still restores and runs."""
         saved = {"cursor": "c-9", "component": "measure"}
-        client = AsyncMock()
+        client = mock_client()
         client.get_component_state.side_effect = [
             _UNREACHABLE, httpx.ReadError("reset"),
             APIResult(ok=True, status_code=200, data=saved)]
@@ -476,7 +477,7 @@ _SAVED = APIResult(ok=True, status_code=200,
 
 class TestRestoreStateRaises:
     async def test_the_module_is_left_unrestored_and_unsaveable(self):
-        client = AsyncMock()
+        client = mock_client()
         client.get_component_state.return_value = _SAVED
         module = _RaisingRestore(failures=1)
         runner = _runner(client, module)
@@ -498,7 +499,7 @@ class TestRestoreStateRaises:
     async def test_it_is_never_retried_run_or_saved(self):
         # A retry, even of {}, need not clear what the failed call left in
         # the instance, so the runner does not make one [opensrm-mxb5].
-        client = AsyncMock()
+        client = mock_client()
         client.get_component_state.return_value = _SAVED
         client.put_component_state.return_value = _STORED
         module = _RaisingRestore(failures=1)        # a retry would succeed
@@ -516,7 +517,7 @@ class TestRestoreStateRaises:
         client.put_component_state.assert_not_awaited()      # per-cycle and final
 
     async def test_the_other_modules_still_restore_and_run(self):
-        client = AsyncMock()
+        client = mock_client()
         client.get_component_state.return_value = _SAVED
         client.put_component_state.return_value = _STORED
         broken, ok = _RaisingRestore(failures=1, name="measure"), _Counting(name="observe")
@@ -535,7 +536,7 @@ class TestRestoreStateRaises:
         assert "measure" not in saved and "observe" in saved
 
     async def test_a_heartbeat_reports_it_when_no_module_ran(self):
-        client = AsyncMock()
+        client = mock_client()
         client.get_component_state.return_value = _SAVED
         module = _RaisingRestore(failures=1)
         runner = ModuleRunner(core_url="http://core", client=client, tick_interval=0.01)
@@ -570,7 +571,7 @@ def _heartbeat_state(client: AsyncMock) -> dict[str, Any]:
 
 class TestHeartbeatModuleStatus:
     async def test_a_fresh_module_reports_nothing_yet(self):
-        client = AsyncMock()
+        client = mock_client()
         runner = _runner(client, _Module())
         await runner._emit_heartbeat()
         assert _heartbeat_state(client) == {
@@ -584,7 +585,7 @@ class TestHeartbeatModuleStatus:
         }
 
     async def test_a_failing_module_is_told_apart_from_one_that_ran(self):
-        client = AsyncMock()
+        client = mock_client()
         client.get_component_state.return_value = _NOT_FOUND
         client.put_component_state.return_value = _STORED
         ok, failing = _Counting(name="observe"), _FailingCycle(name="measure")
@@ -603,7 +604,7 @@ class TestHeartbeatModuleStatus:
         assert {s["restored"] for s in status.values()} == {True}
 
     async def test_a_success_resets_the_failure_count_and_keeps_the_last_failure(self):
-        client = AsyncMock()
+        client = mock_client()
         client.get_component_state.return_value = _NOT_FOUND
         client.put_component_state.return_value = _STORED
         module = _FailingCycle()
@@ -620,7 +621,7 @@ class TestHeartbeatModuleStatus:
         assert reg.last_success is not None and reg.last_success >= failed_at
 
     async def test_failed_restores_count_as_failures(self):
-        client = AsyncMock()
+        client = mock_client()
         client.get_component_state.return_value = _UNREACHABLE
         runner = _runner(client, _Module())
         await _restore_all(runner)
@@ -633,7 +634,7 @@ class TestHeartbeatModuleStatus:
     async def test_the_times_are_utc_iso_8601(self):
         from datetime import datetime
 
-        client = AsyncMock()
+        client = mock_client()
         client.get_component_state.return_value = _NOT_FOUND
         client.put_component_state.return_value = _STORED
         runner = _runner(client, _Counting())

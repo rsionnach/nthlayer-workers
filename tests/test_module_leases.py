@@ -31,6 +31,8 @@ _NOT_FOUND = APIResult(ok=False, status_code=404, error="not_found")
 _UNREACHABLE = APIResult(ok=False, status_code=0, error="connection_failed")
 # Starlette's answer for a path with no route, as the client reports it.
 _NO_ROUTE = APIResult(ok=False, status_code=404, error="Not Found")
+# A proxy's page: the client reports a 200 whose body is not JSON this way.
+_PAGE = APIResult(ok=True, status_code=200, data=None)
 
 
 class _Core(CoreLeases):
@@ -381,11 +383,33 @@ class TestLosingTheLease:
         assert core.log == []
         assert [e["reason"] for e in _named(logs, "shutdown_persist_skipped")] == ["lease_lost"]
 
-    async def test_a_short_outage_costs_nothing(self, start):
+    async def test_a_renewal_still_on_its_way_does_not_keep_the_old_instance(self, start):
+        # The module sees the term end while its keeper is still giving up on
+        # a renewal, as a connection that is slow to close makes it do.
+        class _SlowToClose(_Core):
+            async def acquire_named_lease(self, *args: Any) -> APIResult:
+                if M not in self.leases:
+                    return await super().acquire_named_lease(*args)
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    await asyncio.sleep(0.1)
+                    self.leases.clear()
+
+        core = _SlowToClose()
+        times = LeaseTimes(stop_after=0.1, renew_every=0.02, retry_every=1.0)
+        with capture_logs() as logs:
+            process = start(core, times=times)
+            await _until(lambda: len(process.built) == 2 and process.built[1].cycles > 0)
+        assert process.built[1].restored == [{"count": process.built[0].count}]
+        assert _named(logs, "lease_lost")[0]["reason"] == "not_renewed"
+
+    @pytest.mark.parametrize("answer", [_UNREACHABLE, _PAGE], ids=["unreachable", "a-page"])
+    async def test_a_short_outage_costs_nothing(self, start, answer):
         core = _Core()
         process = start(core)
         await _until(lambda: process.cycles > 0)
-        core.lease_answer = _UNREACHABLE
+        core.lease_answer = answer
         await asyncio.sleep(0.1)
         core.lease_answer = None
         renewed = core.lease_calls.count(("renewed", M))
@@ -406,8 +430,11 @@ class TestLosingTheLease:
 
 class TestNoLease:
     @pytest.mark.parametrize(("answer", "event"), [
-        (_NO_ROUTE, "lease_unsupported"), (_UNREACHABLE, "lease_not_taken")],
-        ids=["core-without-leases", "unreachable"])
+        (_NO_ROUTE, "lease_unsupported"), (_UNREACHABLE, "lease_not_taken"),
+        (_PAGE, "lease_not_taken"),
+        (APIResult(ok=True, status_code=200, data={"status": "ok"}), "lease_not_taken"),
+        (APIResult(ok=False, status_code=409, error="conflict"), "lease_not_taken")],
+        ids=["core-without-leases", "unreachable", "a-page", "another-status", "another-conflict"])
     async def test_nothing_runs_and_it_is_said_once(self, start, answer, event):
         core = _Core()
         core.lease_answer = answer
@@ -423,12 +450,16 @@ class TestNoLease:
     async def test_the_same_failure_is_said_again_after_core_answered(self, start):
         core = _Core()
         await core.acquire_named_lease(M, "other/1", 30)
+
+        def failures() -> int:
+            return core.statuses.get("workers-1", {}).get("m", {}).get("consecutive_failures", 0)
+
         with capture_logs() as logs:
             core.lease_answer = _UNREACHABLE
             start(core)
-            await _until(lambda: len(_named(logs, "lease_not_taken")) == 1)
+            await _until(lambda: failures() > 0)
             core.lease_answer = None
-            await _until(lambda: ("refused", M) in core.lease_calls)
+            await _until(lambda: failures() == 0)  # standing by is not failing
             core.lease_answer = _UNREACHABLE
             await _until(lambda: len(_named(logs, "lease_not_taken")) == 2)
 
@@ -438,6 +469,25 @@ class TestNoLease:
         process = start(core)
         await _until(lambda: ("released", M) in core.lease_calls)
         assert process.cycles == 0
+
+    async def test_that_release_is_not_undone_by_a_renewal_on_its_way(self, start):
+        class _Slow(_Core):
+            async def acquire_named_lease(self, *args: Any) -> APIResult:
+                if M in self.leases:
+                    renewing.set()
+                    await asyncio.sleep(0.05)
+                return await super().acquire_named_lease(*args)
+
+            async def get_component_state(self, name: str) -> APIResult:
+                await renewing.wait()
+                return APIResult(ok=True, status_code=200, data={"count": "not a number"})
+
+        renewing = asyncio.Event()
+        core = _Slow()
+        start(core, times=LeaseTimes(renew_every=0.02, retry_every=1.0))
+        await _until(lambda: ("released", M) in core.lease_calls)
+        await asyncio.sleep(0.1)  # time for the renewal to arrive
+        assert core.holder_of(M) is None
 
     async def test_a_forced_stop_releases_nothing(self, start):
         core = _Core()
@@ -543,6 +593,22 @@ class TestConfirm:
 
         core.acquire_named_lease = late
         assert await lease.confirm() is False
+
+    async def test_a_term_that_ended_is_not_revived_by_a_late_answer(self, monkeypatch):
+        # Core is right to say "renewed", but the module may have stopped.
+        now = [100.0]
+        monkeypatch.setattr("nthlayer_workers.leases.time.monotonic", lambda: now[0])
+        core = _Core()
+        lease = await self._lease(core)
+
+        async def late(*args: Any) -> APIResult:
+            now[0] = 126.0
+            return APIResult(ok=True, status_code=200, data={"status": "renewed"})
+
+        core.acquire_named_lease = late
+        now[0] = 124.0
+        assert await lease.confirm() is False
+        assert lease.held is False
 
     async def test_an_answer_to_a_lease_lost_meanwhile_does_not_revive_it(self):
         core = _Core()

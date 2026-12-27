@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import time
 from typing import Any
+from unittest.mock import AsyncMock
 
 from nthlayer_common.api_client import APIResult
 
@@ -56,3 +57,13 @@ class CoreLeases:
         del self.leases[name]
         self.lease_calls.append(("released", name))
         return APIResult(ok=True, status_code=200, data={"released": True, "name": name})
+
+
+def mock_client() -> AsyncMock:
+    """A mock CoreAPIClient that answers lease calls as core does. A bare
+    AsyncMock's answer is not one the runner takes for a lease."""
+    leases = CoreLeases()
+    client = AsyncMock()
+    client.acquire_named_lease = leases.acquire_named_lease
+    client.release_named_lease = leases.release_named_lease
+    return client
