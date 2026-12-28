@@ -932,7 +932,10 @@ async def test_an_action_runs_only_once_the_lease_is_confirmed():
         return answers.pop(0)
 
     module.confirm_lease = confirm
-    await module.process_cycle()
+    with capture_logs() as logs:
+        await module.process_cycle()
+    assert [e["incident_id"] for e in logs
+            if e["event"] == "respond_approved_action_waits_for_lease"] == ["INC-1"]
     assert handler.calls == []
     assert context.state == IncidentState.AWAITING_APPROVAL
     assert APPROVAL_EXECUTION not in context.metadata

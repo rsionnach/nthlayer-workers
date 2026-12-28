@@ -178,13 +178,14 @@ class TestTwoProcesses:
         core = _Core()
         first = start(core)
         await _until(lambda: first.cycles > 2)
-        second = start(core)
+        second = start(core, instance_id="workers-2")
         await _until(lambda: ("refused", M) in core.lease_calls)
         holder = core.holder_of(M)
         await first.stop()
         # One save a cycle and the final one, all under the lease.
         assert core.saved_under == [holder] * (first.cycles + 1)
         assert core.log[-2:] == ["save", "release"]
+        assert core.statuses["workers-1"]["m"]["lease_held"] is False
         saved = first.built[0].count
         await _until(lambda: second.cycles > 0)
         assert second.built[0].restored == [{"count": saved}]
@@ -320,8 +321,10 @@ class TestLosingTheLease:
         process = start(core, on_cycle=stubborn)
         await _until(lambda: process.cycles == 1)
         core.leases[M] = ("other/1", core.leases[M][1])
-        await asyncio.wait_for(swallowed.wait(), BOUND)
-        await _until(lambda: len(process.built) == 2)
+        with capture_logs() as logs:
+            await asyncio.wait_for(swallowed.wait(), BOUND)
+            await _until(lambda: len(process.built) == 2)
+        assert len(_named(logs, "state_not_persisted")) == 1
         assert process.built[0].cycles == 1
         assert core.log == []
         await process.stop()
@@ -434,6 +437,20 @@ class TestLosingTheLease:
         (failed,) = _named(logs, "shutdown_persist_failed")
         assert (failed["module"], failed["error"]) == ("m", "lease_lost")
 
+    async def test_a_final_save_that_raises_is_logged_as_that(self):
+        core = _Core()
+        process = _Process(core)
+        process.runner._unsaveable = {}
+
+        async def reset(name: str, state: dict[str, Any]) -> APIResult:
+            raise httpx.ReadError("reset")
+
+        core.put_component_state = reset
+        with capture_logs() as logs:
+            await process.runner._persist_all_state()
+        (failed,) = _named(logs, "shutdown_persist_failed")
+        assert (failed["module"], failed.get("error"), failed["exc_info"]) == ("m", None, True)
+
     async def test_a_term_that_ran_out_while_the_host_slept_ends_at_once(self, start):
         # The keeper still sleeps: its timer did not count the suspended time.
         core = _Core()
@@ -470,7 +487,8 @@ class TestLosingTheLease:
         process = start(core)
         await _until(lambda: process.cycles > 0)
         core.lease_answer = answer
-        await asyncio.sleep(0.1)
+        with capture_logs() as logs:
+            await _until(lambda: len(_named(logs, "lease_renewal_failed")) > 1)
         core.lease_answer = None
         renewed = core.lease_calls.count(("renewed", M))
         await _until(lambda: core.lease_calls.count(("renewed", M)) > renewed)
@@ -550,6 +568,27 @@ class TestNoLease:
             await _until(lambda: failures() == 0)  # standing by is not failing
             core.lease_answer = _UNREACHABLE
             await _until(lambda: len(_named(logs, "lease_not_taken")) == 2)
+
+    async def test_and_again_after_the_lease_was_held(self, start):
+        core = _Core()
+        with capture_logs() as logs:
+            core.lease_answer = _UNREACHABLE
+            process = start(core, times=LeaseTimes(
+                stop_after=0.1, renew_every=0.02, retry_every=0.02))
+            await _until(lambda: len(_named(logs, "lease_not_taken")) == 1)
+            core.lease_answer = None
+            await _until(lambda: process.cycles > 0)
+            core.lease_answer = _UNREACHABLE
+            await _until(lambda: len(_named(logs, "lease_not_taken")) == 2)
+        assert _named(logs, "lease_taken")[0]["holder"] == core.leases[M][0]
+
+    async def test_a_lease_that_cannot_be_asked_for_is_reported_at_once(self, start):
+        # Not by the keep-alive, which is an hour away.
+        core = _Core()
+        core.lease_answer = _UNREACHABLE
+        start(core, heartbeat_interval=3600)
+        await _until(lambda: core.heartbeats > 0)
+        assert core.statuses["workers-1"]["m"]["consecutive_failures"] > 0
 
     async def test_a_state_that_cannot_be_restored_frees_the_lease(self, start):
         core = _Core()
@@ -864,4 +903,4 @@ class TestTheTerm:
         monkeypatch.setattr(time, "clock_gettime", lambda clock: {7: -1.0}[clock], raising=False)
         if not has_boottime:
             monkeypatch.delattr(time, "CLOCK_BOOTTIME")
-        assert (_now() == -1.0) is has_boottime
+        assert _now() == (-1.0 if has_boottime else pytest.approx(time.monotonic(), abs=BOUND))
