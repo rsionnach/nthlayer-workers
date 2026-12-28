@@ -667,6 +667,12 @@ class TestNoLease:
         assert core.log[-1] == "release"
         assert core.holder_of(M) is None
 
+async def _held_lease(core: _Core) -> ModuleLease:
+    lease = ModuleLease(core, "m", new_holder("one"), LeaseTimes())
+    await lease.take()
+    return lease
+
+
 class TestConfirm:
     async def test_the_runner_gives_it_to_every_instance(self, start):
         core = _Core()
@@ -677,25 +683,20 @@ class TestConfirm:
         await _until(lambda: len(process.built) == 2 and process.built[1].cycles > 0)
         assert await process.built[1].confirm_lease() is True
 
-    async def _lease(self, core: _Core) -> ModuleLease:
-        lease = ModuleLease(core, "m", new_holder("one"), LeaseTimes())
-        await lease.take()
-        return lease
-
     async def test_a_lease_held_without_a_gap(self):
-        assert await (await self._lease(_Core())).confirm() is True
+        assert await (await _held_lease(_Core())).confirm() is True
 
     async def test_a_lapsed_lease_is_not_confirmed_then_or_later(self):
         # Core grants it afresh, then would answer "renewed".
         core = _Core()
-        lease = await self._lease(core)
+        lease = await _held_lease(core)
         core.expire(M)
         assert await lease.confirm() is False
         assert (lease.held, await lease.confirm()) == (False, False)
 
     async def test_a_lapse_shows_even_when_the_answer_that_said_so_was_lost(self):
         core = _Core()
-        lease = await self._lease(core)
+        lease = await _held_lease(core)
         core.expire(M)
         await core.acquire_named_lease(M, "other/1", 30)
         await core.release_named_lease(M, "other/1")
@@ -705,14 +706,14 @@ class TestConfirm:
 
     async def test_only_a_renewal_confirms(self):
         core = _Core()
-        lease = await self._lease(core)
+        lease = await _held_lease(core)
         core.lease_answer = APIResult(ok=True, status_code=200, data={
             "status": "granted", "acquired_at": core.acquired[M]})
         assert await lease.confirm() is False
 
     async def test_a_lease_another_took_is_not_confirmed(self):
         core = _Core()
-        lease = await self._lease(core)
+        lease = await _held_lease(core)
         core.leases[M] = ("other/1", core.leases[M][1])
         assert await lease.confirm() is False
         assert (lease.held, lease.current_holder) == (False, "other/1")
@@ -720,7 +721,7 @@ class TestConfirm:
 
     async def test_no_answer_is_not_confirmed_but_does_not_end_the_term(self):
         core = _Core()
-        lease = await self._lease(core)
+        lease = await _held_lease(core)
         core.lease_answer = _UNREACHABLE
         assert await lease.confirm() is False
         core.lease_answer = None
@@ -728,7 +729,7 @@ class TestConfirm:
 
     async def test_a_failed_confirmation_ends_the_keeping(self):
         core = _Core()
-        lease = await self._lease(core)
+        lease = await _held_lease(core)
         keeping = asyncio.create_task(lease.keep())
         await asyncio.sleep(0)
         core.expire(M)
@@ -763,7 +764,7 @@ class TestConfirm:
         now = [100.0]
         monkeypatch.setattr("nthlayer_workers.leases._now", lambda: now[0])
         core = _Core()
-        lease = await self._lease(core)
+        lease = await _held_lease(core)
 
         async def late(*args: Any) -> APIResult:
             now[0] = 126.0
@@ -777,7 +778,7 @@ class TestConfirm:
 
     async def test_an_answer_to_a_lease_lost_meanwhile_does_not_revive_it(self):
         core = _Core()
-        lease = await self._lease(core)
+        lease = await _held_lease(core)
         answered = asyncio.Event()
 
         async def held_up(*args: Any) -> APIResult:
@@ -824,7 +825,7 @@ class TestTheTerm:
 
     async def test_core_is_asked_for_the_whole_ttl(self):
         core = _Core()
-        lease = await TestConfirm()._lease(core)
+        lease = await _held_lease(core)
         assert core.leases[M][1] - time.monotonic() > lease.times.stop_after + 1
 
     async def test_an_answer_that_is_no_lease_is_named(self):
@@ -905,7 +906,7 @@ class TestTheTerm:
         await lease.take()
         assert lease.held is False
 
-        held = await TestConfirm()._lease(_Core())
+        held = await _held_lease(_Core())
         held.client.lease_answer = _UNREACHABLE
         await held.take()
         assert held.held is False
@@ -948,7 +949,7 @@ class TestTheTerm:
         core.acquire_named_lease = core.release_named_lease = reset
         lease = ModuleLease(core, "m", "one/1")
         assert (await lease.take()).ok is False
-        lease = await TestConfirm()._lease(_Core())
+        lease = await _held_lease(_Core())
         lease.client.release_named_lease = reset
         with capture_logs() as logs:
             await lease.release()
@@ -958,7 +959,7 @@ class TestTheTerm:
     @pytest.mark.parametrize(("held_by", "warnings"), [("us", 0), ("no-one", 0), ("another", 1)])
     async def test_a_release_that_fails_is_logged(self, held_by, warnings):
         core = _Core()
-        lease = await TestConfirm()._lease(core)
+        lease = await _held_lease(core)
         if held_by == "no-one":
             core.expire(M)
         elif held_by == "another":

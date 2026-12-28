@@ -42,8 +42,9 @@ def _now() -> float:
 @dataclass(frozen=True)
 class LeaseTimes:
     """In seconds. Core frees a lease ``ttl`` after the last renewal reached
-    it. A module stops sooner, ``stop_after`` its last good renewal was sent:
-    before core lets another process in, without comparing the two clocks."""
+    it. A module stops sooner, ``stop_after`` seconds after its last good
+    renewal was sent: before core lets another process in, without comparing
+    the two clocks."""
 
     ttl: int = 30
     stop_after: float = 25.0

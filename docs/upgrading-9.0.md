@@ -17,7 +17,7 @@ worker takes no lease, so the new one would run beside it.
 | case | 8.x | 9.0 |
 |---|---|---|
 | a second process with the same modules | both ran everything | stands by |
-| the worker stops cleanly | nothing runs until it is started again | a standby takes over in about 5 seconds |
+| the worker stops cleanly | nothing runs until it is started again | a standby takes over about 5 seconds after the final save |
 | the worker is killed | the same | a standby takes over within 35 seconds |
 | a killed worker is started again | runs at once | waits up to 35 seconds for its old lease to expire |
 | core is unreachable for more than 25 seconds | cycles go on and fail | modules stop, then start again from the state core has |

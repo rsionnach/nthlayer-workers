@@ -3,8 +3,8 @@
 Source: nthlayer-core v5.6.5, ``Store.acquire_named_lease`` and
 ``release_named_lease`` (store.py) and ``post_lease`` / ``delete_lease``
 (server.py): core's own clock, 200 ``granted`` or ``renewed``, 409
-``lease_held`` naming the holder, 422 for a holder over 256 characters, 404 ``not_found`` for a release of a lease
-no one holds. A lease is expired from the instant ``expires_at``.
+``lease_held`` naming the holder, 422 for a holder over 256 characters, 404
+``not_found`` for a release of a lease no one holds. A lease is expired from the instant ``expires_at``.
 """
 
 from __future__ import annotations

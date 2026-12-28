@@ -13,8 +13,8 @@ is unreachable (see ModuleRunner).
 
 Usage:
     runner = ModuleRunner(core_url="http://localhost:8000")
-    runner.register(observe_module, interval_seconds=30)
-    runner.register(measure_module, interval_seconds=60)
+    runner.register(observe(), interval_seconds=30, rebuild=observe)
+    runner.register(measure(), interval_seconds=60, rebuild=measure)
     await runner.run()  # blocks until SIGTERM
 """
 
@@ -128,6 +128,8 @@ class RegisteredModule:
 
     @property
     def lost_lease(self) -> bool:
+        """Whether this process may not run the module now. For one that was
+        never granted the lease as well."""
         return self.lease is not None and not self.lease.held
 
     def record_success(self) -> None:
@@ -181,9 +183,9 @@ class ModuleRunner:
     a heartbeat) gets ``final_save_timeout`` more. A second signal cancels
     whatever is running at once and skips the final save.
 
-    The final save skips a module whose state was never restored, and one
-    whose cycle was cut off part way: either would save a blank or
-    half-advanced state over core's copy. Core keeps the last state that
+    The final save skips a module whose state was never restored, one whose
+    cycle was cut off part way and one whose lease was lost: each would save a
+    blank, half-advanced or outdated state over core's copy. Core keeps the last state that
     module saved.
 
     The leases are renewed until the final save is done, then given up.
@@ -227,10 +229,10 @@ class ModuleRunner:
     _keepers: set[asyncio.Task] = field(default_factory=set, init=False)
     # Modules the final save must not save, with why.
     _unsaveable: dict[str, str] = field(default_factory=dict, init=False)
-    # Set when a cycle ends or a restore_state raises: the next heartbeat tick
-    # sends one. A runner whose every module failed to restore sends no more
-    # once core has taken that one, and core marks it stale: the right signal for a worker
-    # doing no work [opensrm-mxb5].
+    # Set when a cycle ends, a restore_state raises or a lease changes hands:
+    # the next heartbeat tick sends one. A runner whose every module failed to
+    # restore sends no more once core has taken that one, and core marks it
+    # stale: the right signal for a worker doing no work [opensrm-mxb5].
     _status_changed: bool = field(default=False, init=False)
 
     def register(self, module: WorkerModule, interval_seconds: float,
@@ -270,7 +272,7 @@ class ModuleRunner:
             # On the runner's client: a module's own must not be closed under
             # it by a renewal that cannot connect (see register()).
             reg.lease = ModuleLease(self.client, reg.module.name, holder, self.lease_times)
-            self._offer_lease(reg)
+            self._set_confirm_lease(reg)
         self._install_signal_handlers()
         try:
             logger.info("runner_starting", modules=[m.module.name for m in self._modules])
@@ -310,10 +312,9 @@ class ModuleRunner:
           every role, so in practice this is a reader token.)
         - Admitted: the principal, roles and auth mode are logged once.
         - Anything else (core unreachable, a core older than /whoami, an
-          unexpected answer) is logged and the runner goes on: restore already
-          waits for a core it cannot read (``run()`` step 1, opensrm-zlkj), and
-          a 401 or 403 there stops the runner the same way (see
-          ``_refuse_on_auth``), so a token core refuses once it is up still
+          unexpected answer) is logged and the runner goes on: the modules wait
+          for a core that gives no lease or that they cannot read, and a 401 or
+          403 there stops the runner the same way (see ``_refuse_on_auth``), so a token core refuses once it is up still
           ends in ``CoreAuthRefused``.
         """
         token_sent = bool(getattr(self.client, "token", None))
@@ -352,9 +353,9 @@ class ModuleRunner:
     def _refuse_on_auth(self, result: APIResult) -> None:
         """Raise ``CoreAuthRefused`` when core answered 401 or 403.
 
-        Used by the startup check and by each restore: a worker that starts
-        before core never gets an answer from /whoami, so the first restore
-        is where a refused token shows.
+        Used by the startup check, by each request for a lease and by each
+        restore: a worker that starts before core never gets an answer from
+        /whoami, so the first lease request is where a refused token shows.
         """
         if not (result.unauthorized or result.forbidden):
             return
@@ -502,10 +503,10 @@ class ModuleRunner:
             reg.spent = True
             return
         reg.module = reg.rebuild()
-        self._offer_lease(reg)
+        self._set_confirm_lease(reg)
 
     @staticmethod
-    def _offer_lease(reg: RegisteredModule) -> None:
+    def _set_confirm_lease(reg: RegisteredModule) -> None:
         if hasattr(reg.module, "confirm_lease"):
             reg.module.confirm_lease = reg.lease.confirm
 

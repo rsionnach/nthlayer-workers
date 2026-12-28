@@ -1011,9 +1011,10 @@ class RespondModule:
         Otherwise, in order: write an execution-started marker to core, read
         the decision again (an override since the first read wins), confirm the
         module's lease, call the handler. If the marker cannot be written or
-        the lease not confirmed, nothing runs and the incident waits. A run whose handler returns success true resolves
-        the incident and confirms the remediation verdict's outcome; any
-        other result escalates and leaves that outcome pending.
+        the lease not confirmed, nothing runs and the incident waits. A run
+        whose handler returns success true resolves the incident and confirms
+        the remediation verdict's outcome; any other result escalates and
+        leaves that outcome pending.
         """
         approval = {"approval_id": read.approval_id, "approved_by": read.approved_by}
         remediation = context.remediation

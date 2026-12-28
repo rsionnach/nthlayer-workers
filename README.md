@@ -105,11 +105,11 @@ nthlayer-workers -V
 
 Every module is a `WorkerModule` Protocol implementation: `name`, `restore_state`, `process_cycle`, `get_state`. `ModuleRunner` orchestrates:
 
-1. On startup: `restore_all_state()` — each module loads its cursor / dedup / hysteresis from `GET /component-state/{name}`.
+1. Each module waits for its lease in core, then loads its cursor / dedup / hysteresis from `GET /component-state/{name}`. If the lease is lost, the cycle is cancelled and a new instance starts again from here.
 2. Each module then runs in its own task: `process_cycle()` whenever its interval has elapsed, whatever the others are doing. Output is submitted to core as verdicts (CloudEvents-wrapped) or assessments.
 3. After each cycle: `put_component_state(name, get_state())` — state survives restart.
-4. Heartbeat emitted to core when a module's cycle ended or its `restore_state` raised, at most one a second, and every 10 seconds otherwise. It carries each module's status: restored, restore failed, last success, last failure, consecutive failures, and `running_since` for a cycle in progress. A hung module does not stop the heartbeat: look for an old `running_since`.
-5. SIGTERM/SIGINT → graceful shutdown → final state persist + heartbeat.
+4. Heartbeat emitted to core when a module's cycle ended, its `restore_state` raised or its lease changed hands, at most one a second, and every 10 seconds otherwise. It carries each module's status: restored, restore failed, last success, last failure, consecutive failures, `lease_held` and `lease_holder`, and `running_since` for a cycle in progress. A hung module does not stop the heartbeat: look for an old `running_since`.
+5. SIGTERM/SIGINT → graceful shutdown → final state persist, leases released, heartbeat.
 
 Cycle failures are logged and counted, never raised. The runner keeps going.
 
@@ -155,8 +155,8 @@ docker run --rm -e NTHLAYER_LLM_STUB=canned nthlayer-workers \
   under `component_state`), so the image exposes nothing and has no volume.
   A worker container can be restarted or replaced at any time.
 - Run as many replicas as you like. For each module, one process holds the
-  lease in core and runs it, and the others stand by. A clean stop hands over
-  in about 5 seconds. After a crash it takes up to 35, and that includes
+  lease in core and runs it, and the others stand by. After a clean stop,
+  another takes over within about 5 seconds of the final save. After a crash it takes up to 35, and that includes
   restarting a single worker that was killed. A module that hangs keeps its
   lease: watch `running_since` in the heartbeat's `module_status`.
 - Give each process its own `--instance-id` (default `workers-1`). It labels
