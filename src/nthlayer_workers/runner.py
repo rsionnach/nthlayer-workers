@@ -456,7 +456,7 @@ class ModuleRunner:
         if error != reg.lease_error:
             reg.lease_error = error
             self._status_changed = True
-            if result.status_code in (404, 405):  # core answers neither for a lease
+            if result.status_code == 404:  # core has no such answer for a lease
                 logger.error("lease_unsupported", module=name, status_code=result.status_code,
                              remedy=f"run nthlayer-core {LEASES_SINCE_CORE} or later")
             else:

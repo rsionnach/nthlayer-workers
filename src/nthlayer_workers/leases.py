@@ -81,8 +81,8 @@ class ModuleLease:
 
     @property
     def time_left(self) -> float:
-        """Seconds until this process has to stop."""
-        return 0.0 if self._stop_at is None else max(0.0, self._stop_at - _now())
+        """Seconds until this process has to stop; below 0 once it is past."""
+        return 0.0 if self._stop_at is None else self._stop_at - _now()
 
     @property
     def lost_because(self) -> str:

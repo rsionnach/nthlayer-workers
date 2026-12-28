@@ -42,6 +42,7 @@ class _Core(CoreLeases):
         super().__init__()
         self.state: dict[str, dict[str, Any]] = {}
         self.log: list[str] = []
+        self.saved_under: list[str | None] = []  # who held the lease at each save
         self.lease_answer: APIResult | None = None  # instead of the real one
         self.statuses: dict[str, dict[str, Any]] = {}  # last module_status by instance
         self.heartbeats = 0
@@ -62,6 +63,7 @@ class _Core(CoreLeases):
 
     async def put_component_state(self, name: str, state: dict[str, Any]) -> APIResult:
         self.log.append("save")
+        self.saved_under.append(self.holder_of(f"workers:{name}"))
         self.state[name] = dict(state)
         return _OK
 
@@ -178,11 +180,42 @@ class TestTwoProcesses:
         await _until(lambda: first.cycles > 2)
         second = start(core)
         await _until(lambda: ("refused", M) in core.lease_calls)
+        holder = core.holder_of(M)
         await first.stop()
-        assert core.log[-2:] == ["save", "release"]  # the save is under the lease
+        # One save a cycle and the final one, all under the lease.
+        assert core.saved_under == [holder] * (first.cycles + 1)
+        assert core.log[-2:] == ["save", "release"]
         saved = first.built[0].count
         await _until(lambda: second.cycles > 0)
         assert second.built[0].restored == [{"count": saved}]
+
+    async def test_the_lease_is_renewed_until_the_final_save_is_done(self, start):
+        core = _Core()
+        process = start(core, interval=3600)
+        await _until(lambda: core.log == ["save"])
+        save = core.put_component_state
+
+        async def slow(name: str, state: dict[str, Any]) -> APIResult:
+            renewed = core.lease_calls.count(("renewed", M))
+            await _until(lambda: core.lease_calls.count(("renewed", M)) > renewed + 1)
+            return await save(name, state)
+
+        core.put_component_state = slow
+        await process.stop()
+        assert core.log == ["save", "save", "release"]
+
+    async def test_lease_calls_do_not_use_the_modules_own_client(self, start):
+        # That client drops its connections when a call cannot connect, and
+        # the module's own calls with them.
+        core, own = _Core(), _Core()
+        process = _Process(core)
+        process.runner._modules[0].client = own
+        process.start()
+        await _until(lambda: ("renewed", M) in core.lease_calls)
+        await process.stop()
+        assert core.lease_calls[-1] == ("released", M)
+        assert (own.lease_calls, core.saved_under) == ([], [])
+        assert own.log.count("save") == process.cycles + 1
 
     async def test_after_a_crash_the_standby_waits_for_the_lease_to_expire(self, start):
         core = _Core()
@@ -408,6 +441,7 @@ class TestLosingTheLease:
         await _until(lambda: process.cycles > 0)
         process.runner._modules[0].lease._stop_at = 0.0
         await _until(lambda: len(process.built) == 2 and process.built[1].cycles > 0)
+        assert len(process.runner._keepers) == 1  # the old one does not renew too
 
     async def test_a_renewal_still_on_its_way_does_not_keep_the_old_instance(self, start):
         # The module sees the term end while its keeper is still giving up on
@@ -599,6 +633,13 @@ class TestConfirm:
         assert await lease.confirm() is False  # core says "renewed"
         assert (core.lease_calls[-1], lease.held) == (("renewed", M), False)
 
+    async def test_only_a_renewal_confirms(self):
+        core = _Core()
+        lease = await self._lease(core)
+        core.lease_answer = APIResult(ok=True, status_code=200, data={
+            "status": "granted", "acquired_at": core.acquired[M]})
+        assert await lease.confirm() is False
+
     async def test_a_lease_another_took_is_not_confirmed(self):
         core = _Core()
         lease = await self._lease(core)
@@ -626,10 +667,12 @@ class TestConfirm:
         assert len(core.lease_calls) == asked  # not asked for again
 
     async def test_a_term_that_is_over_is_not_confirmed(self):
-        # Core would still renew it: its own clock runs longer.
-        lease = ModuleLease(_Core(), "m", "one/1", LeaseTimes(stop_after=0))
+        # Nor is core asked: it would give this process the lease again.
+        core = _Core()
+        lease = ModuleLease(core, "m", "one/1", LeaseTimes(stop_after=0))
         await lease.take()
         assert await lease.confirm() is False
+        assert core.lease_calls == [("granted", M)]
 
     async def test_an_answer_that_comes_after_the_term_is_not_confirmed(self):
         core = _Core()
@@ -798,8 +841,11 @@ class TestTheTerm:
             await lease.release()
         assert len(_named(logs, "lease_release_failed")) == warnings
 
-    def test_the_default_times_leave_room(self):
+    def test_the_default_times_are_the_decided_ones(self):
+        # workers-module-leases.md, item 3. README promises a takeover within
+        # 35 seconds: the TTL and one standby interval.
         times = LeaseTimes()
+        assert times == LeaseTimes(ttl=30, stop_after=25.0, renew_every=10.0, retry_every=5.0)
         assert times.stop_after < times.ttl
         # Two renewals can fail before the module has to stop.
         assert times.renew_every + 2 * times.retry_every < times.stop_after
