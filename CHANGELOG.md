@@ -6,6 +6,22 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [9.0.0](https://github.com/rsionnach/nthlayer-workers/compare/v8.2.0...v9.0.0) (2026-12-28)
+
+
+### ⚠ BREAKING CHANGES
+
+* needs nthlayer-core 5.3.0 or later. With an older core no module runs. See docs/upgrading-9.0.md.
+
+### Features
+
+* run a module only while holding its lease [opensrm-6aww] ([3eb6de6](https://github.com/rsionnach/nthlayer-workers/commit/3eb6de62edfa370487c048c2ea86984b993b1b48))
+
+
+### Documentation
+
+* describe the lease in the runner's steps [opensrm-6aww] ([7ba93d6](https://github.com/rsionnach/nthlayer-workers/commit/7ba93d6317b594bf65fd0f28c846ab521b2373c8))
+
 ## [8.2.0](https://github.com/rsionnach/nthlayer-workers/compare/v8.1.0...v8.2.0) (2026-12-27)
 
 
