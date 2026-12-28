@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import time
 from collections.abc import Callable
 from typing import Any
@@ -19,7 +20,7 @@ from nthlayer_common.api_client import APIResult
 from structlog.testing import capture_logs
 
 from nthlayer_workers.leases import LeaseTimes, ModuleLease, _now, new_holder
-from nthlayer_workers.runner import ModuleRunner
+from nthlayer_workers.runner import CoreAuthRefused, ModuleRunner
 from tests.core_leases import CoreLeases
 
 BOUND = 5.0
@@ -276,6 +277,29 @@ class TestTwoProcesses:
         assert core.lease_calls.count(("refused", M)) == 1
         await process.stop()  # within BOUND: the wait does not hold a shutdown
 
+    async def test_and_not_every_renewal_interval(self, start):
+        core = _Core()
+        await core.acquire_named_lease(M, "other/1", 30)
+        start(core, times=LeaseTimes(renew_every=60, retry_every=0.02))
+        await _until(lambda: core.lease_calls.count(("refused", M)) > 2)
+
+    async def test_a_client_that_swallows_a_cancellation_does_not_hold_the_end(self):
+        class _Refusing(_Core):
+            async def acquire_named_lease(self, name: str, *args: Any) -> APIResult:
+                if name != M:
+                    await asking.wait()
+                    return APIResult(ok=False, status_code=401, error="unauthorized")
+                asking.set()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.Event().wait()
+                return _UNREACHABLE
+
+        asking = asyncio.Event()
+        process = _Process(_Refusing(), times=LeaseTimes(retry_every=0.5))
+        process.runner.register(_Module("other"), interval_seconds=1)
+        with pytest.raises(CoreAuthRefused):
+            await asyncio.wait_for(process.runner.run(), BOUND)
+
 
 class TestLosingTheLease:
     async def _lose_mid_cycle(self, core: _Core, start, **kwargs: Any):
@@ -324,7 +348,8 @@ class TestLosingTheLease:
         with capture_logs() as logs:
             await asyncio.wait_for(swallowed.wait(), BOUND)
             await _until(lambda: len(process.built) == 2)
-        assert len(_named(logs, "state_not_persisted")) == 1
+        assert [e["reason"] for e in _named(logs, "state_not_persisted")] == ["lease_lost"]
+        assert [e["will_run_again"] for e in _named(logs, "lease_lost")] == [True]
         assert process.built[0].cycles == 1
         assert core.log == []
         await process.stop()
@@ -334,7 +359,9 @@ class TestLosingTheLease:
         core = _Core()
         process = await self._lose_mid_cycle(core, start, rebuild=False)
         core.expire(M)
-        await _until(lambda: core.statuses["workers-1"]["m"]["lease_held"] is False)
+        with capture_logs() as logs:
+            await _until(lambda: core.statuses["workers-1"]["m"]["lease_held"] is False)
+        assert [e["will_run_again"] for e in _named(logs, "lease_lost")] == [False]
         asked, beats = len(core.lease_calls), core.heartbeats
         await asyncio.sleep(0.1)  # 10 keep-alives
         assert (len(process.built), process.cycles) == (1, 2)
@@ -374,8 +401,10 @@ class TestLosingTheLease:
         core.get_component_state = never
         core.expire(M)
         await asyncio.wait_for(asked.wait(), BOUND)
-        await process.stop()
+        with capture_logs() as logs:
+            await process.stop()
         assert core.state["m"] == {"count": 40}
+        assert [e["reason"] for e in _named(logs, "shutdown_persist_skipped")] == ["lease_lost"]
 
     async def test_a_new_instance_does_not_wait_out_the_old_ones_restore_retry(self, start):
         core = _Core()
@@ -522,6 +551,7 @@ class _LateRenewal(_Core):
     async def release_named_lease(self, *args: Any) -> APIResult:
         result = await super().release_named_lease(*args)
         self.released.set()
+        await asyncio.sleep(0.01)  # a renewal still waiting goes through now
         return result
 
 
@@ -539,7 +569,8 @@ class TestNoLease:
             process = start(core)
             await asyncio.sleep(0.15)
             assert (process.cycles, process.built[0].restored) == (0, [])
-            assert len(_named(logs, event)) == 1
+            (said,) = _named(logs, event)
+            assert event != "lease_unsupported" or "nthlayer-core 5.3.0" in said["remedy"]
             assert core.statuses["workers-1"]["m"]["consecutive_failures"] > 0
             core.lease_answer = None
             await _until(lambda: process.cycles > 0)
@@ -685,6 +716,7 @@ class TestConfirm:
         core.leases[M] = ("other/1", core.leases[M][1])
         assert await lease.confirm() is False
         assert (lease.held, lease.current_holder) == (False, "other/1")
+        assert lease.lost_because == "taken"
 
     async def test_no_answer_is_not_confirmed_but_does_not_end_the_term(self):
         core = _Core()
@@ -776,13 +808,45 @@ class TestTheTerm:
         assert (result.ok, lease.held) == (True, False)
 
     async def test_a_core_that_hangs_is_given_up_on(self):
-        class _Hung(_Core):
-            async def acquire_named_lease(self, *args: Any) -> APIResult:
-                await asyncio.Event().wait()
+        core = _Core()
 
-        lease = ModuleLease(_Hung(), "m", "one/1", LeaseTimes(retry_every=0.02))
+        async def hang(*args: Any) -> APIResult:
+            await asyncio.Event().wait()
+
+        times = LeaseTimes(stop_after=60, renew_every=60, retry_every=0.02)
+        lease = ModuleLease(core, "m", "one/1", times)
+        await lease.take()
+        core.acquire_named_lease = hang
+        assert await asyncio.wait_for(lease.confirm(), BOUND) is False
+        assert lease.held is True  # to be asked again, well before the term ends
         result = await asyncio.wait_for(lease.take(), BOUND)
-        assert (result.ok, lease.held) == (False, False)
+        assert (result.ok, lease.held, lease.time_left) == (False, False, 0.0)
+
+    async def test_core_is_asked_for_the_whole_ttl(self):
+        core = _Core()
+        lease = await TestConfirm()._lease(core)
+        assert core.leases[M][1] - time.monotonic() > lease.times.stop_after + 1
+
+    async def test_an_answer_that_is_no_lease_is_named(self):
+        core = _Core()
+        core.lease_answer = _PAGE
+        assert (await ModuleLease(core, "m", "one/1").take()).error == "not_a_lease"
+
+    async def test_renewals_keep_their_interval(self):
+        core = _Core()
+        lease = ModuleLease(core, "m", "one/1", LeaseTimes(renew_every=0.2, retry_every=0.01))
+        renew, asked = core.acquire_named_lease, [time.monotonic()]
+        await lease.take()
+
+        async def noted(*args: Any) -> APIResult:
+            asked.append(time.monotonic())
+            return await renew(*args)
+
+        core.acquire_named_lease = noted
+        keeping = asyncio.create_task(lease.keep())
+        await _until(lambda: len(asked) == 4)
+        keeping.cancel()
+        assert min(b - a for a, b in itertools.pairwise(asked)) > 0.15
 
     async def test_a_renewal_is_counted_from_when_it_was_sent_too(self, monkeypatch):
         now = [100.0]
@@ -803,6 +867,30 @@ class TestTheTerm:
         assert lease.held is True
         now[0] = 135.0
         assert lease.held is False
+
+    async def test_an_earlier_renewal_answered_last_does_not_shorten_it(self, monkeypatch):
+        now = [100.0]
+        monkeypatch.setattr("nthlayer_workers.leases._now", lambda: now[0])
+        core = _Core()
+        lease = ModuleLease(core, "m", "one/1", LeaseTimes(stop_after=25.0))
+        await lease.take()
+        renew, first_may_answer = core.acquire_named_lease, asyncio.Event()
+
+        async def held_up(*args: Any) -> APIResult:
+            await first_may_answer.wait()
+            return await renew(*args)
+
+        core.acquire_named_lease = held_up
+        now[0] = 110.0
+        first = asyncio.create_task(lease.confirm())
+        await asyncio.sleep(0)
+        core.acquire_named_lease = renew
+        now[0] = 113.0
+        assert await lease.confirm() is True
+        first_may_answer.set()
+        assert await first is True
+        now[0] = 137.9
+        assert lease.held is True
 
     async def test_asking_again_starts_afresh(self):
         core = _Core()
@@ -867,14 +955,13 @@ class TestTheTerm:
         assert len(_named(logs, "lease_release_failed")) == 1
         assert lease.held is False
 
-    @pytest.mark.parametrize(("gone", "warnings"), [(True, 0), (False, 1)],
-                             ids=["no-one-holds-it", "another-does"])
-    async def test_a_release_core_did_not_need_is_no_failure(self, gone, warnings):
+    @pytest.mark.parametrize(("held_by", "warnings"), [("us", 0), ("no-one", 0), ("another", 1)])
+    async def test_a_release_that_fails_is_logged(self, held_by, warnings):
         core = _Core()
         lease = await TestConfirm()._lease(core)
-        if gone:
+        if held_by == "no-one":
             core.expire(M)
-        else:
+        elif held_by == "another":
             core.leases[M] = ("other/1", core.leases[M][1])
         with capture_logs() as logs:
             await lease.release()
