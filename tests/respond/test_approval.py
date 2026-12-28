@@ -916,6 +916,36 @@ async def test_marker_not_written_runs_nothing_and_waits():
     assert APPROVAL_EXECUTION not in context.metadata
 
 
+async def test_an_action_runs_only_once_the_lease_is_confirmed():
+    """Asked after the marker reached core and the approval was read again,
+    right before the handler: workers-module-leases.md, item 7."""
+    core = _Core()
+    module, handler = _module(core)
+    context = _waiting(core, module)
+    core.approve(REM)
+    seen: list[tuple] = []
+    answers = [False, True]
+
+    async def confirm() -> bool:
+        started = core.states[-1]["incidents"]["INC-1"]["metadata"][APPROVAL_EXECUTION]["state"]
+        seen.append((started, core.log[-1], list(handler.calls)))
+        return answers.pop(0)
+
+    module.confirm_lease = confirm
+    with capture_logs() as logs:
+        await module.process_cycle()
+    assert [e["incident_id"] for e in logs
+            if e["event"] == "respond_approved_action_waits_for_lease"] == ["INC-1"]
+    assert handler.calls == []
+    assert context.state == IncidentState.AWAITING_APPROVAL
+    assert APPROVAL_EXECUTION not in context.metadata
+
+    await module.process_cycle()
+    assert handler.calls == [TARGET]
+    assert context.state == IncidentState.RESOLVED
+    assert seen == [(EXECUTION_STARTED, f"get_verdict:{REM}", [])] * 2
+
+
 async def test_restart_after_a_started_run_escalates_without_rerunning():
     core = _Core()
     module, handler = _module(core)

@@ -30,7 +30,11 @@ verdict chain, or make module composition impossible.
    This is why observe / correlate were both split into 3 modules at
    P3-B.2 / P3-D.2. Each module runs in its own task on one shared event
    loop [opensrm-xko6]: never block it (await I/O, or `asyncio.to_thread`),
-   and register a new module with a `CoreAPIClient` of its own.
+   and register a new module with a `CoreAPIClient` of its own. A module runs
+   only while its process holds its lease [opensrm-6aww]. Losing the lease
+   cancels the cycle and drops the instance, so keep nothing outside the
+   instance and `component_state`, and await `confirm_lease` right before any
+   step that two processes must not both do.
 
 3. **`component_state` is the only crash-recovery primitive.**
    `restore_state` accepts the prior persisted blob (or None when core

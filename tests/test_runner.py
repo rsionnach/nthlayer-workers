@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 
 from nthlayer_workers.runner import ModuleRunner, WorkerModule
+from tests.core_leases import mock_client as core_client
 
 
 @dataclass
@@ -79,7 +80,7 @@ class TestRunnerCycle:
 
     @pytest.fixture
     def mock_client(self):
-        client = AsyncMock()
+        client = core_client()
         client.get_component_state.return_value = _nothing_saved()
         client.put_component_state.return_value = _mock_api_result()
         client.heartbeat.return_value = _mock_api_result()
@@ -269,7 +270,7 @@ class TestFirstRun:
 
     @staticmethod
     def _client():
-        client = AsyncMock()
+        client = core_client()
         client.get_component_state.return_value = _nothing_saved()
         client.put_component_state.return_value = _mock_api_result()
         client.heartbeat.return_value = _mock_api_result()

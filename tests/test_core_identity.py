@@ -90,7 +90,7 @@ def _handler(answer, seen, state_answer=None):
             if isinstance(answer, Exception):
                 raise answer
             return answer
-        if state_answer is not None and request.url.path.startswith("/component-state/"):
+        if state_answer is not None and request.url.path.startswith(("/component-state/", "/leases/")):
             return state_answer
         return httpx.Response(404, json={"error": "not_found"})
 
@@ -181,7 +181,7 @@ async def test_an_unanswered_check_is_logged_and_the_runner_goes_on(answer, core
 async def test_a_worker_that_started_before_core_still_stops_on_a_refused_token(
     state_answer, status, core,
 ):
-    # /whoami got no answer (core was not up); the first restore is refused.
+    # /whoami got no answer (core was not up); the first call after it is refused.
     seen: list = []
     client = core(httpx.ConnectError("refused"), seen=seen, state_answer=state_answer)
     client.initial_backoff = 0.0  # the client's real retries, without the waits
@@ -189,7 +189,7 @@ async def test_a_worker_that_started_before_core_still_stops_on_a_refused_token(
     with capture_logs() as logs, pytest.raises(CoreAuthRefused, match="check NTHLAYER_CORE_TOKEN"):
         await asyncio.wait_for(runner.run(), RUN_TIMEOUT)
 
-    assert ("/component-state/probe", "Bearer tkn") in seen
+    assert ("/leases/workers:probe", "Bearer tkn") in seen
     assert module.restored is False
     (event,) = [e for e in logs if e["event"] == "core_auth_refused"]
     assert event["status_code"] == status
@@ -227,7 +227,7 @@ def test_serve_exits_with_the_reason_when_core_refuses_the_token():
         def __init__(self, *args, **kwargs) -> None:
             pass
 
-        def register(self, module, interval_seconds, client) -> None:
+        def register(self, module, interval_seconds, client, rebuild) -> None:
             pass
 
         async def run(self) -> None:

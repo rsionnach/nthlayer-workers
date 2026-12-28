@@ -21,11 +21,13 @@ class _RecordingRunner:
         self.kwargs = kwargs
         self.client = kwargs["client"]
         self.state_clients: dict[str, object] = {}
+        self.rebuilds: dict[str, object] = {}
         _RecordingRunner.instances.append(self)
 
-    def register(self, module, interval_seconds, client) -> None:
+    def register(self, module, interval_seconds, client, rebuild) -> None:
         self.modules[module.name] = module
         self.state_clients[module.name] = client
+        self.rebuilds[module.name] = rebuild
         self.intervals[module.name] = interval_seconds
 
     async def run(self) -> None:
@@ -78,10 +80,21 @@ _ALL_MODULES = {
     "correlate", "correlate.topology", "correlate.contract",
     "learn.outcome", "learn.retrospective", "measure", "respond",
 }
+assert sorted(_ALL_MODULES)  # parametrized over below: empty would test nothing
 
 
 def test_every_module_runs_by_default():
     assert set(_serve().modules) == _ALL_MODULES
+
+
+@pytest.mark.parametrize("name", sorted(_ALL_MODULES))
+def test_every_module_can_be_replaced_once_its_lease_is_lost(name):
+    runner = _serve("--retrospective-quiet-minutes", "2.5")
+    first, again = runner.modules[name], runner.rebuilds[name]()
+    assert (type(again), again.name, again is first) == (type(first), name, False)
+    assert again.client is runner.state_clients[name]
+    if name == "learn.retrospective":
+        assert again.quiet_minutes == 2.5  # built from the same flags
 
 
 @pytest.mark.parametrize("selection,expected", [

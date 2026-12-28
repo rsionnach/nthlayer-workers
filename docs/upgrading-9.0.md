@@ -1,0 +1,32 @@
+# Upgrading to nthlayer-workers 9.0
+
+9.0.0 lets several workers processes run against one core. A process now takes
+a lease in core for each module and runs the module only while it holds the
+lease (opensrm-6aww). It is a major release because it needs nthlayer-core
+5.3.0 or later, the first with leases.
+
+**What to do:** upgrade core to 5.3.0 or later first. With an older core no
+module runs, and the worker logs `lease_unsupported`. The `nthlayer`
+meta-package already installs a newer core. No setting turns leases off.
+
+While you upgrade workers, stop the 8.x process before starting 9.0. An 8.x
+worker takes no lease, so the new one would run beside it.
+
+## What changes
+
+| case | 8.x | 9.0 |
+|---|---|---|
+| a second process with the same modules | both ran everything | stands by |
+| the worker stops cleanly | nothing runs until it is started again | a standby takes over about 5 seconds after the final save |
+| the worker is killed | the same | a standby takes over within 35 seconds |
+| a killed worker is started again | runs at once | waits up to 35 seconds for its old lease to expire |
+| core is unreachable for more than 25 seconds | cycles go on and fail | modules stop, then start again from the state core has |
+
+- **`--instance-id`** still names the process in the heartbeat, so give each
+  process its own. Two that share a name are still two lease holders.
+- **The heartbeat's `module_status`** gains `lease_held` and `lease_holder`. A
+  standby's modules show `restored: false`, which is normal.
+- **An approved action** runs only after core confirms the lease. If core does
+  not answer, the incident waits for the next cycle.
+- **A hung module keeps its lease,** so a standby does not take over from it.
+  Watch `running_since` in `module_status`.
