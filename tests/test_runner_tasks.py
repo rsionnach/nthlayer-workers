@@ -570,11 +570,23 @@ class TestAChangeWakesAModule:
         await _run_until(runner, lambda: module.finished >= 3)
         assert module.waits <= module.finished
 
+    async def test_a_wait_that_fails_neither_runs_it_nor_delays_the_shutdown(self):
+        module, other = _Woken("a"), _Module("b")
+        module.error = RuntimeError("no feed")
+        runner = _runner(_Core(), other, drain_timeout=BOUND)
+        runner.register(module, interval_seconds=3600)
+        with capture_logs() as logs:
+            await _run_until(runner, lambda: other.finished >= 10)
+        assert (module.finished, module.waits) == (1, 1)
+        assert "drain_timed_out" not in [e["event"] for e in logs]
+
     async def test_it_does_not_wait_before_it_is_restored(self):
         module, other = _Woken("a"), _Module("b")
         core = _Core(restores={"a": [_UNREACHABLE]})
-        await _run_until(_runner(core, module, other), lambda: other.finished >= 5)
-        assert module.waits == 0
+        runner = _runner(core, other)
+        runner.register(module, interval_seconds=3600)  # and so its next try is far off
+        await _run_until(runner, lambda: other.finished >= 5)
+        assert (core.asked_for.count("a"), module.waits) == (1, 0)
 
     async def test_a_shutdown_ends_the_wait_and_saves(self):
         module = _Woken("a")

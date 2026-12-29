@@ -137,8 +137,8 @@ class ChangeFeed:
         }
 
     def restore(self, state: Any) -> None:
-        """Take up a saved ``state``. What does not read as one is left out,
-        and costs a list."""
+        """Take up a saved ``state``. What does not read as one is left out: the
+        next read lists every type in any case."""
         if not isinstance(state, dict):
             return
         self._after = self._saved_after = _seq(state.get("after"))
@@ -146,8 +146,6 @@ class ChangeFeed:
         for record_type, known in self._known.items():
             saved = types.get(str(record_type)) if isinstance(types, dict) else None
             if not isinstance(saved, dict):
-                # Its rows before ``after`` may never have been read.
-                self._after = self._saved_after = None
                 continue
             known.list_from = _instant(saved.get("list_from"))
             read = saved.get("read")
@@ -207,8 +205,8 @@ class ChangeFeed:
         """The records not returned before. Never raises; see ``up_to_date``."""
         self._up_to_date = False
         new: list[tuple[RecordType, dict]] = []
-        if self._after is not None and not await self._follow(new):
-            return new
+        if self._after is not None:
+            await self._follow(new)
         if self._after is None:
             await self._list_then_follow(new)
         elif self._up_to_date and time.monotonic() >= self._list_due_at:
@@ -231,41 +229,35 @@ class ChangeFeed:
                 if _type_of(row["kind"], row["record"]) in types:
                     return
 
-    async def _follow(self, new: list) -> bool:
-        """Add the rows after the cursor; False when core did not answer."""
-        try:
-            await self._read_rows(new)
-        except CoreAPIError as exc:
-            result = exc.result
-            if result.error == "cursor_ahead":
-                # A database error in core reads the same (opensrm-ja4ai).
-                return await self._confirm_ahead(new)
-            if not _is_an_answer(result):
-                self._log_feed_error("feed_read_failed", result)
-                return False
-            # As when it never could: what a list returns meanwhile must not
-            # come again from here.
-            self._log_feed_error("feed_not_served", result)
-            self._after = None
-        except Exception as exc:  # noqa: BLE001 - e.g. httpx.ReadError
-            self._log_feed_error("feed_read_failed", _no_answer(exc))
-            return False
-        return True
-
-    async def _confirm_ahead(self, new: list) -> bool:
-        try:
-            await self._read_rows(new)
-        except CoreAPIError as exc:
-            if exc.result.error != "cursor_ahead":
-                self._log_feed_error("feed_read_failed", exc.result)
-                return False
-            logger.warning("feed_cursor_ahead", **exc.result.detail,
+    async def _follow(self, new: list) -> None:
+        """Add the rows after the cursor, or forget the cursor when core says
+        that it cannot be followed."""
+        result = await self._try_rows(new)
+        if result is not None and result.error == "cursor_ahead":
+            # A database error in core reads the same (opensrm-ja4ai).
+            result = await self._try_rows(new)
+        if result is None:
+            return
+        if result.error == "cursor_ahead":
+            logger.warning("feed_cursor_ahead", **result.detail,
                            remedy="core's store was replaced: listing, then following its feed")
             self._after = None
-        except Exception as exc:  # noqa: BLE001 - as in _follow
-            self._log_feed_error("feed_read_failed", _no_answer(exc))
-            return False
-        return True
+        elif _is_an_answer(result):
+            # As when it never could: what a list returns meanwhile must not
+            # come again from here. _list_then_follow logs it.
+            self._after = None
+        else:
+            self._log_feed_error("feed_read_failed", result)
+
+    async def _try_rows(self, new: list) -> APIResult | None:
+        """``_read_rows``, or core's failure."""
+        try:
+            await self._read_rows(new)
+        except CoreAPIError as exc:
+            return exc.result
+        except Exception as exc:  # noqa: BLE001 - e.g. httpx.ReadError
+            return _no_answer(exc)
+        return None
 
     async def _read_rows(self, new: list) -> None:
         count = 0
@@ -292,7 +284,7 @@ class ChangeFeed:
         # Before the lists: a record stored in between is in both, not neither.
         try:
             result = await self._client.get_events(after=0, limit=1, records=True)
-        except Exception as exc:  # noqa: BLE001 - as in _follow
+        except Exception as exc:  # noqa: BLE001 - as in _try_rows
             result = _no_answer(exc)
         if not result.ok and not _is_an_answer(result):
             self._log_feed_error("feed_read_failed", result)
@@ -346,7 +338,7 @@ class ChangeFeed:
                 result = await self._client.get_verdicts(verdict_type=record_type.name, limit=limit)
             else:
                 result = await self._client.get_assessments(kind=record_type.name, limit=limit)
-        except Exception as exc:  # noqa: BLE001 - as in _follow
+        except Exception as exc:  # noqa: BLE001 - as in _try_rows
             result = _no_answer(exc)
         if not result.ok or not isinstance(result.data, list | None):
             logger.warning("feed_list_failed", type=str(record_type),

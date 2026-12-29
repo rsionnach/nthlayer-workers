@@ -6,8 +6,9 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
+import httpx
 import pytest
 from nthlayer_common.api_client import CoreAPIClient, CoreAPIError
 from structlog.testing import capture_logs
@@ -255,12 +256,14 @@ async def test_a_timestamp_cursor_is_taken_up(core):
     # More than the hundred that release read, and up to its own cursor.
     cursor = _ago(600)
     core.verdict("old", _ago(601))
-    core.verdict("known", _ago(599))
+    known = {f"known{n}": _ago(599 - n) for n in range(3)}
+    for vid, at in known.items():
+        core.verdict(vid, at)
     for n in range(300):
         core.verdict(f"v{n}", _ago(500 - n))
     core.assessment("a", _ago(700))
     feed = _feed(core)
-    feed.start_from(QUALITY_BREACH, cursor, {"known": _ago(599)})
+    feed.start_from(QUALITY_BREACH, cursor, known)
     feed.start_from(SLO_STATUS, cursor)
     assert await _ids(feed) == [f"v{n}" for n in range(300)]
     assert await _ids(_restarted(feed, core)) == []
@@ -273,7 +276,8 @@ async def test_a_list_that_cannot_reach_its_start_says_so(core):
     feed.start_from(QUALITY_BREACH, _ago(6000))
     with capture_logs() as logs:
         assert len(await _ids(feed)) == 1000
-    assert [e["type"] for e in logs if e["event"] == "feed_list_truncated"] == ["verdict:quality_breach"]
+    assert [(e["type"], e["following"]) for e in logs if e["event"] == "feed_list_truncated"] == [
+        ("verdict:quality_breach", False)]
     feed = _feed(core)
     feed.start_from(QUALITY_BREACH, core.records["verdict", "v0001"]["created_at"])
     with capture_logs() as logs:
@@ -465,11 +469,30 @@ async def test_a_read_that_raises_costs_nothing(core, monkeypatch):
     events = core._events
 
     async def reset(params):
-        raise ConnectionResetError("reset")
+        raise httpx.ReadError("reset")  # the client lets it through
 
     core._events = reset
-    assert await _ids(feed) == []
+    for reader in (feed, _feed(core)):  # following, and at its first read
+        with capture_logs() as logs:
+            assert await _ids(reader) == []
+        assert [(e["event"], e["status_code"]) for e in logs] == [("feed_read_failed", 0)]
+        assert not reader.up_to_date
     core._events = events
+    assert await _ids(feed) == ["v"]
+
+
+async def test_a_list_that_raises_is_made_again(core, clock):
+    core.verdict("v", _ago(9))
+    core.assessment("a", _ago(8))
+    feed = _feed(core)
+    get_verdicts = feed._client.get_verdicts
+
+    async def reset(**_params):
+        raise httpx.ReadError("reset")  # the client lets it through
+
+    feed._client.get_verdicts = reset
+    assert await _ids(feed) == ["a"]
+    feed._client.get_verdicts = get_verdicts
     assert await _ids(feed) == ["v"]
 
 
@@ -482,7 +505,7 @@ async def test_the_pages_read_before_a_failure_are_kept(core):
 
     async def second_fails(params):
         if int(params["after"]) >= 1000:
-            raise ConnectionResetError("reset")
+            raise httpx.ReadError("reset")  # the client lets it through
         return await events(params)
 
     core._events = second_fails
@@ -564,6 +587,236 @@ async def test_a_core_rolled_back_for_a_while_repeats_nothing(core, clock):
 
 
 # -- waiting -----------------------------------------------------------------
+
+
+def _events_logged(logs) -> list[str]:
+    return [e["event"] for e in logs]
+
+
+@pytest.mark.parametrize("first, second", [("v", "a"), ("a", "v")])
+async def test_a_restart_reads_on_from_the_oldest_unfinished_record(core, first, second):
+    # The list alone cannot: a page of it is shorter than what came after.
+    feed = _feed(core)
+    await _ids(feed)
+    store = {"v": core.verdict, "a": core.assessment}
+    store[first](first, _ago(20))
+    core.verdict("between", _ago(19))
+    store[second](second, _ago(18))
+    unfinished = [first, second]
+    await _ids(feed, unfinished)
+    for n in range(1100):
+        core.verdict(f"v{n}", _ago(5))
+        core.assessment(f"a{n}", _ago(5))
+    await _ids(feed, unfinished)
+    assert await _ids(_restarted(feed, core)) == [first, second]
+    await _ids(feed, [second])
+    assert await _ids(_restarted(feed, core)) == [second]
+
+
+async def test_an_unfinished_record_with_no_time_is_read_again_from_its_row(core):
+    feed = _feed(core)
+    await _ids(feed)
+    core.verdict("bad", "not a time")
+    core.verdict("v", _ago(1))
+    await _ids(feed, ["bad"])
+    assert await _ids(_restarted(feed, core)) == ["bad"]
+
+
+@pytest.mark.parametrize("oldest_first", [True, False])
+async def test_every_unfinished_record_holds_the_list_of_an_old_core(core, oldest_first):
+    core.serves_records = False
+    feed = _feed(core)
+    await _ids(feed)
+    unfinished = []
+    for age in [300, 200, 250] if oldest_first else [200, 250, 300]:
+        core.verdict(f"v{age}", _ago(age))
+        unfinished.append(f"v{age}")
+        await _ids(feed, unfinished)
+    core.verdict("bad", "not a time")
+    core.verdict("latest", _ago(1))
+    for _ in range(2):
+        await _ids(feed, [*unfinished, "bad"])
+    assert await _ids(_restarted(feed, core)) == ["v300", "v250", "v200"]
+
+
+async def test_an_old_core_s_ids_do_not_pile_up_and_a_failed_list_keeps_its_place(core):
+    core.serves_records = False
+    core.verdict("v0", _ago(1000))
+    core.assessment("a0", _ago(1000))
+    feed = _feed(core)
+    await _ids(feed)
+    core.verdict("v1", _ago(1))
+    core.assessment("a1", _ago(1))
+    await _ids(feed)
+    types = feed.state()["types"]
+    assert [list(types[name]["read"]) for name in types] == [["v1"], ["a1"]]
+    # Nothing but its list can find what it missed, however long it fails.
+    feed = _feed(core)
+    feed.start_from(QUALITY_BREACH, _ago(8000))
+    core.verdict("missed", _ago(7000))
+    core.fail["quality_breach"] = 503
+    assert await _ids(feed) == ["a0", "a1"]
+    del core.fail["quality_breach"]
+    assert await _ids(feed) == ["missed", "v0", "v1"]
+
+
+async def test_a_record_first_seen_by_a_list_is_known_by_its_row_too(core, clock):
+    # Stored between the feed read and the list; an older unfinished record of
+    # another type then has the row read again, long after the list forgot it.
+    feed = _feed(core)
+    await _ids(feed)
+    core.assessment("open", _ago(3000))
+    lists = core._list
+
+    def store_first(kind, *args):
+        if kind == "verdict" and ("verdict", "raced") not in core.records:
+            core.verdict("raced", _ago(400))
+        return lists(kind, *args)
+
+    core._list = store_first
+    clock.now += RESYNC_SECONDS
+    assert await _ids(feed, ["open"]) == ["open", "raced"]
+    core.verdict("latest", _ago(1))
+    clock.now += RESYNC_SECONDS
+    assert await _ids(feed, ["open"]) == ["latest"]
+    assert await _ids(_restarted(feed, core)) == ["open"]
+
+
+async def test_records_whose_times_do_not_parse_among_others(core, clock):
+    for n in range(100):
+        core.verdict(f"bad{n}", f"not a time {n}")
+    core.assessment("a", _ago(5))
+    core.assessment("bad-a", "not a time")
+    core.assessment("zoned", (datetime.now(UTC) - timedelta(seconds=6)).astimezone(
+        timezone(timedelta(hours=-5))).isoformat())
+    feed = _feed(core)
+    read = await _ids(feed)
+    assert (len(read), read[-3:]) == (103, ["zoned", "a", "bad-a"])
+    core.assessment("bad", "not a time")
+    core.verdict("v", _ago(3))
+    assert await _ids(feed) == ["bad", "v"]
+    for n in range(1000):
+        core.verdict(f"more{n}", f"not a time, {n}")
+    core.verdict("w", _ago(2))
+    clock.now += RESYNC_SECONDS
+    assert len(await _ids(feed)) == 1001
+    assert await _ids(feed) == []
+
+
+@pytest.mark.parametrize("record", [
+    {"id": "", "type": "quality_breach"}, {"id": 7, "type": "quality_breach"},
+    {"type": "quality_breach"}, {"id": ["x"], "type": "quality_breach"}])
+async def test_a_record_with_no_usable_id_is_passed_over(core, record):
+    core._list = lambda kind, *_: [{**record, "created_at": _ago(3)}] if kind == "verdict" else []
+    assert await _feed(core).read() == []
+
+
+@pytest.mark.parametrize("answer", [None, {"error": "x"}, "text", ["not a record"]])
+async def test_a_list_that_is_not_one_reads_as_nothing(core, answer):
+    core._list = lambda *_: answer
+    assert await _feed(core).read() == []
+
+
+@pytest.mark.parametrize("entry", ["ab", ["x"], [], None, {"a": 1, "b": 2}])
+async def test_a_saved_id_that_does_not_read_as_one_is_left_out(core, entry):
+    core.verdict("v", _ago(5))
+    core.verdict("w", _ago(4))
+    feed = _feed(core)
+    await _ids(feed)
+    state = feed.state()
+    state["types"]["verdict:quality_breach"]["read"]["v"] = entry
+    after = _feed(core)
+    after.restore(state)
+    assert await _ids(after) == ["v"]
+
+
+@pytest.mark.parametrize("seq", [-1, True, "3", 2.0, None])
+async def test_a_saved_position_that_is_not_one_costs_a_list(core, seq):
+    core.verdict("v", _ago(5))
+    feed = _feed(core)
+    await _ids(feed)
+    core.verdict("w", _ago(4))
+    after = _feed(core)
+    after.restore({**feed.state(), "after": seq})
+    with capture_logs() as logs:
+        assert await _ids(after) == ["w"]
+    assert _events_logged(logs) == ["feed_followed"]
+
+
+async def test_a_feed_page_that_is_not_one_is_a_core_that_does_not_serve_it(core):
+    core.verdict("v", _ago(5))
+    for page in (["no page"], {"events": None}, {"events": [], "last_seq": None}):
+        async def answer(_params, page=page):
+            return page
+
+        core._events = answer
+        feed = _feed(core)
+        assert await _ids(feed) == ["v"]
+        assert feed.state()["after"] is None
+
+
+async def test_what_is_logged(core, clock, monkeypatch):
+    feed = _feed(core)
+
+    async def cycle() -> list[tuple]:
+        with capture_logs() as logs:
+            await _ids(feed)
+        return [(e["event"], e["log_level"], e.get("count", e.get("rows_read", e.get("status_code"))))
+                for e in logs]
+
+    assert await cycle() == [("feed_followed", "info", None)]
+    core.verdict("lost", _ago(2))
+    core.lose_row("lost")
+    clock.now += RESYNC_SECONDS
+    assert await cycle() == [("feed_resync_found_records", "info", 1)]
+    clock.now += RESYNC_SECONDS
+    assert await cycle() == []
+    core.verdict("gone", _ago(2))
+    core.verdict("kept", _ago(2))
+    del core.records["verdict", "gone"]
+    assert await cycle() == [("feed_rows_without_record", "warning", 1)]
+    monkeypatch.setattr(change_feed, "MAX_ROWS_PER_READ", 2)
+    core.verdict("b1", _ago(2))
+    core.verdict("b2", _ago(2))
+    assert await cycle() == [("feed_backlog", "info", 2)]
+    core.fail["/events"] = 503
+    assert await cycle() == [("feed_read_failed", "warning", 503)]
+    core.fail["/events"] = 500  # another failure
+    assert await cycle() == [("feed_read_failed", "warning", 500)]
+    assert await cycle() == []
+    del core.fail["/events"]
+    assert await cycle() == []
+    core.fail["/events"] = 500  # the same, after it had passed
+    assert await cycle() == [("feed_read_failed", "warning", 500)]
+    core.fail["/events"] = 404
+    assert await cycle() == [("feed_not_served", "warning", 404)]
+    assert feed.state()["after"] is None  # a restart lists too
+    core.fail["quality_breach"] = 500
+    assert await cycle() == [("feed_list_failed", "warning", 500)]
+    core.fail.clear()
+    assert await cycle() == [("feed_followed", "info", None)]
+    core.fail["/events"] = 404
+    assert await cycle() == [("feed_not_served", "warning", 404)]
+
+
+async def test_a_cursor_ahead_that_cannot_be_confirmed_is_kept(core):
+    core.verdict("v", _ago(5))
+    feed = _feed(core)
+    await _ids(feed)
+    core.restore_backup(0)
+    events, calls = core._events, []
+
+    async def then_no_answer(params):
+        calls.append(params)
+        if len(calls) > 1:
+            raise httpx.ReadError("reset")  # the client lets it through
+        return await events(params)
+
+    core._events = then_no_answer
+    with capture_logs() as logs:
+        assert await _ids(feed) == []
+    assert _events_logged(logs) == ["feed_read_failed"]
+    assert (feed.up_to_date, feed.state()["after"]) == (False, 1)
 
 
 async def test_wait_returns_at_a_row_of_the_type(core):

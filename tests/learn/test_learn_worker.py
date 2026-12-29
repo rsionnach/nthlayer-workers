@@ -356,7 +356,10 @@ class TestRetrospectiveCycle:
         assert list(module._pending) == ["first", "late", *(f"csn-{n}" for n in range(150))]
 
         restarted = LearnRetrospectiveModule(client=core.client())
-        await restarted.restore_state(await module.get_state())
+        state = await module.get_state()
+        await restarted.restore_state({"feed": state["feed"]})
+        assert await restarted._feed.read() == []
+        await restarted.restore_state(state)
         snapshot("down", 1)
         await restarted.process_cycle()
         assert list(restarted._pending) == [*module._pending, "down"]

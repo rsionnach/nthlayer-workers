@@ -91,12 +91,18 @@ async def test_a_burst_of_orphan_breaches_opens_every_incident_oldest_first(core
 
 async def test_a_waiting_breach_survives_a_restart(core):
     module = _module(core)
-    core.verdict("orphan", _ago(59))
+    for vid in ("covered-1", "covered-2", "orphan-1", "orphan-2"):
+        core.verdict(vid, _ago(59))
     await module._ingest_triggers()
     after = await _restarted(module, core)
-    after._breaches_waiting["orphan"]["created_at"] = _ago(61)
+    for breach in after._breaches_waiting.values():
+        breach["created_at"] = _ago(61)
+    _snapshot(core, "csn-1", ["covered-1", "covered-2"])
     await after._ingest_triggers()
-    assert _triggers(after) == [["orphan"]]
+    # The snapshot's order of its breaches does not matter.
+    (first, *orphans) = _triggers(after)
+    assert (first[0], sorted(first[1:])) == ("csn-1", ["covered-1", "covered-2"])
+    assert orphans == [["orphan-1"], ["orphan-2"]]
 
 
 async def test_a_breach_is_not_taken_for_an_orphan_while_rows_are_unread(core, monkeypatch):
