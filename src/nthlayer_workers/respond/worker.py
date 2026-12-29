@@ -355,7 +355,8 @@ class RespondModule:
 
     async def wait_for_change(self) -> None:
         """Return when core has a new snapshot or approval to act on
-        (WorkerModule)."""
+        (WorkerModule). The feed is not read for approvals, but it passes their
+        rows, as verdicts."""
         await self._feed.wait({CORRELATION_SNAPSHOT, APPROVAL})
 
     async def process_cycle(self) -> None:
@@ -1384,7 +1385,8 @@ class RespondModule:
                 )
 
     async def get_state(self) -> dict:
-        """Return cursors + active incidents (with terminal-state pruning).
+        """Return the feed's position, the breaches waiting for a snapshot and
+        the incidents (with terminal-state pruning).
 
         Pruning rule: incidents in TERMINAL_STATES whose updated_at is older
         than config.terminal_retention_seconds are dropped. Active incidents

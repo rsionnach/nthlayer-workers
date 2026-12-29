@@ -116,7 +116,21 @@ class _Known:
 
 
 class ChangeFeed:
-    """The new records of ``types``, in the order core stored them."""
+    """The new records of ``types``, in the order core stored them.
+
+    ``read`` does one of four things, by the fields that are set:
+
+    - **Follow** (``_after``): read the feed's rows after the cursor, and list
+      when ``_list_due_at`` comes. To *list* when core refuses the cursor, to
+      *list in its place* when the feed fails.
+    - **List in its place** (``_after`` and ``_failing_since``): try the feed,
+      and list once every ``PATIENCE_SECONDS``. To *follow* when it answers, to
+      *list* when the cursor is given up.
+    - **List** (neither): every read lists. To *follow* once the feed has given
+      its ``last_seq`` and every type was listed, to *wait* if one was not.
+    - **Wait for a list** (``_start``): every read lists. To *follow* once every
+      type was listed, or after ``PATIENCE_SECONDS`` from where the wait began.
+    """
 
     def __init__(self, client: CoreAPIClient, types: Iterable[RecordType]) -> None:
         self._client = client
@@ -256,7 +270,9 @@ class ChangeFeed:
 
     async def wait(self, types: Collection[RecordType]) -> None:
         """Return once the feed has a row of one of ``types`` that ``read`` has
-        not come to. Raises when the feed cannot be followed."""
+        not come to. Raises when the feed cannot be followed. A type that
+        ``read`` does not return must be of a kind (verdict, assessment) that
+        it reads: its rows are passed only by following that kind."""
         if self._after is None:
             raise RuntimeError("the change feed is not being followed")
         rows = self._client.iter_events(
@@ -272,7 +288,7 @@ class ChangeFeed:
         that it cannot be followed."""
         start = self._after
         result = await self._try_rows(new)
-        if result is not None and _is_an_answer(result):
+        if result is not None and _refuses_the_feed(result):
             # A database error in core reads as one too (opensrm-ja4ai).
             result = await self._try_rows(new)
         if result is None:
@@ -282,7 +298,7 @@ class ChangeFeed:
             logger.warning("feed_cursor_ahead", **result.detail,
                            remedy="core's store was replaced: listing, then following its feed")
             self._after = None
-        elif _is_an_answer(result):
+        elif _refuses_the_feed(result):
             # As when it never could: what a list returns meanwhile must not
             # come again from here.
             self._log_feed_error("feed_not_served", result)
@@ -342,13 +358,13 @@ class ChangeFeed:
         # With a row, since only then does a core before 5.7.0 show itself.
         result = await self._one_row(after=0)
         last_seq = _last_seq(result)
-        if not result.ok and not _is_an_answer(result):
+        if not result.ok and not _refuses_the_feed(result):
             # That row may be one core cannot send. Past the last there is none,
             # so nothing to tell a last_seq of 0 from an error: not taken.
             result = await self._one_row(after=_PAST_EVERY_ROW)
             last_seq = _last_seq(result) or None
         if last_seq is None:
-            answered = result.ok or _is_an_answer(result)
+            answered = result.ok or _refuses_the_feed(result)
             self._log_feed_error("feed_not_served" if answered else "feed_read_failed", result)
         await self._list(new, may_shorten=last_seq is None)
         self._up_to_date = self._any_listed()
@@ -497,7 +513,7 @@ def _no_answer(exc: Exception) -> APIResult:
     return APIResult(ok=False, status_code=0, error=repr(exc))
 
 
-def _is_an_answer(result: APIResult) -> bool:
+def _refuses_the_feed(result: APIResult) -> bool:
     """Whether a failed feed read says that core cannot serve it."""
     status = result.status_code
     return 0 < status < 500 and status not in _NO_VERDICT_ON_THE_FEED
@@ -531,7 +547,9 @@ def earlier(at: datetime, **span: float) -> datetime:
 
 
 def instant(value: Any) -> datetime | None:
-    """An ISO 8601 text as an aware time (UTC if it names no zone), or None."""
+    """An ISO 8601 text as an aware time (UTC if it names no zone), or None.
+    Unlike correlate's ``parse_aware`` it returns every time in UTC, so that its
+    text can be sent to core, and takes no ``datetime``."""
     try:
         at = datetime.fromisoformat(value)
         return (at if at.tzinfo else at.replace(tzinfo=UTC)).astimezone(UTC)

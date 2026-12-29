@@ -680,7 +680,7 @@ dependencies, dependents, ttl=86400)`. `TemporalGroup`,
 
 `timestamps.py`: `parse_aware(ts)`, correlate's shared timestamp parser,
 used by every correlate site that parses a timestamp (session windows and
-their restore, a cursor saved before 9.1, snapshot breach order, temporal grouping,
+their restore, snapshot breach order, temporal grouping,
 dedup, change ranking, the replay CLI, summary sampling, the engine's
 first/last seen). A `datetime` or ISO 8601 string; an
 offset is kept, naive reads as UTC; anything else `None` [opensrm-c6sf].
@@ -1432,16 +1432,15 @@ opensrm-jmy.6.
   `correlation_snapshot`, written once the incident has run its course
   (opensrm-91pa). A snapshot new from the `ChangeFeed`, and with no
   retrospective in core naming it yet, is held in `_pending`. The
-  feed's state and the pending set are in `get_state`, but nothing relies on
-  getting them back, because core keeps none of a worker's state today
-  (opensrm-youu): a process that starts with no state reads core's
-  newest page of snapshots again. No snapshot gets a second
+  feed's position and the pending set are in `get_state`, and a restart goes
+  on from them. A process that starts with no state reads core's newest page
+  of snapshots again. No snapshot gets a second
   retrospective: its id is always `retro-<snapshot id>`
   (`retrospective_id`), core refuses a duplicate id with 409, and the
   module treats that as done. Reading core's newest page of
   retrospectives first only saves the work of re-reading a finished
-  snapshot's chain. A restart can lose only a pending snapshot that
-  has fallen off the snapshot page.
+  snapshot's chain. A start with no state can lose only a pending
+  snapshot that has fallen off the snapshot page.
   Each cycle, for each pending snapshot:
   - `fetch_incident_chain(client, snapshot)` reads the chain BY
     LINEAGE: the snapshot's trigger verdicts (`data.parent_ids`) plus

@@ -1102,7 +1102,7 @@ async def test_a_core_rolled_back_for_a_while_repeats_nothing(core, clock):
     assert await _ids(feed) == ["y"]
 
 
-# -- waiting -----------------------------------------------------------------
+# -- unfinished records, odd times and ids, and what is logged ---------------
 
 
 def _events_logged(logs) -> list[str]:
@@ -1409,6 +1409,9 @@ async def test_a_cursor_ahead_that_cannot_be_confirmed_is_kept(core):
         assert await _ids(feed) == []
     assert _events_logged(logs) == ["feed_read_failed"]
     assert (feed.up_to_date, feed.state()["after"]) == (False, 1)
+
+
+# -- wait() ------------------------------------------------------------------
 
 
 async def test_wait_returns_at_a_row_of_the_type(core):
