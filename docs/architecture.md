@@ -139,11 +139,17 @@ learn.outcome does not: its sweeps go by age, and page through everything.
   page of 1000 per type (`feed_list_truncated` when that is not enough), and finds rows a
   restored store wrote under numbers already passed. Ids keep a record from
   being returned twice.
-- A cursor ahead of the feed means core's store was replaced. It is confirmed
-  by a second read, since a database error in core reads the same
-  (opensrm-ja4ai), then the reader lists and follows again (`feed_cursor_ahead`).
-- A core before 5.7.0 is listed at every read (`feed_not_served`, once): the
-  newest 1000 of each type, 100 on a first run.
+- A cursor ahead of the feed means core's store was replaced. The reader lists
+  and follows again (`feed_cursor_ahead`). Whatever answer would drop the
+  cursor is confirmed by a second read, since a database error in core can read
+  as one (opensrm-ja4ai).
+- When the feed has failed for `FEED_PATIENCE_SECONDS` (30) and core's lists
+  answer, the reader lists, then follows from the newest row
+  (`feed_cursor_given_up`): one record core cannot send fails every page that
+  holds it. If core does not list either, it is down and the cursor is kept.
+- A core before 5.7.0 is listed at every read (`feed_not_served`, once), and
+  so is one whose feed keeps failing: the newest 1000 of each type, 100 on a
+  first run.
 - `settle(unfinished)` ends a cycle. `state()` is what a restart reads on from;
   it leaves out the ids in `unfinished` and any read since the last `settle`.
 - `start_from` takes up a timestamp cursor saved before 9.1.

@@ -15,6 +15,7 @@ from structlog.testing import capture_logs
 
 from nthlayer_workers import change_feed
 from nthlayer_workers.change_feed import (
+    FEED_PATIENCE_SECONDS,
     LATE_SECONDS,
     LIST_RETRY_SECONDS,
     MAX_LIST_SPAN_SECONDS,
@@ -23,7 +24,7 @@ from nthlayer_workers.change_feed import (
     SLO_STATUS,
     ChangeFeed,
 )
-from tests.core_feed import FeedCore
+from tests.core_feed import FeedCore, Refused
 
 TYPES = (QUALITY_BREACH, SLO_STATUS)
 
@@ -450,11 +451,12 @@ async def test_a_core_that_does_not_answer_costs_nothing(core, status):
     for n in range(1500):
         core.verdict(f"v{n}", _ago(9))
     core.fail["/events"] = status
-    listed = core.count("/verdicts")
+    listed, asked = core.count("/verdicts"), core.count("/events")
     with capture_logs() as logs:
         for _ in range(3):
             assert await _ids(feed) == []
             assert not feed.up_to_date
+    assert core.count("/events") == asked + 3
     assert len([e for e in logs if e["event"] == "feed_read_failed"]) == 1
     assert core.count("/verdicts") == listed
     del core.fail["/events"]
@@ -472,13 +474,15 @@ async def test_a_read_that_raises_costs_nothing(core, monkeypatch):
         raise httpx.ReadError("reset")  # the client lets it through
 
     core._events = reset
-    for reader in (feed, _feed(core)):  # following, and at its first read
+    first = _feed(core)
+    for reader, listed in (feed, []), (first, ["v"]):  # following, and at its first read
         with capture_logs() as logs:
-            assert await _ids(reader) == []
+            assert await _ids(reader) == listed
         assert [(e["event"], e["status_code"]) for e in logs] == [("feed_read_failed", 0)]
-        assert not reader.up_to_date
+        assert reader.up_to_date == bool(listed)
     core._events = events
     assert await _ids(feed) == ["v"]
+    assert await _ids(first) == []
 
 
 async def test_a_list_that_raises_is_made_again(core, clock):
@@ -516,13 +520,148 @@ async def test_the_pages_read_before_a_failure_are_kept(core):
 
 async def test_a_core_that_does_not_answer_the_first_read_is_asked_again(core):
     core.verdict("v", _ago(9))
-    core.fail["/events"] = 503
+    down = ["/events", "/verdicts", "/assessments"]
+    core.fail.update(dict.fromkeys(down, 503))
     feed = _feed(core)
     assert await _ids(feed) == []
     assert not feed.up_to_date
-    assert core.count("/verdicts") == 0  # it would not answer that either
-    del core.fail["/events"]
+    core.fail.clear()
     assert await _ids(feed) == ["v"]
+    assert feed.up_to_date
+
+
+def _hold_back_a_page(core, rid: str) -> None:
+    """Core answers 500 to any page with this record's row, as 5.7.0 does for
+    one nested too deep to send, which its POST takes."""
+    seq = next(row["seq"] for row in core.rows if row["id"] == rid)
+    events = core._events
+
+    async def answer(params):
+        page = await events(params)
+        if any(row["seq"] == seq for row in page["events"]):
+            raise Refused(500)
+        return page
+
+    core._events = answer
+
+
+async def test_a_page_core_can_never_send_holds_nothing_back_for_long(core, clock):
+    feed = _feed(core)
+    await _ids(feed)
+    core.assessment("deep", _ago(9), "topology_drift")
+    _hold_back_a_page(core, "deep")
+    core.verdict("v", _ago(8))
+    assert await _ids(feed) == []
+    clock.now += FEED_PATIENCE_SECONDS - 1
+    assert await _ids(feed) == []
+    assert not feed.up_to_date
+    clock.now += 1
+    with capture_logs() as logs:
+        assert await _ids(feed) == ["v"]
+        assert feed.up_to_date
+        core.verdict("w", _ago(7))
+        assert await _ids(feed) == ["w"]
+    assert _events_logged(logs) == ["feed_cursor_given_up", "feed_followed"]
+    for n in range(1500):
+        core.verdict(f"b{n}", _ago(5))
+    assert len(await _ids(feed)) == 1500  # it is followed again, from past that page
+    assert await _ids(_restarted(feed, core)) == []
+
+
+async def test_a_feed_that_always_fails_is_listed_in_its_place(core, clock):
+    feed = _feed(core)
+    await _ids(feed)
+    core.fail["/events"] = 500
+    core.verdict("v", _ago(9))
+    assert await _ids(feed) == []
+    clock.now += FEED_PATIENCE_SECONDS
+    assert await _ids(feed) == ["v"]
+    for n in range(3):
+        core.verdict(f"w{n}", _ago(8 - n))
+        assert await _ids(feed) == [f"w{n}"]
+        assert feed.up_to_date
+    core.fail.clear()
+    assert await _ids(feed) == []
+    assert feed.state()["after"] == 4
+
+
+async def test_a_core_that_is_down_keeps_its_place_in_the_feed(core, clock):
+    feed = _feed(core)
+    await _ids(feed)
+    down = dict.fromkeys(["/events", "/verdicts", "/assessments"], 503)
+    core.fail.update(down)
+    for _ in range(5):
+        assert await _ids(feed) == []
+        assert not feed.up_to_date
+        clock.now += FEED_PATIENCE_SECONDS
+    assert core.count("/verdicts") == 1 + 2  # tried again every other read, as time passes
+    core.fail.clear()
+    for n in range(1500):
+        core.verdict(f"v{n}", _ago(5))
+    assert len(await _ids(feed)) == 1500
+
+
+async def test_failures_with_a_good_read_between_are_not_one_long_one(core, clock):
+    feed = _feed(core)
+    await _ids(feed)
+    listed = core.count("/verdicts")
+    for _ in range(3):
+        core.fail["/events"] = 500
+        assert await _ids(feed) == []
+        core.fail.clear()
+        assert await _ids(feed) == []
+        clock.now += FEED_PATIENCE_SECONDS
+    assert core.count("/verdicts") == listed
+
+
+@pytest.mark.parametrize("refused, listed, left", [("slo_status", "v", "a"), ("/verdicts", "a", "v")])
+async def test_one_type_that_cannot_be_listed_does_not_hold_back_the_other(
+        core, clock, refused, listed, left):
+    feed = _feed(core)
+    await _ids(feed)
+    core.fail.update({"/events": 500, refused: 500})
+    core.verdict("v", _ago(9))
+    core.assessment("a", _ago(8))
+    assert await _ids(feed) == []
+    clock.now += FEED_PATIENCE_SECONDS
+    assert await _ids(feed) == [listed]
+    assert feed.up_to_date
+    core.fail.clear()
+    assert await _ids(feed) == [left]  # from the cursor it kept
+
+
+async def test_a_wrong_last_seq_for_one_read_with_rows_waiting_loses_none(core):
+    # opensrm-ja4ai: a database error in core reads as last_seq 0.
+    feed = _feed(core)
+    await _ids(feed)
+    for n in range(1500):
+        core.assessment(f"a{n}", _ago(9))
+    events, calls = core._events, []
+
+    async def once(params):
+        calls.append(params)
+        page = await events(params)
+        return {**page, "last_seq": 0} if len(calls) == 1 else page
+
+    core._events = once
+    assert len(await _ids(feed)) == 1500
+
+
+async def test_a_page_core_answers_wrongly_is_logged_though_the_next_is_right(core):
+    feed = _feed(core)
+    await _ids(feed)
+    events = core._events
+
+    async def wrong(params):
+        return ["no page"] if int(params["after"]) else await events(params)
+
+    core.verdict("v", _ago(9))
+    await _ids(feed)
+    core._events = wrong
+    with capture_logs() as logs:
+        for _ in range(3):
+            await _ids(feed)
+    assert _events_logged(logs).count("feed_not_served") == 1
 
 
 async def test_the_feed_is_followed_only_once_every_type_was_listed(core):
@@ -870,6 +1009,7 @@ async def test_what_is_logged(core, clock, monkeypatch):
     assert await cycle() == [("feed_list_failed", "warning", 500)]
     core.fail.clear()
     assert await cycle() == [("feed_followed", "info", None)]
+    assert await cycle() == []
     core.fail["/events"] = 404
     assert await cycle() == [("feed_not_served", "warning", 404)]
 

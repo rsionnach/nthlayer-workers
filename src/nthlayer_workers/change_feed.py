@@ -9,6 +9,10 @@ that seq, which misses nothing however large a burst. It lists again every
 restored store wrote under numbers already passed. A record read either way is
 known by its id.
 
+A core whose lists answer while the feed does not, for ``FEED_PATIENCE_SECONDS``,
+is listed and then followed from its newest row: one record that it cannot send
+would otherwise hold back every record after it.
+
 A core that does not serve the feed with its records (before 5.7.0) is listed
 at every read.
 
@@ -41,6 +45,8 @@ LATE_SECONDS = 180.0
 RESYNC_SECONDS = 300.0
 # How soon to list again when a list failed.
 LIST_RETRY_SECONDS = 30.0
+# How long the feed may fail before core's lists are tried in its place.
+FEED_PATIENCE_SECONDS = 30.0
 # How far back the ids of a type are kept while its list keeps failing.
 MAX_LIST_SPAN_SECONDS = 3600.0
 
@@ -51,6 +57,8 @@ FIRST_LIST_LIMIT = 100
 # The most rows one read takes. What is left is there for the next.
 MAX_ROWS_PER_READ = 10_000
 
+# The largest ``after`` core takes.
+_PAST_EVERY_ROW = 2**63 - 1
 _ANY_AGE = datetime.min.replace(tzinfo=UTC)
 
 # Statuses that say nothing about whether core can serve the feed, besides 0
@@ -116,6 +124,8 @@ class ChangeFeed:
         self._list_due_at = 0.0  # time.monotonic()
         self._up_to_date = False
         self._feed_error: str | None = None  # logged once until it changes
+        # time.monotonic() since when the rows after the cursor cannot be read.
+        self._failing_since: float | None = None
 
     @property
     def up_to_date(self) -> bool:
@@ -218,6 +228,9 @@ class ChangeFeed:
             await self._follow(new)
         if self._after is None:
             await self._list_then_follow(new)
+        elif self._failing_since is not None:
+            if time.monotonic() - self._failing_since >= FEED_PATIENCE_SECONDS:
+                await self._give_up_cursor(new)
         elif self._up_to_date and time.monotonic() >= self._list_due_at:
             before = len(new)
             await self._list(new)
@@ -242,10 +255,11 @@ class ChangeFeed:
         """Add the rows after the cursor, or forget the cursor when core says
         that it cannot be followed."""
         result = await self._try_rows(new)
-        if result is not None and result.error == "cursor_ahead":
-            # A database error in core reads the same (opensrm-ja4ai).
+        if result is not None and _is_an_answer(result):
+            # A database error in core reads as one too (opensrm-ja4ai).
             result = await self._try_rows(new)
         if result is None:
+            self._failing_since = None
             return
         if result.error == "cursor_ahead":
             logger.warning("feed_cursor_ahead", **result.detail,
@@ -253,10 +267,26 @@ class ChangeFeed:
             self._after = None
         elif _is_an_answer(result):
             # As when it never could: what a list returns meanwhile must not
-            # come again from here. _list_then_follow logs it.
+            # come again from here.
+            self._log_feed_error("feed_not_served", result)
             self._after = None
         else:
             self._log_feed_error("feed_read_failed", result)
+            if self._failing_since is None:
+                self._failing_since = time.monotonic()
+
+    async def _give_up_cursor(self, new: list) -> None:
+        """List in the failing feed's place, and follow from its newest row at
+        the next read. When core does not list either, it is down: keep the
+        cursor, which will miss nothing, and try again later."""
+        all_listed = await self._list(new)
+        self._up_to_date = self._any_listed()
+        if all_listed:
+            logger.warning("feed_cursor_given_up", after=self._after,
+                           remedy="core lists its records but does not send the rows after this one: "
+                                  "listing, then following from its newest row")
+            self._after = None
+        self._failing_since = None
 
     async def _try_rows(self, new: list) -> APIResult | None:
         """``_read_rows``, or core's failure."""
@@ -292,21 +322,28 @@ class ChangeFeed:
 
     async def _list_then_follow(self, new: list) -> None:
         # Before the lists: a record stored in between is in both, not neither.
-        try:
-            result = await self._client.get_events(after=0, limit=1, records=True)
-        except Exception as exc:  # noqa: BLE001 - as in _try_rows
-            result = _no_answer(exc)
+        # With a row, since only then does a core before 5.7.0 show itself.
+        result = await self._one_row(after=0)
         if not result.ok and not _is_an_answer(result):
-            self._log_feed_error("feed_read_failed", result)
-            return
+            # That row may be one core cannot send. Past the last there is none.
+            result = await self._one_row(after=_PAST_EVERY_ROW)
         last_seq = _last_seq(result)
         if last_seq is None:
-            self._log_feed_error("feed_not_served", result)
+            answered = result.ok or _is_an_answer(result)
+            self._log_feed_error("feed_not_served" if answered else "feed_read_failed", result)
         if await self._list(new) and last_seq is not None:
             self._after = last_seq
-            self._feed_error = None
             logger.info("feed_followed", after=last_seq)
-        self._up_to_date = True
+        self._up_to_date = self._any_listed()
+
+    async def _one_row(self, after: int) -> APIResult:
+        try:
+            return await self._client.get_events(after=after, limit=1, records=True)
+        except Exception as exc:  # noqa: BLE001 - as in _try_rows
+            return _no_answer(exc)
+
+    def _any_listed(self) -> bool:
+        return any(known.listed for known in self._known.values())
 
     async def _list(self, new: list) -> bool:
         """Add the listed records not read yet; False when a list failed."""

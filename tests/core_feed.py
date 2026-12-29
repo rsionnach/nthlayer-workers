@@ -20,6 +20,10 @@ from nthlayer_common.api_client import APIResult, CoreAPIClient
 LIMIT_CAP = 1000
 
 
+class Refused(Exception):
+    """Raised in place of an answer: core's status for it."""
+
+
 class FeedCore:
     def __init__(self) -> None:
         self.records: dict[tuple[str, str], dict] = {}
@@ -89,7 +93,10 @@ class FeedCore:
         if request.method == "POST":
             return self._post(path, json.loads(request.content))
         if path == "/events":
-            return httpx.Response(200, json=await self._events(request.url.params))
+            try:
+                return httpx.Response(200, json=await self._events(request.url.params))
+            except Refused as refused:
+                return httpx.Response(refused.args[0], json={"error": "internal"})
         if path == "/verdicts":
             return httpx.Response(200, json=self._list("verdict", "type", params))
         if path == "/assessments":
