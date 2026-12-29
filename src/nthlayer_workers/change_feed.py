@@ -114,7 +114,9 @@ class ChangeFeed:
     @property
     def up_to_date(self) -> bool:
         """Whether the last read reached the end of what core holds. False when
-        core did not answer, or rows are left for the next read."""
+        core did not answer, or rows are left for the next read. A type whose
+        list failed does not make it false, or one that always fails would keep
+        respond's breaches waiting for good."""
         return self._up_to_date
 
     # -- State ---------------------------------------------------------------

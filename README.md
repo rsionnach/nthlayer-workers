@@ -56,12 +56,12 @@ Snapshots include a non-blocking 5 s NL summary generated via Instructor (`struc
 
 Multi-agent incident-response coordinator. 30 s cycle. Trigger ingestion is **situation-shaped**:
 
-- **Primary trigger:** `correlation_snapshot` assessments (with cursor `snapshot_after`).
+- **Primary trigger:** `correlation_snapshot` assessments, acted on within about a second (nthlayer-core 5.7.0 or later; at the next cycle with an older core).
 - **Fallback:** `quality_breach` verdicts older than `fallback_threshold_seconds` with no associated snapshot — used when correlate is degraded.
 
 Pipeline: `[TRIAGE] → [INVESTIGATION, COMMUNICATION] → [REMEDIATION] → [COMMUNICATION]`. Each step is an Instructor-backed agent producing a verdict; `AWAITING_APPROVAL` is the worker-mode pause point; respond reads the Bench's approve or reject from core each cycle (an approval counts only when core stamped it with the principal that made it, an operator on core 5.1.0+ with token auth; see `docs/upgrading-8.0.md`) and runs an approved action only with `RESPOND_APPROVED_ACTIONS` on (default off; see `docs/upgrading-5.0.md`, "5.4"), and counts it done only when the call succeeded and its boolean `verify_after` check passed; otherwise the incident escalates (see `docs/upgrading-7.0.md`). Per-step `asyncio.wait_for(step_timeout_seconds)`. The first incident verdict's `parent_ids` are the trigger verdict IDs — that's the cross-module lineage bridge.
 
-State (`{cursors, incidents}`) persisted to `component_state`. Terminal incidents pruned after 24 h.
+State (`{feed, breaches_waiting, incidents}`) persisted to `component_state`. Terminal incidents pruned after 24 h.
 
 ### learn
 
@@ -105,8 +105,8 @@ nthlayer-workers -V
 
 Every module is a `WorkerModule` Protocol implementation: `name`, `restore_state`, `process_cycle`, `get_state`. `ModuleRunner` orchestrates:
 
-1. Each module waits for its lease in core, then loads its cursor / dedup / hysteresis from `GET /component-state/{name}`. If the lease is lost, the cycle is cancelled and a new instance starts again from here.
-2. Each module then runs in its own task: `process_cycle()` whenever its interval has elapsed, whatever the others are doing. Output is submitted to core as verdicts (CloudEvents-wrapped) or assessments.
+1. Each module waits for its lease in core, then loads its feed position / dedup / hysteresis from `GET /component-state/{name}`. If the lease is lost, the cycle is cancelled and a new instance starts again from here.
+2. Each module then runs in its own task: `process_cycle()` whenever its interval has elapsed, whatever the others are doing. `correlate.session`, `respond` and `learn.retrospective` read what is new from core's change feed (`GET /events`, nthlayer-core 5.7.0; an older core is listed at each cycle, see `docs/upgrading-9.0.md`, "9.1"), and a snapshot or an approval runs `respond` at once. Output is submitted to core as verdicts (CloudEvents-wrapped) or assessments.
 3. After each cycle: `put_component_state(name, get_state())` — state survives restart.
 4. Heartbeat emitted to core when a module's cycle ended, its `restore_state` raised or its lease changed hands, at most one a second, and every 10 seconds otherwise. It carries each module's status: restored, restore failed, last success, last failure, consecutive failures, `lease_held` and `lease_holder`, and `running_since` for a cycle in progress. A hung module does not stop the heartbeat: look for an old `running_since`.
 5. SIGTERM/SIGINT → graceful shutdown → final state persist, leases released, heartbeat.
