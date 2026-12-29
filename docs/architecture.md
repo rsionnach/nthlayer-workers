@@ -150,8 +150,8 @@ learn.outcome does not: its sweeps go by age, and page through everything.
   leads to its records, so it is kept for `MAX_LIST_SPAN_SECONDS` (3600), and
   for as long as core lists nothing at all. A type whose list fails that long is
   followed unlisted, from the feed's end when the wait began. With no feed to
-  follow (an older core), a type whose list has failed for `SHORT_LIST_SECONDS`
-  (900) is cut to the newest 100 from that long back (`feed_list_shortened`).
+  follow (an older core), a type whose list core has answered with a 500 for
+  `SHORT_LIST_SECONDS` (900) is cut to the newest 100 from that long back (`feed_list_shortened`).
 - A core before 5.7.0 is listed at every read (`feed_not_served`, once), and
   so is one whose feed keeps failing: the newest 1000 of each type, 100 on a
   first run.

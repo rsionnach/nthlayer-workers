@@ -13,8 +13,8 @@ One record that core cannot send may fail every feed page, or every list, that
 holds it. So neither waits for the other longer than ``PATIENCE_SECONDS``: a feed
 that fails that long is listed, then followed from its newest row, and a type
 whose list fails that long is followed unlisted. Its list is still tried. With no
-feed to follow, one that has failed for ``SHORT_LIST_SECONDS`` is cut to the
-records since then.
+feed to follow, one that core has answered with a 500 for ``SHORT_LIST_SECONDS``
+is cut to the records since then.
 
 A core that does not serve the feed with its records (before 5.7.0) is listed
 at every read.
@@ -54,7 +54,7 @@ PATIENCE_SECONDS = 30.0
 # How far back the ids of a type are kept while its list keeps failing, and how
 # long a failing feed's cursor is kept for the sake of such a type.
 MAX_LIST_SPAN_SECONDS = 3600.0
-# How long a type may go unread, its list failing and no feed to follow, before
+# How long a type may go unread, its list a 500 and no feed to follow, before
 # only the newest FIRST_LIST_LIMIT of its records this recent are listed.
 SHORT_LIST_SECONDS = 900.0
 
@@ -111,7 +111,7 @@ class _Known:
     # these may come.
     latest: datetime | None = None  # newest created_at read
     listed: bool = False  # by the last list, if since the last settle()
-    unlisted_since: float | None = None  # time.monotonic(); its whole list fails
+    unlisted_since: float | None = None  # time.monotonic(); its whole list is a 500
     shortened: bool = False  # and that was logged
 
 
@@ -380,8 +380,9 @@ class ChangeFeed:
         found: list[tuple[RecordType, dict]] = []
         for record_type, known in self._known.items():
             limit = FIRST_LIST_LIMIT if known.list_from is None else PAGE_LIMIT
-            records = await self._newest(record_type, limit, known.list_from)
-            if records is not None:
+            records, status = await self._newest(record_type, limit, known.list_from)
+            if status != 500:
+                # Listed, or core is out of reach and may have all of them.
                 known.unlisted_since, known.shortened = None, False
             elif known.unlisted_since is None:
                 known.unlisted_since = time.monotonic()
@@ -417,7 +418,7 @@ class ChangeFeed:
         """The newest records of a type whose whole list fails, from the last
         SHORT_LIST_SECONDS only, so without an older one core cannot send."""
         start = earlier(datetime.now(UTC), seconds=SHORT_LIST_SECONDS)
-        records = await self._newest(record_type, limit, max(known.list_from or start, start))
+        records, _ = await self._newest(record_type, limit, max(known.list_from or start, start))
         if records is None:
             return None
         known.list_from = known.list_from or start  # the older ones are not new
@@ -429,9 +430,9 @@ class ChangeFeed:
         return records
 
     async def _newest(self, record_type: RecordType, limit: int,
-                      list_from: datetime | None) -> list[dict] | None:
-        """The newest records of a type, or None. Those from before
-        ``list_from`` may be among them."""
+                      list_from: datetime | None) -> tuple[list[dict] | None, int]:
+        """The newest records of a type, or None; and core's status. Those from
+        before ``list_from`` may be among them."""
         if record_type.kind == "verdict":
             # So that an old one core cannot send does not fail every list.
             start = list_from and list_from.isoformat()
@@ -443,8 +444,8 @@ class ChangeFeed:
         if not result.ok or not isinstance(result.data, list | None):
             logger.warning("feed_list_failed", type=str(record_type),
                            status_code=result.status_code, error=result.error)
-            return None
-        return [record for record in result.data or [] if isinstance(record, dict)]
+            return None, result.status_code
+        return [record for record in result.data or [] if isinstance(record, dict)], 200
 
     def _take(self, record_type: RecordType | None, record: Any, seq: int | None,
               new: list) -> None:

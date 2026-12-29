@@ -522,13 +522,34 @@ async def test_a_connection_core_closed_does_not_fail_the_next_request(core, mon
 async def test_a_shortened_list_that_fails_as_well_passes_nothing_over(core, clock):
     core.serves_records = False
     core.verdict("v", _ago(3 * SHORT_LIST_SECONDS))
-    core.fail["/verdicts"] = 503
+    core.fail["/verdicts"] = 500
     feed = _feed(core)
     for _ in range(3):
         assert await _ids(feed) == []
         clock.now += SHORT_LIST_SECONDS
     core.fail.clear()
     assert await _ids(feed) == ["v"]
+
+
+@pytest.mark.parametrize("status", [0, 429, 503])
+async def test_an_outage_does_not_shorten_a_list(core, clock, status):
+    core.serves_records = False
+    feed = _feed(core)
+    await _ids(feed)
+    core.fail["/verdicts"] = 500  # a moment of this before it says nothing
+    await _ids(feed)
+    core.fail["/verdicts"] = status
+    core.verdict("v", _ago(2 * SHORT_LIST_SECONDS))
+    core.verdict("w", _ago(9))
+    for _ in range(3):
+        clock.now += SHORT_LIST_SECONDS
+        assert await _ids(feed) == []
+    asked = core.count("/verdicts")
+    core.fail["/verdicts"] = 500
+    assert await _ids(feed) == []
+    assert core.count("/verdicts") == asked + 1  # the wait begins only now
+    core.fail.clear()
+    assert await _ids(feed) == ["v", "w"]
 
 
 async def test_the_pages_read_before_a_failure_are_kept(core):
