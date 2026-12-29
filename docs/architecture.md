@@ -143,10 +143,13 @@ learn.outcome does not: its sweeps go by age, and page through everything.
   and follows again (`feed_cursor_ahead`). Whatever answer would drop the
   cursor is confirmed by a second read, since a database error in core can read
   as one (opensrm-ja4ai).
-- When the feed has failed for `FEED_PATIENCE_SECONDS` (30) and core's lists
-  answer, the reader lists, then follows from the newest row
-  (`feed_cursor_given_up`): one record core cannot send fails every page that
-  holds it. If core does not list either, it is down and the cursor is kept.
+- One record core cannot send may fail every feed page, or every list, that
+  holds it, so neither waits for the other longer than `PATIENCE_SECONDS` (30).
+  A feed that fails that long is listed, then followed from its newest row
+  (`feed_cursor_given_up`). If a type is not listed either, only the cursor
+  leads to its records, so it is kept for `MAX_LIST_SPAN_SECONDS` (3600), and
+  for as long as core lists nothing at all. A type whose list fails that long is
+  followed unlisted, from the feed's end when the wait began.
 - A core before 5.7.0 is listed at every read (`feed_not_served`, once), and
   so is one whose feed keeps failing: the newest 1000 of each type, 100 on a
   first run.

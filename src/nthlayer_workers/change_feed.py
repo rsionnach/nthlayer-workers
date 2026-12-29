@@ -9,9 +9,10 @@ that seq, which misses nothing however large a burst. It lists again every
 restored store wrote under numbers already passed. A record read either way is
 known by its id.
 
-A core whose lists answer while the feed does not, for ``FEED_PATIENCE_SECONDS``,
-is listed and then followed from its newest row: one record that it cannot send
-would otherwise hold back every record after it.
+One record that core cannot send may fail every feed page, or every list, that
+holds it. So neither waits for the other longer than ``PATIENCE_SECONDS``: a feed
+that fails that long is listed, then followed from its newest row, and a type
+whose list fails that long is followed unlisted. Its list is still tried.
 
 A core that does not serve the feed with its records (before 5.7.0) is listed
 at every read.
@@ -45,9 +46,11 @@ LATE_SECONDS = 180.0
 RESYNC_SECONDS = 300.0
 # How soon to list again when a list failed.
 LIST_RETRY_SECONDS = 30.0
-# How long the feed may fail before core's lists are tried in its place.
-FEED_PATIENCE_SECONDS = 30.0
-# How far back the ids of a type are kept while its list keeps failing.
+# How long the feed may fail before core's lists are tried in its place, and a
+# list before the feed is followed without it.
+PATIENCE_SECONDS = 30.0
+# How far back the ids of a type are kept while its list keeps failing, and how
+# long a failing feed's cursor is kept for the sake of such a type.
 MAX_LIST_SPAN_SECONDS = 3600.0
 
 # Rows in one feed page and records in one list: core's LIMIT_CAP.
@@ -102,7 +105,7 @@ class _Known:
     # Of its own type: records of another say nothing about how late one of
     # these may come.
     latest: datetime | None = None  # newest created_at read
-    listed: bool = False  # since the last settle()
+    listed: bool = False  # by the last list, if since the last settle()
 
 
 class ChangeFeed:
@@ -124,8 +127,13 @@ class ChangeFeed:
         self._list_due_at = 0.0  # time.monotonic()
         self._up_to_date = False
         self._feed_error: str | None = None  # logged once until it changes
-        # time.monotonic() since when the rows after the cursor cannot be read.
+        # Times of time.monotonic(): since when the rows after the cursor cannot
+        # be read, and the last time core was listed.
         self._failing_since: float | None = None
+        self._listed_at = 0.0
+        # With no cursor and a list that fails: the feed's end when that began,
+        # and the time.
+        self._start: tuple[int, float] | None = None
 
     @property
     def up_to_date(self) -> bool:
@@ -189,9 +197,9 @@ class ChangeFeed:
         reads = {rid: read for known in self._known.values() for rid, read in known.read.items()
                  if rid in self._unfinished}
         self._saved_after = self._after
-        if self._after is None:
+        if self._after is None and self._start is None:
             self._rows_to_come.clear()
-        else:
+        if self._after is not None:
             seqs = [read.seq for read in reads.values() if read.seq is not None]
             self._saved_after = min([self._after, *(seq - 1 for seq in seqs)])
         for known in self._known.values():
@@ -229,8 +237,8 @@ class ChangeFeed:
         if self._after is None:
             await self._list_then_follow(new)
         elif self._failing_since is not None:
-            if time.monotonic() - self._failing_since >= FEED_PATIENCE_SECONDS:
-                await self._give_up_cursor(new)
+            if time.monotonic() - max(self._failing_since, self._listed_at) >= PATIENCE_SECONDS:
+                await self._list_for_the_feed(new, self._failing_since)
         elif self._up_to_date and time.monotonic() >= self._list_due_at:
             before = len(new)
             await self._list(new)
@@ -276,19 +284,18 @@ class ChangeFeed:
             if self._failing_since is None or self._after != start:
                 self._failing_since = time.monotonic()
 
-    async def _give_up_cursor(self, new: list) -> None:
-        """List in the failing feed's place, and follow from its newest row at
-        the next read. When core lists nothing either, it is down: keep the
-        cursor, which will miss nothing, and try again later. A type that alone
-        is not listed keeps the time to list it from."""
+    async def _list_for_the_feed(self, new: list, failing_since: float) -> None:
+        """List in the failing feed's place. With every type listed, the next
+        read follows from the feed's newest row. A type that is not has only the
+        cursor, so that is kept a while; and when core lists nothing it is down."""
         await self._list(new)
         self._up_to_date = self._any_listed()
-        if self._up_to_date:
+        if self._all_listed() or (
+                self._up_to_date and time.monotonic() - failing_since >= MAX_LIST_SPAN_SECONDS):
             logger.warning("feed_cursor_given_up", after=self._after,
                            remedy="core lists its records but does not send the rows after this one: "
                                   "listing, then following from its newest row")
             self._after = None
-        self._failing_since = None
 
     async def _try_rows(self, new: list) -> APIResult | None:
         """``_read_rows``, or core's failure."""
@@ -335,10 +342,21 @@ class ChangeFeed:
         if last_seq is None:
             answered = result.ok or _is_an_answer(result)
             self._log_feed_error("feed_not_served" if answered else "feed_read_failed", result)
-        if await self._list(new) and last_seq is not None:
-            self._after = last_seq
-            logger.info("feed_followed", after=last_seq)
+        await self._list(new)
         self._up_to_date = self._any_listed()
+        now = time.monotonic()
+        if last_seq is None:
+            if self._start and now - self._start[1] >= MAX_LIST_SPAN_SECONDS:
+                self._start = None
+            return
+        if not self._all_listed():
+            # Its list may answer soon, and has what is behind the feed's end.
+            self._start = self._start or (last_seq, now)
+            last_seq, since = self._start
+            if now - since < PATIENCE_SECONDS:
+                return
+        self._after, self._start, self._failing_since = last_seq, None, None
+        logger.info("feed_followed", after=last_seq)
 
     async def _one_row(self, after: int) -> APIResult:
         try:
@@ -349,17 +367,18 @@ class ChangeFeed:
     def _any_listed(self) -> bool:
         return any(known.listed for known in self._known.values())
 
-    async def _list(self, new: list) -> bool:
-        """Add the listed records not read yet; False when a list failed."""
+    def _all_listed(self) -> bool:
+        return all(known.listed for known in self._known.values())
+
+    async def _list(self, new: list) -> None:
+        """Add the listed records not read yet."""
         found: list[tuple[RecordType, dict]] = []
-        all_listed = True
         for record_type, known in self._known.items():
             limit = FIRST_LIST_LIMIT if known.list_from is None else PAGE_LIMIT
-            records = await self._newest(record_type, limit)
+            records = await self._newest(record_type, limit, known.list_from)
+            known.listed = records is not None
             if records is None:
-                all_listed = False
                 continue
-            known.listed = True
             times = [_instant(r.get("created_at")) for r in records]
             for record, at in zip(records, times, strict=True):
                 if known.list_from is None or (at is not None and at > known.list_from):
@@ -372,20 +391,26 @@ class ChangeFeed:
             elif len(records) == limit and all(at is not None and at > known.list_from for at in times):
                 logger.warning("feed_list_truncated", type=str(record_type), limit=limit,
                                list_from=known.list_from.isoformat(), following=self._after is not None)
-        self._list_due_at = time.monotonic() + (
-            RESYNC_SECONDS if all_listed else LIST_RETRY_SECONDS)
+        self._listed_at = time.monotonic()
+        self._list_due_at = self._listed_at + (
+            RESYNC_SECONDS if self._all_listed() else LIST_RETRY_SECONDS)
         # Oldest first within a type; the types stay in their order.
         order = list(self._known)
         found.sort(key=lambda f: (order.index(f[0]), _instant(f[1].get("created_at"))
                                   or datetime.max.replace(tzinfo=UTC)))
         new += found
-        return all_listed
 
-    async def _newest(self, record_type: RecordType, limit: int) -> list[dict] | None:
-        """The newest records of a type, or None."""
+    async def _newest(self, record_type: RecordType, limit: int,
+                      list_from: datetime | None) -> list[dict] | None:
+        """The newest records of a type, or None. Those from before
+        ``list_from`` may be among them."""
         try:
             if record_type.kind == "verdict":
-                result = await self._client.get_verdicts(verdict_type=record_type.name, limit=limit)
+                # So that an old one core cannot send does not fail every list.
+                # Core compares text: a day covers any UTC offset.
+                start = list_from and earlier(list_from, days=1).isoformat()
+                result = await self._client.get_verdicts(
+                    verdict_type=record_type.name, limit=limit, created_after=start)
             else:
                 result = await self._client.get_assessments(kind=record_type.name, limit=limit)
         except Exception as exc:  # noqa: BLE001 - as in _try_rows

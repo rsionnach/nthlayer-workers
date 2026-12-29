@@ -49,8 +49,8 @@ list the newest 1000 records of each type at every cycle and log
 - **If core's store is replaced** by an older backup, the modules log
   `feed_cursor_ahead` and go on from what it holds.
 - **`feed_cursor_given_up`** means core listed its records but failed to send
-  the feed for 30 seconds. The modules list the newest 1000 of each type and
-  follow from there.
+  the feed for 30 seconds (an hour, when it did not list one of the types
+  either). The modules list the newest 1000 of each type and follow from there.
 - **`feed_backlog`** means more than 10,000 rows were waiting. The rest are
   read in the next cycles.
 - **Renamed:** the log event `correlate_cursor_timestamps_unparseable` is now

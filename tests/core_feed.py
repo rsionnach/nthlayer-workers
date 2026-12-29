@@ -31,6 +31,9 @@ class FeedCore:
         self.last_seq = 0
         self.serves_records = True  # false: a core before 5.7.0
         self.fail: dict[str, int] = {}  # path or type -> status, 0 is no connection
+        # Ids of records with a NaN or a lone surrogate, which core takes: a list
+        # that holds one is a 500, and its row in the feed has no record.
+        self.unsendable: set[str] = set()
         self.requests: list[tuple[str, dict]] = []
 
     # -- writes --
@@ -97,10 +100,12 @@ class FeedCore:
                 return httpx.Response(200, json=await self._events(request.url.params))
             except Refused as refused:
                 return httpx.Response(refused.args[0], json={"error": "internal"})
-        if path == "/verdicts":
-            return httpx.Response(200, json=self._list("verdict", "type", params))
-        if path == "/assessments":
-            return httpx.Response(200, json=self._list("assessment", "kind", params))
+        if path in ("/verdicts", "/assessments"):
+            found = (self._list("verdict", "type", params) if path == "/verdicts"
+                     else self._list("assessment", "kind", params))
+            if any(record["id"] in self.unsendable for record in found):
+                return httpx.Response(500, text="Internal Server Error")
+            return httpx.Response(200, json=found)
         if path == "/changes":
             return httpx.Response(200, json={"changes": [], "truncated": False, "next_offset": None})
         return httpx.Response(404, json={"error": "not_found"})
@@ -128,13 +133,16 @@ class FeedCore:
                 break
             await asyncio.sleep(0.005)
         if self.serves_records and params.get("include") == "record":
-            page = [{**row, "record": self.records.get((row["kind"], row["id"]))} for row in page]
+            page = [{**row, "record": None if row["id"] in self.unsendable
+                     else self.records.get((row["kind"], row["id"]))} for row in page]
         return {"events": page, "next": page[-1]["seq"] if page else after,
                 "last_seq": self.last_seq}
 
     def _list(self, kind: str, type_field: str, params: dict) -> list[dict]:
         found = [r for (k, _), r in self.records.items()
-                 if k == kind and r.get(type_field) == params.get(type_field, r.get(type_field))]
+                 if k == kind and r.get(type_field) == params.get(type_field, r.get(type_field))
+                 # As core does: only verdicts have the filter.
+                 and (kind != "verdict" or r["created_at"] >= params.get("created_after", ""))]
         found.sort(key=lambda r: (r["created_at"], r["id"]), reverse=True)
         return found[: min(int(params["limit"]), LIMIT_CAP)]
 

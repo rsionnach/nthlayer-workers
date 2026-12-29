@@ -15,10 +15,10 @@ from structlog.testing import capture_logs
 
 from nthlayer_workers import change_feed
 from nthlayer_workers.change_feed import (
-    FEED_PATIENCE_SECONDS,
     LATE_SECONDS,
     LIST_RETRY_SECONDS,
     MAX_LIST_SPAN_SECONDS,
+    PATIENCE_SECONDS,
     QUALITY_BREACH,
     RESYNC_SECONDS,
     SLO_STATUS,
@@ -163,8 +163,8 @@ async def test_a_record_stored_while_the_first_lists_are_read_is_read_once(core)
     feed = _feed(core)
     list_newest = feed._newest
 
-    async def newest(record_type, limit):
-        records = await list_newest(record_type, limit)
+    async def newest(record_type, *args):
+        records = await list_newest(record_type, *args)
         if record_type == QUALITY_BREACH:
             core.verdict("meanwhile", _ago(1))  # after its own list
             core.assessment("listed", _ago(1))  # before its own
@@ -552,7 +552,7 @@ async def test_a_page_core_can_never_send_holds_nothing_back_for_long(core, cloc
     _hold_back_a_page(core, "deep")
     core.verdict("v", _ago(8))
     assert await _ids(feed) == []
-    clock.now += FEED_PATIENCE_SECONDS - 1
+    clock.now += PATIENCE_SECONDS - 1
     assert await _ids(feed) == []
     assert not feed.up_to_date
     clock.now += 1
@@ -574,7 +574,7 @@ async def test_a_feed_that_always_fails_is_listed_in_its_place(core, clock):
     core.fail["/events"] = 500
     core.verdict("v", _ago(9))
     assert await _ids(feed) == []
-    clock.now += FEED_PATIENCE_SECONDS
+    clock.now += PATIENCE_SECONDS
     assert await _ids(feed) == ["v"]
     for n in range(3):
         core.verdict(f"w{n}", _ago(8 - n))
@@ -593,8 +593,10 @@ async def test_a_core_that_is_down_keeps_its_place_in_the_feed(core, clock):
     for _ in range(5):
         assert await _ids(feed) == []
         assert not feed.up_to_date
-        clock.now += FEED_PATIENCE_SECONDS
-    assert core.count("/verdicts") == 1 + 2  # tried again every other read, as time passes
+        clock.now += PATIENCE_SECONDS
+    assert core.count("/verdicts") == 1 + 4  # each time that long has passed
+    clock.now += 2 * MAX_LIST_SPAN_SECONDS
+    assert await _ids(feed) == []
     core.fail.clear()
     for n in range(1500):
         core.verdict(f"v{n}", _ago(5))
@@ -610,7 +612,7 @@ async def test_failures_with_a_good_read_between_are_not_one_long_one(core, cloc
         assert await _ids(feed) == []
         core.fail.clear()
         assert await _ids(feed) == []
-        clock.now += FEED_PATIENCE_SECONDS
+        clock.now += PATIENCE_SECONDS
     assert core.count("/verdicts") == listed
 
 
@@ -623,7 +625,7 @@ async def test_one_type_that_cannot_be_listed_does_not_hold_back_the_other(
     core.verdict("v", _ago(9))
     core.assessment("a", _ago(8))
     assert await _ids(feed) == []
-    clock.now += FEED_PATIENCE_SECONDS
+    clock.now += PATIENCE_SECONDS
     assert await _ids(feed) == [listed]
     assert feed.up_to_date
     core.fail.clear()
@@ -668,7 +670,7 @@ async def test_a_feed_that_moves_on_between_failures_is_not_given_up(core, clock
     read = []
     for _ in range(6):
         read += await _ids(feed)
-        clock.now += FEED_PATIENCE_SECONDS / 2
+        clock.now += PATIENCE_SECONDS / 2
     assert len(read) == 12_000
 
 
@@ -679,7 +681,7 @@ async def test_what_is_kept_stays_small_while_the_feed_and_a_list_fail(core, clo
     for n in range(300):
         core.assessment(f"a{n}", _ago(9000 - 30 * n))
         await _ids(feed)
-        clock.now += FEED_PATIENCE_SECONDS
+        clock.now += PATIENCE_SECONDS
     assert len(feed.state()["types"][str(SLO_STATUS)]["read"]) < 10
 
 
@@ -717,8 +719,8 @@ async def test_a_page_core_answers_wrongly_is_logged_though_the_next_is_right(co
     assert _events_logged(logs).count("feed_not_served") == 1
 
 
-async def test_the_feed_is_followed_only_once_every_type_was_listed(core):
-    # Following would pass the records of the one that was not.
+async def test_a_list_that_fails_for_a_moment_is_waited_for(core, clock):
+    # Following would pass the records of the type that was not listed.
     core.verdict("v", _ago(9))
     core.assessment("a", _ago(8))
     core.fail["slo_status"] = 500
@@ -726,10 +728,154 @@ async def test_the_feed_is_followed_only_once_every_type_was_listed(core):
     assert await _ids(feed) == ["v"]
     assert feed.up_to_date
     core.verdict("w", _ago(7))
+    clock.now += PATIENCE_SECONDS - 1
     assert await _ids(feed) == ["w"]
     del core.fail["slo_status"]
+    clock.now += 1
     assert await _ids(feed) == ["a"]
     assert feed.state()["after"] == 3
+
+
+@pytest.mark.parametrize("start", ["first", "upgraded", "replaced", "given_up"])
+async def test_a_type_core_can_never_list_is_followed_all_the_same(core, clock, start):
+    for n in range(9):
+        core.verdict(f"other{n}", _ago(2000), "autonomy_change")
+    core.assessment("nan", _ago(1000))
+    feed = _feed(core)
+    if start in ("replaced", "given_up"):
+        await _ids(feed)
+    core.unsendable.add("nan")
+    if start == "upgraded":
+        feed.start_from(SLO_STATUS, _ago(500))
+    elif start == "replaced":
+        core.restore_backup(0)
+        core.assessment("nan", _ago(1000))
+    elif start == "given_up":
+        core.fail["/events"] = 500
+        for _ in range(int(MAX_LIST_SPAN_SECONDS / PATIENCE_SECONDS) + 1):
+            await _ids(feed)
+            clock.now += PATIENCE_SECONDS
+        core.fail.clear()
+        assert feed.state()["after"] is None
+    read = []
+    for n in range(8):  # the first ones while it waits for the list
+        core.assessment(f"a{n}", _ago(9 - n))
+        core.verdict(f"v{n}", _ago(9 - n))
+        read += await _ids(feed)
+        clock.now += PATIENCE_SECONDS / 3
+    # What was there before the first read has only the list.
+    assert sorted(read) == sorted(f"{x}{n}" for x in "av" for n in range(8) if (x, n) != ("a", 0))
+    assert feed.state()["after"] == core.last_seq
+    core.unsendable.clear()
+    clock.now += RESYNC_SECONDS
+    assert "a0" in await _ids(feed)
+    assert await _ids(feed) == []
+
+
+async def test_the_wait_for_a_list_starts_where_it_began_though_the_feed_fails_too(core, clock):
+    core.fail["slo_status"] = 500
+    core.verdict("v", _ago(9))
+    feed = _feed(core)
+    assert await _ids(feed) == ["v"]
+    core.assessment("a", _ago(8))
+    core.fail["/events"] = 500
+    clock.now += PATIENCE_SECONDS
+    assert await _ids(feed) == []
+    del core.fail["/events"]
+    assert await _ids(feed) == []
+    assert await _ids(feed) == ["a"]
+
+
+async def test_what_was_listed_during_the_wait_does_not_come_again_from_the_feed(core, clock):
+    core.fail["slo_status"] = 500
+    feed = _feed(core)
+    core.verdict("v", _ago(1000))
+    await _ids(feed)
+    core.verdict("late", _ago(900))
+    assert await _ids(feed) == ["late"]
+    core.verdict("new", _ago(5))  # so far ahead that no list reaches the late one
+    assert await _ids(feed) == ["new"]
+    clock.now += PATIENCE_SECONDS
+    assert await _ids(feed) == []
+    assert feed.state()["after"] == 1
+    assert await _ids(feed) == []
+    assert feed.state()["after"] == 3
+
+
+async def test_what_is_unfinished_comes_again_though_the_cursor_was_given_up(core, clock):
+    feed = _feed(core)
+    await _ids(feed)
+    core.verdict("open", _ago(9))
+    await _ids(feed, ["open"])
+    core.fail["/events"] = 500
+    await _ids(feed, ["open"])
+    clock.now += PATIENCE_SECONDS
+    await _ids(feed, ["open"])
+    assert feed.state()["after"] is None
+    core.fail.clear()
+    assert await _ids(_restarted(feed, core)) == ["open"]
+
+
+async def test_a_wait_for_a_list_ends_however_long_the_interval(core, clock):
+    core.fail["slo_status"] = 500
+    feed = _feed(core)
+    await _ids(feed)
+    core.assessment("a", _ago(8))
+    clock.now += 2 * MAX_LIST_SPAN_SECONDS
+    await _ids(feed)
+    assert await _ids(feed) == ["a"]
+
+
+async def test_what_is_kept_stays_small_while_it_waits_for_a_list_and_the_feed(core, clock):
+    core.fail["slo_status"] = 500
+    feed = _feed(core)
+    await _ids(feed)
+    core.fail["/events"] = 500
+    for n in range(300):
+        core.verdict(f"v{n}", _ago(9000 - 30 * n))
+        await _ids(feed)
+        clock.now += PATIENCE_SECONDS
+    assert len(feed.state()["types"][str(QUALITY_BREACH)]["read"]) < 10
+
+
+async def test_an_outage_with_a_type_core_cannot_list_loses_nothing(core, clock):
+    feed = _feed(core)
+    await _ids(feed)
+    core.assessment("nan", _ago(1000))
+    core.unsendable.add("nan")
+    await _ids(feed)
+    core.fail["/events"] = 500
+    read = []
+    for n in range(20):
+        core.assessment(f"a{n}", _ago(100 - n))
+        core.verdict(f"v{n}", _ago(100 - n))
+        read += await _ids(feed)
+        clock.now += PATIENCE_SECONDS
+    assert read == [f"v{n}" for n in range(20)]
+    core.fail.clear()
+    assert await _ids(feed) == [f"a{n}" for n in range(20)]
+
+
+async def test_an_old_verdict_core_cannot_send_does_not_fail_the_lists_after_it(core):
+    core.serves_records = False
+    core.verdict("nan", _ago(3 * 86400))
+    core.unsendable.add("nan")
+    feed = _feed(core)
+    feed.start_from(QUALITY_BREACH, _ago(3600))
+    # The fake compares the text as sent, and this one is later than it looks.
+    five_minutes_ago = datetime.now(UTC) - timedelta(minutes=5)
+    core.verdict("behind", five_minutes_ago.astimezone(timezone(timedelta(hours=-12))).isoformat())
+    assert await _ids(feed) == ["behind"]
+
+
+async def test_a_list_from_a_cycle_that_did_not_settle_is_not_the_last_one(core):
+    feed = _feed(core)
+    core.fail["/events"] = 500
+    await feed.read()  # both listed, and no settle
+    core.fail = {"slo_status": 500}
+    await feed.read()
+    feed.settle()
+    assert feed.state()["after"] is None
 
 
 # -- a core that cannot serve the feed ---------------------------------------
