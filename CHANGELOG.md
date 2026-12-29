@@ -6,6 +6,20 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [9.1.0](https://github.com/rsionnach/nthlayer-workers/compare/v9.0.0...v9.1.0) (2026-12-29)
+
+
+### Features
+
+* a change-feed reader that lists, then follows (opensrm-ace3) ([8d2d9cb](https://github.com/rsionnach/nthlayer-workers/commit/8d2d9cbd893240fd3763eb72cc72172be971eebd))
+* a module can be woken by a change (opensrm-iibu) ([9535575](https://github.com/rsionnach/nthlayer-workers/commit/9535575022c1ce711fd68a59ea72edb8ff1a1078))
+* correlate, respond, learn read the change feed (opensrm-iibu) ([aaddaf0](https://github.com/rsionnach/nthlayer-workers/commit/aaddaf006c3682109cf42a1267b720f0f63dcc07))
+
+
+### Documentation
+
+* the change feed, and upgrading to 9.1 (opensrm-iibu) ([16b2713](https://github.com/rsionnach/nthlayer-workers/commit/16b27135a311e1d02aa5e358caa6e989229f5eb1))
+
 ## [9.0.0](https://github.com/rsionnach/nthlayer-workers/compare/v8.2.0...v9.0.0) (2026-12-28)
 
 
