@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
@@ -64,6 +64,47 @@ async def test_a_snapshot_stored_after_a_later_one_opens_its_incident(core):
     _snapshot(core, "csn-late", ["vrd-2"], seconds_ago=600)
     await module._ingest_triggers()
     assert _triggers(module) == [["csn-later", "vrd-1"], ["csn-late", "vrd-2"]]
+
+
+async def test_a_snapshot_stored_between_the_two_first_lists_covers_its_breaches(core):
+    listed, lists = core._list, []
+
+    def then_store(*args):
+        found = listed(*args)
+        lists.append(args)
+        if len(lists) == 1:
+            core.verdict("vrd-1", _ago(100))  # older than the fallback waits
+            core.verdict("vrd-2", _ago(100))
+            _snapshot(core, "csn", ["vrd-1", "vrd-2"])
+        return found
+
+    core._list = then_store
+    module = _module(core)
+    for _ in range(3):
+        await module._ingest_triggers()
+    (triggers,) = _triggers(module)
+    assert triggers[0] == "csn" and set(triggers) == {"csn", "vrd-1", "vrd-2"}
+
+
+async def test_a_breach_is_as_old_as_its_time_says_whatever_the_utc_offset(core):
+    module = _module(core)
+    for vid, seconds, offset in (("due", 100, 5), ("new", 10, -5)):
+        at = datetime.now(UTC) - timedelta(seconds=seconds)
+        core.verdict(vid, at.astimezone(timezone(timedelta(hours=offset))).isoformat())
+    await module._ingest_triggers()
+    assert _triggers(module) == [["due"]]
+
+
+async def test_a_snapshot_takes_every_breach_it_names_out_of_waiting(core):
+    module = _module(core)
+    await module._ingest_triggers()
+    for n in range(3):
+        core.verdict(f"vrd-{n}", _ago(1))
+    await module._ingest_triggers()
+    assert len(module._breaches_waiting) == 3
+    _snapshot(core, "csn", ["vrd-0", "vrd-1", "vrd-2"])
+    await module._ingest_triggers()
+    assert module._breaches_waiting == {}
 
 
 async def test_a_breach_waits_for_its_snapshot_then_opens_an_incident_of_its_own(core):

@@ -438,6 +438,7 @@ async def test_a_breach_time_core_keeps_as_it_came_is_read_once(fake_client, con
         return_value=_ok_result([_breach(breach_id="vrd-1", created_at=created_at)]))
     module = RespondModule(client=fake_client, config=config)
     await module._ingest_triggers()
+    assert [i.trigger_verdict_ids for i in module._incidents.values()] == [["vrd-1"]]
     module._incidents.clear()  # pruned
     await module._ingest_triggers()
     assert module._incidents == {}

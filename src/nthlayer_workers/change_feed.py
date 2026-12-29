@@ -120,8 +120,9 @@ class ChangeFeed:
 
     def __init__(self, client: CoreAPIClient, types: Iterable[RecordType]) -> None:
         self._client = client
-        # Listed in this order: name a type before those derived from it, so
-        # that a list never holds a derived record without its source.
+        # Listed in this order: name a type before those derived from it. When
+        # both are stored between the two lists, the derived record comes first
+        # and its source later, never a source that seems to have led to nothing.
         self._known = {record_type: _Known() for record_type in types}
         # The last feed row read. None: list, then follow from last_seq.
         self._after: int | None = None

@@ -385,6 +385,18 @@ class TestRetrospectiveCycle:
         await module.process_cycle()
         assert list((await module.get_state())["pending"]) == ["csn-1"]
 
+    async def test_each_snapshot_core_has_a_retrospective_for_is_left_out(self):
+        core = FeedCore()
+        now = datetime.now(UTC).isoformat()
+        for n in range(4):
+            core.assessment(f"csn-{n}", now, "correlation_snapshot", data={})
+        for n, data in enumerate(({"correlation_snapshot_id": "csn-0"}, None,
+                                  {"correlation_snapshot_id": "csn-2"})):
+            core.assessment(f"rtr-{n}", now, "retrospective", data=data)
+        module = LearnRetrospectiveModule(client=core.client())
+        await module.process_cycle()
+        assert set(module._pending) == {"csn-1", "csn-3"}
+
     def test_it_is_not_woken_by_the_feed(self):
         # Its incident has to go quiet first: a new row never makes one due.
         assert not hasattr(LearnRetrospectiveModule(client=AsyncMock()), "wait_for_change")

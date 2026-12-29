@@ -127,7 +127,9 @@ class FeedCore:
             return httpx.Response(201, json={"id": body["id"]})
         assert path == "/assessments", path
         record = body.get("data", body)
-        if ("assessment", record["id"]) in self.records:
+        if (stored := self.records.get(("assessment", record["id"]))) is not None:
+            if stored == record:
+                return httpx.Response(200, json={"id": record["id"], "duplicate": True})
             return httpx.Response(409, json={"error": "conflict"})
         self._store("assessment", record)
         return httpx.Response(201, json={"id": record["id"]})
