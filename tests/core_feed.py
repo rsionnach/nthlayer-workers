@@ -20,6 +20,17 @@ from nthlayer_common.api_client import APIResult, CoreAPIClient
 LIMIT_CAP = 1000
 
 
+def _time_key(at: str) -> str:
+    """Core's own (store.py): the UTC text it stores and compares; a time that
+    does not parse is kept as it is."""
+    try:
+        parsed = datetime.fromisoformat(at)
+        parsed = parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC).isoformat(timespec="microseconds")
+    except (ValueError, OverflowError):
+        return at
+
+
 class Refused(Exception):
     """Raised in place of an answer: core's status for it."""
 
@@ -142,8 +153,9 @@ class FeedCore:
         found = [r for (k, _), r in self.records.items()
                  if k == kind and r.get(type_field) == params.get(type_field, r.get(type_field))
                  # As core does: only verdicts have the filter.
-                 and (kind != "verdict" or r["created_at"] >= params.get("created_after", ""))]
-        found.sort(key=lambda r: (r["created_at"], r["id"]), reverse=True)
+                 and (kind != "verdict"
+                      or _time_key(r["created_at"]) >= _time_key(params.get("created_after", "")))]
+        found.sort(key=lambda r: (_time_key(r["created_at"]), r["id"]), reverse=True)
         return found[: min(int(params["limit"]), LIMIT_CAP)]
 
 

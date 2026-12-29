@@ -12,7 +12,9 @@ known by its id.
 One record that core cannot send may fail every feed page, or every list, that
 holds it. So neither waits for the other longer than ``PATIENCE_SECONDS``: a feed
 that fails that long is listed, then followed from its newest row, and a type
-whose list fails that long is followed unlisted. Its list is still tried.
+whose list fails that long is followed unlisted. Its list is still tried. With no
+feed to follow, one that has failed for ``SHORT_LIST_SECONDS`` is cut to the
+records since then.
 
 A core that does not serve the feed with its records (before 5.7.0) is listed
 at every read.
@@ -28,7 +30,7 @@ A module's cycle:
 from __future__ import annotations
 
 import time
-from collections.abc import Collection, Iterable
+from collections.abc import Awaitable, Callable, Collection, Iterable
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -52,6 +54,9 @@ PATIENCE_SECONDS = 30.0
 # How far back the ids of a type are kept while its list keeps failing, and how
 # long a failing feed's cursor is kept for the sake of such a type.
 MAX_LIST_SPAN_SECONDS = 3600.0
+# How long a type may go unread, its list failing and no feed to follow, before
+# only the newest FIRST_LIST_LIMIT of its records this recent are listed.
+SHORT_LIST_SECONDS = 900.0
 
 # Rows in one feed page and records in one list: core's LIMIT_CAP.
 PAGE_LIMIT = 1000
@@ -106,6 +111,8 @@ class _Known:
     # these may come.
     latest: datetime | None = None  # newest created_at read
     listed: bool = False  # by the last list, if since the last settle()
+    unlisted_since: float | None = None  # time.monotonic(); its whole list fails
+    shortened: bool = False  # and that was logged
 
 
 class ChangeFeed:
@@ -342,7 +349,7 @@ class ChangeFeed:
         if last_seq is None:
             answered = result.ok or _is_an_answer(result)
             self._log_feed_error("feed_not_served" if answered else "feed_read_failed", result)
-        await self._list(new)
+        await self._list(new, may_shorten=last_seq is None)
         self._up_to_date = self._any_listed()
         now = time.monotonic()
         if last_seq is None:
@@ -359,10 +366,7 @@ class ChangeFeed:
         logger.info("feed_followed", after=last_seq)
 
     async def _one_row(self, after: int) -> APIResult:
-        try:
-            return await self._client.get_events(after=after, limit=1, records=True)
-        except Exception as exc:  # noqa: BLE001 - as in _try_rows
-            return _no_answer(exc)
+        return await _ask(lambda: self._client.get_events(after=after, limit=1, records=True))
 
     def _any_listed(self) -> bool:
         return any(known.listed for known in self._known.values())
@@ -370,12 +374,20 @@ class ChangeFeed:
     def _all_listed(self) -> bool:
         return all(known.listed for known in self._known.values())
 
-    async def _list(self, new: list) -> None:
-        """Add the listed records not read yet."""
+    async def _list(self, new: list, *, may_shorten: bool = False) -> None:
+        """Add the listed records not read yet. ``may_shorten`` when nothing but
+        a list leads to them: see ``SHORT_LIST_SECONDS``."""
         found: list[tuple[RecordType, dict]] = []
         for record_type, known in self._known.items():
             limit = FIRST_LIST_LIMIT if known.list_from is None else PAGE_LIMIT
             records = await self._newest(record_type, limit, known.list_from)
+            if records is not None:
+                known.unlisted_since, known.shortened = None, False
+            elif known.unlisted_since is None:
+                known.unlisted_since = time.monotonic()
+            elif may_shorten and time.monotonic() - known.unlisted_since >= SHORT_LIST_SECONDS:
+                limit = FIRST_LIST_LIMIT
+                records = await self._newest_since(record_type, known, limit)
             known.listed = records is not None
             if records is None:
                 continue
@@ -400,21 +412,34 @@ class ChangeFeed:
                                   or datetime.max.replace(tzinfo=UTC)))
         new += found
 
+    async def _newest_since(self, record_type: RecordType, known: _Known,
+                            limit: int) -> list[dict] | None:
+        """The newest records of a type whose whole list fails, from the last
+        SHORT_LIST_SECONDS only, so without an older one core cannot send."""
+        start = earlier(datetime.now(UTC), seconds=SHORT_LIST_SECONDS)
+        records = await self._newest(record_type, limit, max(known.list_from or start, start))
+        if records is None:
+            return None
+        known.list_from = known.list_from or start  # the older ones are not new
+        if not known.shortened:
+            known.shortened = True
+            logger.warning("feed_list_shortened", type=str(record_type), limit=limit,
+                           list_from=known.list_from.isoformat(), start=start.isoformat(),
+                           remedy="core cannot list this type whole: older records may be missed")
+        return records
+
     async def _newest(self, record_type: RecordType, limit: int,
                       list_from: datetime | None) -> list[dict] | None:
         """The newest records of a type, or None. Those from before
         ``list_from`` may be among them."""
-        try:
-            if record_type.kind == "verdict":
-                # So that an old one core cannot send does not fail every list.
-                # Core compares text: a day covers any UTC offset.
-                start = list_from and earlier(list_from, days=1).isoformat()
-                result = await self._client.get_verdicts(
-                    verdict_type=record_type.name, limit=limit, created_after=start)
-            else:
-                result = await self._client.get_assessments(kind=record_type.name, limit=limit)
-        except Exception as exc:  # noqa: BLE001 - as in _try_rows
-            result = _no_answer(exc)
+        if record_type.kind == "verdict":
+            # So that an old one core cannot send does not fail every list.
+            start = list_from and list_from.isoformat()
+            result = await _ask(lambda: self._client.get_verdicts(
+                verdict_type=record_type.name, limit=limit, created_after=start))
+        else:
+            result = await _ask(lambda: self._client.get_assessments(
+                kind=record_type.name, limit=limit))
         if not result.ok or not isinstance(result.data, list | None):
             logger.warning("feed_list_failed", type=str(record_type),
                            status_code=result.status_code, error=result.error)
@@ -451,6 +476,19 @@ class ChangeFeed:
             self._feed_error = error
             logger.warning(event, status_code=result.status_code, error=result.error,
                            detail=result.detail)
+
+
+async def _ask(call: Callable[[], Awaitable[APIResult]]) -> APIResult:
+    """The result of ``call``, made again when it raises: core closes the
+    connection of a request that failed in it, and the client then lets the next
+    request on that connection raise (httpx.ReadError)."""
+    try:
+        return await call()
+    except Exception:  # noqa: BLE001
+        try:
+            return await call()
+        except Exception as exc:  # noqa: BLE001
+            return _no_answer(exc)
 
 
 def _no_answer(exc: Exception) -> APIResult:

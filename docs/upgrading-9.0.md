@@ -51,6 +51,9 @@ list the newest 1000 records of each type at every cycle and log
 - **`feed_cursor_given_up`** means core listed its records but failed to send
   the feed for 30 seconds (an hour, when it did not list one of the types
   either). The modules list the newest 1000 of each type and follow from there.
+- **`feed_list_shortened`** means an older core failed to list a type for 15
+  minutes, as one record it cannot send makes it. The modules read what came
+  since, the newest 100 at a time, and may miss older ones.
 - **`feed_backlog`** means more than 10,000 rows were waiting. The rest are
   read in the next cycles.
 - **Renamed:** the log event `correlate_cursor_timestamps_unparseable` is now

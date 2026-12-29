@@ -21,6 +21,7 @@ from nthlayer_workers.change_feed import (
     PATIENCE_SECONDS,
     QUALITY_BREACH,
     RESYNC_SECONDS,
+    SHORT_LIST_SECONDS,
     SLO_STATUS,
     ChangeFeed,
 )
@@ -500,6 +501,36 @@ async def test_a_list_that_raises_is_made_again(core, clock):
     assert await _ids(feed) == ["v"]
 
 
+@pytest.mark.parametrize("method", ["get_events", "get_verdicts", "get_assessments"])
+async def test_a_connection_core_closed_does_not_fail_the_next_request(core, monkeypatch, method):
+    core.verdict("v", _ago(9))
+    core.assessment("a", _ago(8))
+    feed = _feed(core)
+    real, calls = getattr(feed._client, method), []
+
+    async def closed_once(**params):
+        calls.append(params)
+        if len(calls) == 1:
+            raise httpx.ReadError("")
+        return await real(**params)
+
+    monkeypatch.setattr(feed._client, method, closed_once)
+    assert await _ids(feed) == ["v", "a"]
+    assert feed.state()["after"] == 2
+
+
+async def test_a_shortened_list_that_fails_as_well_passes_nothing_over(core, clock):
+    core.serves_records = False
+    core.verdict("v", _ago(3 * SHORT_LIST_SECONDS))
+    core.fail["/verdicts"] = 503
+    feed = _feed(core)
+    for _ in range(3):
+        assert await _ids(feed) == []
+        clock.now += SHORT_LIST_SECONDS
+    core.fail.clear()
+    assert await _ids(feed) == ["v"]
+
+
 async def test_the_pages_read_before_a_failure_are_kept(core):
     feed = _feed(core)
     await _ids(feed)
@@ -858,14 +889,61 @@ async def test_an_outage_with_a_type_core_cannot_list_loses_nothing(core, clock)
 
 async def test_an_old_verdict_core_cannot_send_does_not_fail_the_lists_after_it(core):
     core.serves_records = False
-    core.verdict("nan", _ago(3 * 86400))
+    core.verdict("nan", _ago(3601))
     core.unsendable.add("nan")
     feed = _feed(core)
     feed.start_from(QUALITY_BREACH, _ago(3600))
-    # The fake compares the text as sent, and this one is later than it looks.
+    # Later than its text looks.
     five_minutes_ago = datetime.now(UTC) - timedelta(minutes=5)
     core.verdict("behind", five_minutes_ago.astimezone(timezone(timedelta(hours=-12))).isoformat())
     assert await _ids(feed) == ["behind"]
+
+
+# A first list of assessments is as short already.
+@pytest.mark.parametrize("kind, known", [("verdict", True), ("verdict", False), ("assessment", True)])
+async def test_a_type_an_old_core_cannot_list_is_read_again_in_a_while(core, clock, kind, known):
+    core.serves_records = False
+    store = getattr(core, kind)
+    store("history", _ago(10 * 86400))
+    feed = _feed(core)
+    if known:
+        assert await _ids(feed) == ["history"]
+    store("nan", _ago(SHORT_LIST_SECONDS + 100))
+    core.unsendable.add("nan")
+    # An assessment list has no start: it is short enough once 100 came after,
+    # of whatever age.
+    early, age = (100, 50) if kind == "assessment" else (1, -60)
+    for n in range(early):
+        store(f"early{n}", _ago(SHORT_LIST_SECONDS + age))
+    assert await _ids(feed) == []
+    clock.now += SHORT_LIST_SECONDS - 1
+    assert await _ids(feed) == []
+    clock.now += 1
+    with capture_logs() as logs:
+        assert "early0" in await _ids(feed)
+        for n in range(3):
+            store(f"late{n}", _ago(9 - n))
+            assert await _ids(feed) == [f"late{n}"]
+    assert [e["type"] for e in logs if e["event"] == "feed_list_shortened"] == [
+        str(QUALITY_BREACH if kind == "verdict" else SLO_STATUS)]
+    core.unsendable.clear()
+    assert "history" not in await _ids(feed)
+    core.unsendable.add("late2")  # another, later: the wait begins again
+    lists = core.count(f"/{kind}s")
+    assert await _ids(feed) == []
+    assert core.count(f"/{kind}s") == lists + 1
+
+
+async def test_a_list_is_not_shortened_while_the_feed_leads_to_its_records(core, clock):
+    feed = _feed(core)
+    await _ids(feed)
+    core.verdict("nan", _ago(SHORT_LIST_SECONDS + 100))
+    core.unsendable.add("nan")
+    for _ in range(4):
+        clock.now += SHORT_LIST_SECONDS
+        with capture_logs() as logs:
+            await _ids(feed)
+        assert "feed_list_shortened" not in _events_logged(logs)
 
 
 async def test_a_list_from_a_cycle_that_did_not_settle_is_not_the_last_one(core):
