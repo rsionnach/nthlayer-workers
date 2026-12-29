@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
+import httpx
+import pytest
 from nthlayer_common.api_client import APIResult
 
 from nthlayer_workers.learn.worker import (
@@ -13,6 +15,7 @@ from nthlayer_workers.learn.worker import (
     _build_chain_timeline,
     _generate_recommendations,
 )
+from tests.core_feed import FeedCore
 
 # ---------------------------------------------------------------------------
 # LearnOutcomeModule
@@ -257,17 +260,6 @@ class TestRetrospectiveModuleProtocol:
         module = LearnRetrospectiveModule(client=AsyncMock())
         await module.restore_state(None)
 
-    async def test_restore_state_restores_cursor(self):
-        module = LearnRetrospectiveModule(client=AsyncMock())
-        await module.restore_state({"cursor": "2026-04-24T12:00:00+00:00"})
-        assert module._cursor == "2026-04-24T12:00:00+00:00"
-
-    async def test_get_state_includes_cursor(self):
-        module = LearnRetrospectiveModule(client=AsyncMock())
-        module._cursor = "2026-04-24T12:00:00+00:00"
-        state = await module.get_state()
-        assert state["cursor"] == "2026-04-24T12:00:00+00:00"
-
     def test_satisfies_protocol(self):
         from nthlayer_workers.runner import WorkerModule
         module = LearnRetrospectiveModule(client=AsyncMock())
@@ -346,27 +338,68 @@ class TestRetrospectiveCycle:
         assert retro["data"]["timeline"] == []
         assert retro["data"]["outcome_coverage"]["total"] == 0
 
-    async def test_cursor_persisted(self):
-        """Cursor advances after processing snapshots."""
-        client = AsyncMock()
-        client.get_assessments = AsyncMock(return_value=APIResult(ok=True, status_code=200, data=[
-            {
-                "id": "csn-003",
-                "created_at": "2026-04-24T13:00:00+00:00",
-                "kind": "correlation_snapshot",
-                "service": "svc",
-                "data": {"domain": {"service": "svc"}, "window": {}, "affected_services": [],
-                         "correlation_groups": []},
-            }
-        ]))
-        client.get_verdicts = AsyncMock(return_value=APIResult(ok=True, status_code=200, data=[]))
-        client.submit_assessment = AsyncMock(return_value=APIResult(ok=True, status_code=201, data={}))
+    async def test_snapshots_are_read_from_the_feed(self):
+        """More than the hundred a list of core's newest gave, and one stored
+        after a later one was read [opensrm-iibu]."""
+        core = FeedCore()
+        now = datetime.now(UTC)
 
+        def snapshot(sid, seconds_ago):
+            core.assessment(sid, (now - timedelta(seconds=seconds_ago)).isoformat(),
+                            "correlation_snapshot", data={})
+
+        module = LearnRetrospectiveModule(client=core.client())
+        snapshot("first", 1)
+        await module.process_cycle()
+        snapshot("late", 500)
+        for n in range(150):
+            snapshot(f"csn-{n}", 1)
+        await module.process_cycle()
+        assert list(module._pending) == ["first", "late", *(f"csn-{n}" for n in range(150))]
+
+        restarted = LearnRetrospectiveModule(client=core.client())
+        state = await module.get_state()
+        await restarted.restore_state({"feed": state["feed"]})
+        assert await restarted._feed.read() == []
+        await restarted.restore_state(state)
+        snapshot("down", 1)
+        await restarted.process_cycle()
+        assert list(restarted._pending) == [*module._pending, "down"]
+
+    @pytest.mark.parametrize("failure", ["raises", "not one"])
+    async def test_a_failed_read_of_the_retrospectives_costs_no_snapshot(self, failure):
+        core = FeedCore()
+        core.assessment("csn-1", datetime.now(UTC).isoformat(), "correlation_snapshot", data={})
+        client = core.client()
+        get_assessments = client.get_assessments
+
+        async def fails(kind, **kwargs):
+            if kind == "retrospective":
+                if failure == "raises":
+                    raise httpx.ReadError("reset")  # the client lets it through
+                return APIResult(ok=True, status_code=200, data=[{"id": "r", "data": ["x"]}])
+            return await get_assessments(kind=kind, **kwargs)
+
+        client.get_assessments = fails
         module = LearnRetrospectiveModule(client=client)
         await module.process_cycle()
+        assert list((await module.get_state())["pending"]) == ["csn-1"]
 
-        state = await module.get_state()
-        assert state["cursor"] == "2026-04-24T13:00:00+00:00"
+    async def test_each_snapshot_core_has_a_retrospective_for_is_left_out(self):
+        core = FeedCore()
+        now = datetime.now(UTC).isoformat()
+        for n in range(4):
+            core.assessment(f"csn-{n}", now, "correlation_snapshot", data={})
+        for n, data in enumerate(({"correlation_snapshot_id": "csn-0"}, None,
+                                  {"correlation_snapshot_id": "csn-2"})):
+            core.assessment(f"rtr-{n}", now, "retrospective", data=data)
+        module = LearnRetrospectiveModule(client=core.client())
+        await module.process_cycle()
+        assert set(module._pending) == {"csn-1", "csn-3"}
+
+    def test_it_is_not_woken_by_the_feed(self):
+        # Its incident has to go quiet first: a new row never makes one due.
+        assert not hasattr(LearnRetrospectiveModule(client=AsyncMock()), "wait_for_change")
 
 
 # ---------------------------------------------------------------------------

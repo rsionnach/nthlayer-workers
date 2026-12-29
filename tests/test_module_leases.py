@@ -107,8 +107,10 @@ class _Process:
     def __init__(self, core: _Core, *, instance_id: str = "workers-1", times: LeaseTimes = QUICK,
                  on_cycle: Callable[[], Any] | None = None, rebuild: bool = True,
                  interval: float = 0.01, heartbeat_interval: float = 0.01,
-                 drain_timeout: float = 0.05) -> None:
+                 drain_timeout: float = 0.05,
+                 wait: Callable[[], Any] | None = None) -> None:
         self.on_cycle = on_cycle
+        self.wait = wait  # each instance's wait_for_change, if any
         self.built: list[_Module] = []
         self.runner = ModuleRunner(client=core, instance_id=instance_id, tick_interval=0.005,
                                    heartbeat_interval=heartbeat_interval,
@@ -120,6 +122,8 @@ class _Process:
 
     def build(self) -> _Module:
         self.built.append(_Module(on_cycle=self.on_cycle))
+        if self.wait is not None:
+            self.built[-1].wait_for_change = self.wait
         return self.built[-1]
 
     @property
@@ -331,6 +335,27 @@ class TestLosingTheLease:
         old, new = process.built
         assert (old.cycles, old.count) == (2, 1)
         assert new.restored == [{"count": 40}]
+
+    @pytest.mark.parametrize("fails", [True, False], ids=["failed", "waiting"])
+    async def test_a_module_waiting_for_a_change_is_replaced_too(self, start, fails):
+        ended: list[int] = []
+
+        async def wait() -> None:
+            try:
+                if fails:
+                    raise RuntimeError("no feed")
+                await asyncio.Event().wait()
+            finally:
+                ended.append(1)
+
+        core = _Core()
+        process = start(core, interval=3600, wait=wait)
+        await _until(lambda: process.cycles == 1 and (ended or not fails))
+        core.leases[M] = ("other/1", core.leases[M][1])
+        await _until(lambda: len(process.built) == 2)
+        assert ended == [1]
+        core.expire(M)
+        await _until(lambda: process.built[1].cycles == 1)
 
     async def test_a_cycle_that_outruns_its_cancellation_is_not_saved(self, start):
         core = _Core()

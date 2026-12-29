@@ -16,8 +16,7 @@ src/nthlayer_workers/
                     #   measure CLIs [opensrm-fxln, opensrm-j9wq]
   data.py           # PACKAGE_DIR / PROMPTS_DIR / REGISTRY_DIR: where the
                     #   package-data files live [opensrm-tpxk]
-  late_events.py    # LATE_SECONDS: how far back pollers read again
-                    #   for records that land late [opensrm-xko6]
+  change_feed.py    # ChangeFeed: new records from core, each once (see below)
   leases.py         # ModuleLease: one process runs a module at a time (see below)
   runner.py         # ModuleRunner orchestrator (see below)
 ```
@@ -64,7 +63,11 @@ does; a second call stops it at once, skipping the final save.
    a slow cycle delays no other module and a module never overlaps itself
    [opensrm-xko6]. A module's first cycle is due at once, then each `interval_seconds`,
    whatever the host's uptime [opensrm-8in7]. They share one event loop, so a
-   blocking call in a cycle still holds them all. `_run_tasks` supervises: a
+   blocking call in a cycle still holds them all. A module with a
+   `wait_for_change` method also runs when that returns, at least one
+   `tick_interval` after its last cycle [opensrm-iibu]; the runner awaits it
+   between cycles only, and if it raises, the module runs at its interval.
+   `_run_tasks` supervises: a
    cycle's own errors stay in its task, and anything else a task raises (a
    refused token, a stray `CancelledError`) cancels the
    rest and ends `run()` with that error.
@@ -121,6 +124,41 @@ a module and one run it.
   route logs `lease_unsupported` and nothing runs.
 - `confirm` renews at once and is true only for `renewed`. The runner sets it as
   the module's `confirm_lease`, which respond awaits before an approved action.
+
+### `change_feed.py` — ChangeFeed [opensrm-iibu, opensrm-ace3]
+
+Decision: nthlayer `docs/superpowers/decisions/workers-change-feed-consumers.md`.
+How correlate.session, respond and learn.retrospective read new records.
+learn.outcome does not: its sweeps go by age, and page through everything.
+
+- It notes core's `last_seq`, lists the newest records of its types, then
+  follows `GET /events` (core 5.7.0) from that seq. So no burst is too large,
+  and a record stored after a later-stamped one is not missed.
+- It lists again every `RESYNC_SECONDS` (300) and after a restart. The list
+  reaches `LATE_SECONDS` (180) behind the newest record read of each type, one
+  page of 1000 per type (`feed_list_truncated` when that is not enough), and finds rows a
+  restored store wrote under numbers already passed. Ids keep a record from
+  being returned twice.
+- A cursor ahead of the feed means core's store was replaced. The reader lists
+  and follows again (`feed_cursor_ahead`). Whatever answer would drop the
+  cursor is confirmed by a second read, since a database error in core can read
+  as one (opensrm-ja4ai).
+- One record core cannot send may fail every feed page, or every list, that
+  holds it, so neither waits for the other longer than `PATIENCE_SECONDS` (30).
+  A feed that fails that long is listed, then followed from its newest row
+  (`feed_cursor_given_up`). If a type is not listed either, only the cursor
+  leads to its records, so it is kept for `MAX_LIST_SPAN_SECONDS` (3600), and
+  for as long as core lists nothing at all. A type whose list fails that long is
+  followed unlisted, from the feed's end when the wait began. With no feed to
+  follow (an older core), a type whose list core has answered with a 500 for
+  `SHORT_LIST_SECONDS` (900) is cut to the newest 100 from that long back (`feed_list_shortened`).
+- A core before 5.7.0 is listed at every read (`feed_not_served`, once), and
+  so is one whose feed keeps failing: the newest 1000 of each type, 100 on a
+  first run.
+- `settle(unfinished)` ends a cycle. `state()` is what a restart reads on from;
+  it leaves out the ids in `unfinished` and any read since the last `settle`.
+- `start_from` takes up a timestamp cursor saved before 9.1.
+- `wait(types)` long-polls the feed. Only respond uses it.
 
 ### `cli.py` — serve / gate
 
@@ -642,7 +680,7 @@ dependencies, dependents, ttl=86400)`. `TemporalGroup`,
 
 `timestamps.py`: `parse_aware(ts)`, correlate's shared timestamp parser,
 used by every correlate site that parses a timestamp (session windows and
-their restore, the poll cursor, snapshot breach order, temporal grouping,
+their restore, snapshot breach order, temporal grouping,
 dedup, change ranking, the replay CLI, summary sampling, the engine's
 first/last seen). A `datetime` or ISO 8601 string; an
 offset is kept, naive reads as UTC; anything else `None` [opensrm-c6sf].
@@ -673,32 +711,25 @@ column when opened [opensrm-ffpk].
 `worker.py` — P3-D.2 splits into three WorkerModule impls:
 
 - `CorrelateSessionModule` (renamed from `CorrelateModule`, no
-  functional change): `process_cycle()` polls GET /verdicts
-  (`quality_breach`, `autonomy_change`) + GET /assessments
-  (`slo_status`, `drift_signal`) → `verdict_to_event` /
+  functional change): `process_cycle()` reads new `quality_breach` and
+  `autonomy_change` verdicts and `slo_status` and `drift_signal`
+  assessments from its `ChangeFeed` → `verdict_to_event` /
   `assessment_to_event` → `SessionWindowManager.ingest` →
-  `close_ready` → `_emit_snapshots` → `_send_unsent`. The cursor stays
-  `late_seconds` (`late_events.LATE_SECONDS`, 180) behind the latest event,
-  by instant (parsed, not compared as text; never moves back): producers
-  stamp `created_at` before they post and run at the same time as this
-  module, so a verdict being retried lands behind events already polled. It
-  also stays behind the oldest event of an open window, which is saved
-  without its events and reads them again after a restart, and stays where
-  it is after a failed read (for up to 900 seconds, a window's longest).
-  `seen`
-  (`{event id: timestamp}`) keeps the events since the cursor from being
-  ingested twice. A snapshot core did not take is kept in `unsent` and sent
+  `close_ready` → `_emit_snapshots` → `_send_unsent`. An open window is saved
+  without its events, so they are settled as unfinished and read again after a
+  restart. It runs on its interval and is not woken by the feed: a breach closes
+  its window as soon as it is read, so waking would split one incident into
+  several. A snapshot core did not take is kept in `unsent` and sent
   again, unchanged, before any new one (core answers a repeat as taken). It
   is dropped when core will never take it (400, 409, 422) or has
   answered with another refusal for 300 seconds; an unreachable core is
   waited for. Snapshots are summarised 20 at a time
   (`summary.SUMMARIES_AT_ONCE`, on threads of their own), those with a breach
   first, so that a burst reaches respond before its 60-second fallback
-  [opensrm-xko6]. An
-  unparseable timestamp is passed over and logged as
-  `correlate_cursor_timestamps_unparseable` [opensrm-4epo]. v1.5 limitation: assessments API has no `created_after`
-  filter — client-side filter, misses beyond page boundary (tracked
-  constraint). `_build_snapshot`: builds `correlation_snapshot`
+  [opensrm-xko6]. An event with an unparseable timestamp is passed over and
+  counted in `correlate_event_timestamps_unparseable` [opensrm-4epo], and a
+  record that does not convert is logged as `correlate_record_unreadable`.
+  `_build_snapshot`: builds `correlation_snapshot`
   assessment `{domain, window metadata, event_count, event_types,
   peak_severity, affected_services, environment_source="default",
   nl_summary=await generate_summary(snapshot_data, window.events)`
@@ -986,7 +1017,6 @@ its context as `metadata["case_resolution"]`: `resolved`,
 `already_resolved` (409: someone else resolved it), `no_case` (404:
 none was opened, or its creation failed) or `no_verdict`. Any other
 answer is retried next cycle.
-`Cursors` dataclass (`snapshot_after`, `breach_after` ISO 8601).
 `_NoopContextStore`: `save()=noop`, `load()` / `list_active()` /
 `list_all()` raise `NotImplementedError` (worker owns state via
 `_incidents` — loud failure on misuse beats silent wrong-answer).
@@ -997,29 +1027,26 @@ fail-open (debug log).
 
 Trigger ingestion:
 
-- Primary = `correlation_snapshot` assessments (cursor
-  `snapshot_after`).
+- Both come from one `ChangeFeed`. `wait_for_change` returns on a new
+  `correlation_snapshot` or `approval`, so respond acts on either within about
+  a second and not at its interval [opensrm-iibu].
+- Primary = `correlation_snapshot` assessments (`_ingest_snapshot`).
 - Fallback = `quality_breach` verdicts older than
-  `fallback_threshold_seconds` with no associated snapshot (cursor
-  `breach_after`).
+  `fallback_threshold_seconds` that no snapshot names
+  (`_ingest_orphan_breaches`).
 
-`_ingest_orphan_breaches`: guard `breach_after >= cutoff_iso` →
-return early (prevents clock-skew / stalled-worker scenario where
-`created_after > created_before` at core API level). Breach dedup via
-`breach_ids_with_snapshots(snapshot_cache)` set-membership lookup —
-NOT per-breach HTTP fetch — avoids fan-out (v1.5 limitation: snapshots
-beyond page boundary not matched, tracked for v2).
-`_incidents_triggered_from()` union of `trigger_verdict_ids` across
-active incidents (cursor-hiccup dedup). A snapshot whose breaches
+A breach read from the feed waits in `_breaches_waiting` until a snapshot names
+it or it is old enough. None is taken for an orphan while the feed has rows
+unread or core does not answer, since its snapshot may be among them.
+`_incidents_triggered_from()` is the union of `trigger_verdict_ids` across
+active incidents. A snapshot whose breaches
 (`parent_ids`) all have an active incident opens no other
-(`respond_snapshot_already_covered`). The fallback reads from `LATE_SECONDS`
-before `breach_after`, so a breach that landed late is not missed;
-`breaches_read` names those it has read, since their incidents may be pruned
-by then [opensrm-xko6]. Incident opening delegates to
+(`respond_snapshot_already_covered`). Incident opening delegates to
 `worker_helpers.open_from_snapshot` / `open_from_breach`.
 
-State blob: `component_state("respond") = {cursors: {snapshot_after,
-breach_after, breaches_read}, incidents: {id → IncidentContext}}`. `get_state()`
+State blob: `component_state("respond") = {feed, breaches_waiting: {id →
+verdict}, incidents: {id → IncidentContext}}`; the `cursors` saved before 9.1
+are taken up by `restore_state`. `get_state()`
 prunes terminal-and-aged incidents. `parent_ids` on first incident
 verdict = `trigger_verdict_ids` (cross-module lineage bridge).
 Escalation flag `metadata["escalation_pending"]` set at write-time
@@ -1069,10 +1096,6 @@ is written; unconfirmed, nothing runs and the incident waits
   result; a remediation taken that way always waits for a person. While it
   cannot be read, the step runs again next cycle. An approved action runs only
   if it is the one in the approved verdict (else `proposal_differs`).
-- `filter_after(records, cursor)`: records with `created_at > cursor`.
-- `breach_ids_with_snapshots(snapshot_page) -> set` of breach IDs
-  with an associated snapshot (used for fallback dedup without
-  per-breach HTTP fetch).
 
 `agents/response_models.py` — Pydantic BaseModel classes for
 Instructor-backed structured calls (P3-E.2). One model per agent.
@@ -1407,18 +1430,17 @@ opensrm-jmy.6.
   `workers.learn.expiry_threshold_days` (default 7).
 - `LearnRetrospectiveModule` (30s): one retrospective per
   `correlation_snapshot`, written once the incident has run its course
-  (opensrm-91pa). A snapshot newer than the cursor, and with no
+  (opensrm-91pa). A snapshot new from the `ChangeFeed`, and with no
   retrospective in core naming it yet, is held in `_pending`. The
-  cursor and the pending set are in `get_state`, but nothing relies on
-  getting them back, because core keeps none of a worker's state today
-  (opensrm-youu): a process that starts with no state reads core's
-  newest page of snapshots again. No snapshot gets a second
+  feed's position and the pending set are in `get_state`, and a restart goes
+  on from them. A process that starts with no state reads core's newest page
+  of snapshots again. No snapshot gets a second
   retrospective: its id is always `retro-<snapshot id>`
   (`retrospective_id`), core refuses a duplicate id with 409, and the
   module treats that as done. Reading core's newest page of
   retrospectives first only saves the work of re-reading a finished
-  snapshot's chain. A restart can lose only a pending snapshot that
-  has fallen off the snapshot page.
+  snapshot's chain. A start with no state can lose only a pending
+  snapshot that has fallen off the snapshot page.
   Each cycle, for each pending snapshot:
   - `fetch_incident_chain(client, snapshot)` reads the chain BY
     LINEAGE: the snapshot's trigger verdicts (`data.parent_ids`) plus
@@ -1514,6 +1536,7 @@ tests/
   test_runner.py                 # ModuleRunner tests
   test_core_identity.py          # opensrm-u9wc startup /whoami check
   test_runner_tasks.py           # a task per module, heartbeat task [opensrm-xko6]
+  test_change_feed.py            # ChangeFeed over a fake core 5.7.0 (core_feed.py)
   test_runner_shutdown.py        # SIGTERM drain / final-save bounds [opensrm-c07l]
   release-smoke/                 # Walks every module via pkgutil,
                                  # asserts every __all__ resolves;
@@ -1540,7 +1563,7 @@ tests/
     test_correlate_worker.py     # incl. snapshot change fields, breaches, serve flags
     test_breaches.py             # opensrm-pf17.1 breach entries
     test_timestamps.py           # opensrm-c6sf parse_aware + mixed-form cursor
-    test_poll_cursor.py          # opensrm-4epo cursor advances by instant; opensrm-xko6 late events
+    test_poll_cursor.py          # what the session module reads, keeps over a restart, sends
     test_timestamp_sites.py      # opensrm-o7kk temporal, dedup, window restore
     test_text_order_sites.py     # opensrm-ma17 summary samples, first/last seen
     test_store_instants.py       # opensrm-ffpk store ts_utc windows + migration
@@ -1560,6 +1583,7 @@ tests/
     test_config.py
     test_coordinator.py
     test_respond_worker.py       # P3-E.1
+    test_respond_feed.py         # opensrm-iibu incidents and wake-ups from the feed
     test_service_context.py      # opensrm-pf17.1 breach -> agent prompts
     test_manifest_context.py     # opensrm-tko8.5 snapshot context -> agent prompts
     test_respond_worker_integration.py  # End-to-end milestone

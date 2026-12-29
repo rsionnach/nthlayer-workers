@@ -547,7 +547,7 @@ async def test_a_quiet_incident_gets_one_retrospective_with_responds_verdicts():
     ]
     assert data["outcome_coverage"] == {"resolved": 1, "pending": 4, "total": 5}
     assert data["decisions_affected"] == 1
-    assert await module.get_state() == {"cursor": snapshot["created_at"]}
+    assert "pending" not in await module.get_state()
 
 
 async def test_an_incident_still_in_motion_is_held_and_survives_a_restart():
@@ -559,9 +559,9 @@ async def test_an_incident_still_in_motion_is_held_and_survives_a_restart():
 
     assert core.retrospectives == []
     state = await module.get_state()
-    assert state == {"cursor": snapshot["created_at"], "pending": {"csn-fraud-1": snapshot}}
+    assert state["pending"] == {"csn-fraud-1": snapshot}
 
-    # A new process: the snapshot is behind the cursor, and is still held.
+    # A new process: the snapshot is known as read, and is still held.
     restarted = LearnRetrospectiveModule(client=core)
     await restarted.restore_state(state)
     await restarted.process_cycle()
@@ -809,7 +809,7 @@ async def test_pending_snapshots_are_still_worked_when_the_snapshot_read_fails()
     assert len(core.retrospectives) == 1
 
 
-async def test_a_snapshot_behind_the_cursor_is_not_taken_again():
+async def test_a_snapshot_behind_the_cursor_9_0_saved_is_not_taken_again():
     core = FakeCore()
     snapshot, _ = _incident(core, minutes_ago=30)
     module = LearnRetrospectiveModule(client=core)
@@ -832,7 +832,6 @@ async def test_each_pending_snapshot_closes_on_its_own_chain():
     assert [r["data"]["correlation_snapshot_id"] for r in core.retrospectives] == ["csn-fraud-1"]
     state = await module.get_state()
     assert list(state["pending"]) == ["csn-fraud-2"]
-    assert state["cursor"] == core.assessments[1]["created_at"]
 
 
 @pytest.mark.parametrize("pending", [None, [], "csn-1", {"csn-1": "not a snapshot", 7: {}}])
@@ -841,7 +840,7 @@ async def test_a_malformed_pending_state_is_dropped_not_raised(pending):
 
     await module.restore_state({"cursor": "2026-01-01T00:00:00+00:00", "pending": pending})
 
-    assert await module.get_state() == {"cursor": "2026-01-01T00:00:00+00:00"}
+    assert "pending" not in await module.get_state()
 
 
 def test_an_incident_chain_is_frozen():

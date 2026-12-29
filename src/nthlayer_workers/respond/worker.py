@@ -1,7 +1,7 @@
 """RespondModule — worker module driving incident response (P3-E.1).
 
-Polls correlation_snapshot assessments (primary) and quality_breach verdicts
-(fallback) from core via CoreAPIClient. Opens incidents, runs the agent
+Reads correlation_snapshot assessments (primary) and quality_breach verdicts
+(fallback) from core's change feed. Opens incidents, runs the agent
 pipeline via Coordinator, submits verdicts back to core, persists incident
 state to component_state for crash recovery.
 
@@ -22,8 +22,16 @@ from typing import TYPE_CHECKING, Any, TypedDict
 import structlog
 from nthlayer_common.api_client import APIResult, CoreAPIClient
 
+from nthlayer_workers.change_feed import (
+    APPROVAL,
+    CORRELATION_SNAPSHOT,
+    LATE_SECONDS,
+    QUALITY_BREACH,
+    ChangeFeed,
+    earlier,
+    instant,
+)
 from nthlayer_workers.derived_ids import derived_id
-from nthlayer_workers.late_events import read_again_from, still_read_again
 from nthlayer_workers.respond import measure_verdict
 from nthlayer_workers.respond.approval import (
     Decision,
@@ -43,8 +51,6 @@ from nthlayer_workers.respond.types import (
     IncidentState,
 )
 from nthlayer_workers.respond.worker_helpers import (
-    breach_ids_with_snapshots,
-    filter_after,
     open_from_breach,
     open_from_snapshot,
 )
@@ -53,33 +59,6 @@ if TYPE_CHECKING:
     from nthlayer_workers.respond.safe_actions.registry import SafeActionRegistry
 
 logger = structlog.get_logger(__name__)
-
-
-@dataclass
-class Cursors:
-    """Polling cursors for trigger ingestion. Persisted via component_state."""
-    snapshot_after: str | None = None
-    breach_after: str | None = None
-    # Breaches read that the next poll reads again, id to created_at: their
-    # incidents may be pruned by then, so those do not show they are known.
-    breaches_read: dict[str, str] = field(default_factory=dict)
-
-    def to_dict(self) -> dict:
-        saved: dict = {
-            "snapshot_after": self.snapshot_after,
-            "breach_after": self.breach_after,
-        }
-        if self.breaches_read:
-            saved["breaches_read"] = dict(self.breaches_read)
-        return saved
-
-    @classmethod
-    def from_dict(cls, data: dict) -> Cursors:
-        return cls(
-            breaches_read=dict(data.get("breaches_read") or {}),
-            snapshot_after=data.get("snapshot_after"),
-            breach_after=data.get("breach_after"),
-        )
 
 
 # IncidentContext.metadata key: how the incident's case was settled once the
@@ -287,7 +266,7 @@ class _NoopContextStore:
 
 @dataclass
 class RespondModule:
-    """Respond worker module — drives incidents from triggers polled from core API.
+    """Respond worker module — drives incidents from triggers read from core.
 
     Reads correlation_snapshot assessments (primary) and quality_breach verdicts
     (fallback) from core, opens incident contexts, runs the agent pipeline,
@@ -306,7 +285,10 @@ class RespondModule:
     confirm_lease: Callable[[], Awaitable[bool]] | None = None
 
     # In-memory mirrors of component_state, restored on restore_state()
-    _cursors: Cursors = field(default_factory=Cursors)
+    _feed: ChangeFeed = field(init=False)
+    # Breaches read that no snapshot has named yet, by id: each opens an
+    # incident of its own once it is old enough (_ingest_orphan_breaches).
+    _breaches_waiting: dict[str, dict] = field(default_factory=dict)
     _incidents: dict[str, IncidentContext] = field(default_factory=dict)
 
     # Lazy: agents and coordinator constructed on first drive cycle. Tests
@@ -323,6 +305,9 @@ class RespondModule:
     _cooldowns: dict[str, dict[str, float]] = field(default_factory=dict)
     _registry: SafeActionRegistry | None = None
 
+    def __post_init__(self) -> None:
+        self._feed = ChangeFeed(self.client, (QUALITY_BREACH, CORRELATION_SNAPSHOT))
+
     @property
     def name(self) -> str:
         # Single-module form for v1.5. If the spec's planned split into
@@ -333,10 +318,18 @@ class RespondModule:
         return "respond"
 
     async def restore_state(self, state: dict | None) -> None:
-        """Reload cursors and active incidents from component_state."""
+        """Reload the feed's position and active incidents from component_state."""
         if state is None:
             return
-        self._cursors = Cursors.from_dict(state.get("cursors") or {})
+        if "feed" in state:
+            self._feed.restore(state["feed"])
+        else:
+            self._start_from_cursors(state.get("cursors") or {})
+        self._breaches_waiting = {
+            breach_id: breach
+            for breach_id, breach in (state.get("breaches_waiting") or {}).items()
+            if isinstance(breach, dict)
+        }
         # In place: a registry built before restore holds this dict.
         self._cooldowns.clear()
         self._cooldowns.update(_cooldowns_from_state(state.get("cooldowns")))
@@ -348,6 +341,23 @@ class RespondModule:
                     "respond_state_restore_skipped_corrupt_incident",
                     incident_id=incident_id,
                 )
+
+    def _start_from_cursors(self, cursors: dict) -> None:
+        """Take up the timestamp cursors saved before 9.1."""
+        self._feed.start_from(CORRELATION_SNAPSHOT, cursors.get("snapshot_after"))
+        breach_after = cursors.get("breach_after")
+        # From 8.1 that is the latest breach read, and the ids of those up to
+        # LATE_SECONDS before it are kept, since one may land among them late.
+        known = cursors.get("breaches_read")
+        if known and (latest := instant(breach_after)) is not None:
+            breach_after = earlier(latest, seconds=LATE_SECONDS).isoformat()
+        self._feed.start_from(QUALITY_BREACH, breach_after, known)
+
+    async def wait_for_change(self) -> None:
+        """Return when core has a new snapshot or approval to act on
+        (WorkerModule). The feed is not read for approvals, but it passes their
+        rows, as verdicts."""
+        await self._feed.wait({CORRELATION_SNAPSHOT, APPROVAL})
 
     async def process_cycle(self) -> None:
         """One cycle: detect new triggers → drive active incidents → create
@@ -481,85 +491,46 @@ class RespondModule:
         """Detect new triggers and open incidents.
 
         Primary path: correlation_snapshot assessments (situation-shaped).
-        Fallback path: quality_breach verdicts older than fallback_threshold
-        without an associated correlation_snapshot referencing them.
-
-        Snapshots are fetched once and reused for the fallback dedup check —
-        avoids the per-breach API fan-out that would otherwise occur.
+        Fallback path: quality_breach verdicts older than
+        ``fallback_threshold_seconds`` that no snapshot has named.
         """
-        snapshot_cache = await self._ingest_snapshots()
-        await self._ingest_orphan_breaches(snapshot_cache)
+        read = await self._feed.read()
+        # Breaches first: a snapshot is stored after the breaches it names, so
+        # each is read no later than its snapshot, which takes it off the list.
+        for record_type, record in read:
+            if record_type == QUALITY_BREACH:
+                self._breaches_waiting[record["id"]] = record
+        for record_type, record in read:
+            if record_type == CORRELATION_SNAPSHOT:
+                await self._ingest_snapshot(record)
+        # With rows unread, a breach's snapshot may be among them.
+        if self._feed.up_to_date:
+            await self._ingest_orphan_breaches()
+        self._feed.settle()
 
-    async def _ingest_snapshots(self) -> list[dict]:
-        """Primary trigger path: correlation_snapshot assessments.
-
-        Returns the snapshot page (already filtered by cursor) so the fallback
-        path can dedup against it without re-fetching.
-        """
-        result = await self.client.get_assessments(kind="correlation_snapshot")
-        if not result.ok:
-            logger.warning(
-                "respond_snapshot_poll_failed",
-                status_code=result.status_code,
-                error=result.error,
-            )
-            return []
-
-        all_snapshots = result.data or []
-        # Client-side filter by created_after the cursor. v1.5 limitation:
-        # core's /assessments API filters by kind only. Mirrors P3-D.1's same
-        # constraint in correlate.
-        snapshots = filter_after(all_snapshots, self._cursors.snapshot_after)
-        if not snapshots:
-            return all_snapshots
-
-        # Sort by created_at ascending so cursor advances monotonically.
-        snapshots.sort(key=lambda s: s.get("created_at", ""))
+    async def _ingest_snapshot(self, snap: dict) -> None:
+        """Primary trigger path: open an incident from a snapshot, unless its
+        breaches all have one."""
+        snap_id = snap["id"]
         triggered = self._incidents_triggered_from()
-        for snap in snapshots:
-            snap_id = snap.get("id")
-            created_at = snap.get("created_at")
-            if not snap_id or not created_at:
-                continue
-            if snap_id not in triggered:
-                try:
-                    breach_ids = set((snap.get("data") or {}).get("parent_ids") or [])
-                    if breach_ids and breach_ids <= triggered:
-                        # The fallback opened these while correlate was still
-                        # trying to send the snapshot, or correlate sent it
-                        # twice [opensrm-xko6].
-                        logger.info("respond_snapshot_already_covered", snap_id=snap_id)
-                    else:
-                        incident_id = await self._open_incident_from_snapshot(snap)
-                        triggered.update(self._incidents[incident_id].trigger_verdict_ids)
-                except Exception:  # noqa: BLE001
-                    # Defensive: malformed snapshot must not stall the cursor
-                    # forever (would block all subsequent snapshots in the
-                    # batch and on every later cycle).
-                    logger.exception(
-                        "respond_snapshot_open_failed",
-                        snap_id=snap_id,
-                    )
-            # Advance cursor whether opened, skipped (already triggered), or
-            # failed (logged). Asymmetry-fix: only advance after the open
-            # attempt, not before — matches the spec's restartable-on-failure
-            # intent for the snapshot path.
-            self._cursors.snapshot_after = created_at
+        try:
+            breach_ids = set((snap.get("data") or {}).get("parent_ids") or [])
+            for breach_id in breach_ids:
+                self._breaches_waiting.pop(breach_id, None)
+            if snap_id in triggered:
+                return
+            if breach_ids and breach_ids <= triggered:
+                # The fallback opened these while correlate was still trying
+                # to send the snapshot, or correlate sent it twice [opensrm-xko6].
+                logger.info("respond_snapshot_already_covered", snap_id=snap_id)
+                return
+            await self._open_incident_from_snapshot(snap)
+        except Exception:  # noqa: BLE001 - a malformed one must not cost the others
+            logger.exception("respond_snapshot_open_failed", snap_id=snap_id)
 
-        return all_snapshots
-
-    async def _ingest_orphan_breaches(self, snapshot_cache: list[dict]) -> None:
-        """Fallback trigger path: quality_breach verdicts without snapshot.
-
-        For each new quality_breach verdict older than fallback_threshold_seconds:
-        check whether a correlation_snapshot exists referencing it. If yes, skip
-        (already represented). If no, open an incident from the breach directly.
-
-        ``snapshot_cache`` is the per-cycle cache from _ingest_snapshots — used
-        for parent_ids dedup without re-fetching once per breach. v1.5 limitation:
-        if the snapshot list paginates beyond the page limit, snapshots beyond
-        page 1 may be missed (logged as v2 follow-up: server-side parent_ids
-        filter).
+    async def _ingest_orphan_breaches(self) -> None:
+        """Fallback trigger path: open an incident from each waiting breach
+        that is older than the threshold, oldest first.
 
         Logs the threshold value separately so the metadata.fallback_reason
         string stays stable if the threshold becomes operationally configurable.
@@ -567,75 +538,32 @@ class RespondModule:
         cutoff = datetime.now(UTC) - timedelta(
             seconds=self.config.fallback_threshold_seconds
         )
-        cutoff_iso = cutoff.isoformat()
-        # A state saved before 8.1 names no breaches read, so it reads from
-        # the cursor itself.
-        known = self._cursors.breaches_read
-        read_from = self._cursors.breach_after
-        if known:
-            read_from = read_again_from(read_from)
-        # Guard against created_after > created_before, which is undefined at
-        # the core API level. Can happen with clock skew, a stalled worker
-        # whose cursor advanced past now-cutoff, or a manual cursor injection.
-        if read_from and read_from >= cutoff_iso:
-            return
-        result = await self.client.get_verdicts(
-            verdict_type="quality_breach",
-            created_before=cutoff_iso,
-            created_after=read_from,
-        )
-        if not result.ok:
-            logger.warning(
-                "respond_breach_poll_failed",
-                status_code=result.status_code,
-                error=result.error,
-            )
-            return
-
-        breaches = result.data or []
-        if not breaches:
-            return
-
-        # Build the dedup set once from the snapshot cache, not per-breach.
-        snapshotted_breach_ids = breach_ids_with_snapshots(snapshot_cache)
-
-        breaches.sort(key=lambda b: b.get("created_at", ""))
-        triggered = self._incidents_triggered_from()
-        for breach in breaches:
-            breach_id = breach.get("id")
-            created_at = breach.get("created_at")
-            if not breach_id or not created_at:
+        # One whose time does not parse has no age to wait for.
+        stamps = {
+            breach_id: instant(breach.get("created_at")) or cutoff
+            for breach_id, breach in self._breaches_waiting.items()
+        }
+        due = sorted((at, breach_id) for breach_id, at in stamps.items() if at <= cutoff)
+        for _, breach_id in due:
+            breach = self._breaches_waiting.pop(breach_id)
+            if breach_id in self._incidents_triggered_from():
                 continue
             try:
-                if breach_id in known or breach_id in triggered:
-                    pass  # already read, or opened, in a prior cycle
-                elif breach_id in snapshotted_breach_ids:
-                    pass  # represented by a snapshot incident — fallback skipped
-                else:
-                    opened_id = await self._open_incident_from_breach(breach)
-                    logger.info(
-                        "respond_fallback_trigger_used",
-                        incident_id=opened_id,
-                        breach_id=breach_id,
-                        fallback_threshold_seconds=self.config.fallback_threshold_seconds,
-                    )
-            except Exception:  # noqa: BLE001
-                logger.exception(
-                    "respond_breach_open_failed",
+                opened_id = await self._open_incident_from_breach(breach)
+                logger.info(
+                    "respond_fallback_trigger_used",
+                    incident_id=opened_id,
                     breach_id=breach_id,
+                    fallback_threshold_seconds=self.config.fallback_threshold_seconds,
                 )
-            # Advance cursor after every breach (opened, skipped, or failed)
-            # so a single bad record doesn't permanently stall the cursor.
-            self._cursors.breach_after = created_at
-            known[breach_id] = created_at
-        self._cursors.breaches_read = still_read_again(known, self._cursors.breach_after)
+            except Exception:  # noqa: BLE001 - a bad record must not cost the others
+                logger.exception("respond_breach_open_failed", breach_id=breach_id)
 
     def _incidents_triggered_from(self) -> set[str]:
         """Union of trigger_verdict_ids across all active incidents.
 
-        Used to dedup snapshots and breaches if cursor advancement hiccups
-        (e.g. process restart with stale cursor). A trigger we've already
-        opened an incident for must not produce another incident.
+        A trigger we've already opened an incident for must not produce
+        another incident.
         """
         seen: set[str] = set()
         for ctx in self._incidents.values():
@@ -1457,14 +1385,16 @@ class RespondModule:
                 )
 
     async def get_state(self) -> dict:
-        """Return cursors + active incidents (with terminal-state pruning).
+        """Return the feed's position, the breaches waiting for a snapshot and
+        the incidents (with terminal-state pruning).
 
         Pruning rule: incidents in TERMINAL_STATES whose updated_at is older
         than config.terminal_retention_seconds are dropped. Active incidents
         are never pruned regardless of age.
         """
         return {
-            "cursors": self._cursors.to_dict(),
+            "feed": self._feed.state(),
+            "breaches_waiting": dict(self._breaches_waiting),
             "cooldowns": {name: dict(targets) for name, targets in self._cooldowns.items()},
             "incidents": {
                 inc_id: incident_context_to_dict(ctx)

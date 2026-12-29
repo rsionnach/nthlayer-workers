@@ -133,7 +133,7 @@ class TestProcessCycle:
         client.submit_assessment.assert_awaited_once()
 
     async def test_state_persistence_roundtrip(self):
-        """Cursor and window state persist and restore."""
+        """The feed's position and window state persist and restore."""
         now = datetime.now(UTC)
         client = AsyncMock()
         client.get_verdicts = AsyncMock(return_value=APIResult(ok=True, status_code=200, data=[]))
@@ -152,13 +152,12 @@ class TestProcessCycle:
         await module.process_cycle()
 
         state = await module.get_state()
-        assert state.get("cursor") is not None
         assert "payment-api:production" in state["windows"]
 
         # Restore into new module
         module2 = CorrelateSessionModule(client=client)
         await module2.restore_state(state)
-        assert module2._cursor == state["cursor"]
+        assert (await module2.get_state())["feed"] == state["feed"]
         assert len(module2._manager.open_windows) == 1
 
     async def test_api_failure_no_crash(self):

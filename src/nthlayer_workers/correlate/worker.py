@@ -19,6 +19,13 @@ import structlog
 from nthlayer_common.api_client import APIResult, CoreAPIClient
 from nthlayer_common.cloudevents import wrap_assessment
 
+from nthlayer_workers.change_feed import (
+    AUTONOMY_CHANGE,
+    DRIFT_SIGNAL,
+    QUALITY_BREACH,
+    SLO_STATUS,
+    ChangeFeed,
+)
 from nthlayer_workers.correlate.breaches import snapshot_breaches
 from nthlayer_workers.correlate.session import (
     CorrelationDomain,
@@ -28,7 +35,6 @@ from nthlayer_workers.correlate.session import (
 from nthlayer_workers.correlate.timestamps import parse_aware
 from nthlayer_workers.correlate.types import EventType, SitRepEvent
 from nthlayer_workers.derived_ids import derived_id, verdict_service
-from nthlayer_workers.late_events import LATE_SECONDS
 
 logger = structlog.get_logger()
 
@@ -39,17 +45,23 @@ _REFUSED_FOR_GOOD = frozenset({400, 409, 422})
 # breach by then. A core that cannot be reached is waited for.
 _REFUSED_TOO_LONG_SECONDS = 300.0
 
+_EVENT_TYPES = (QUALITY_BREACH, AUTONOMY_CHANGE, SLO_STATUS, DRIFT_SIGNAL)
+
 
 @dataclass
 class CorrelateSessionModule:
     """Session window-based event correlation.
 
     Each process_cycle():
-    1. Polls core API for new verdicts + assessments since cursor
+    1. Reads new verdicts + assessments from core's change feed
     2. Converts to SitRepEvents, ingests into session windows
     3. Closes windows that hit their close conditions
     4. For each closed window, builds correlation_snapshot assessment
     5. Submits snapshots to core, and again next cycle those it did not take
+
+    It runs on its interval only, not when the feed has a row: a breach closes
+    its window in the cycle that reads it, so one cycle for each row would put
+    the breaches of one incident in a snapshot each [opensrm-iibu].
     """
 
     client: CoreAPIClient
@@ -59,25 +71,15 @@ class CorrelateSessionModule:
     # those in [first breach - lookback, first breach + skew].
     change_lookback_seconds: float = 1800.0
     change_skew_seconds: float = 60.0
-    late_seconds: float = LATE_SECONDS
 
     def __post_init__(self):
         self._manager = SessionWindowManager(
             gap_seconds=self.gap_seconds,
             max_duration_seconds=self.max_duration_seconds,
         )
-        # Polls read from here on: late_seconds before the latest event, or
-        # before the oldest event of a window still open, which is saved
-        # without its events and reads them again after a restart.
-        self._cursor: str | None = None
-        self._latest: datetime | None = None
-        # time.monotonic() since when each cycle has had a failed read, and
-        # since when core has refused the oldest unsent snapshot.
-        self._reads_failing_since: float | None = None
+        self._feed = ChangeFeed(self.client, _EVENT_TYPES)
+        # time.monotonic() since when core has refused the oldest unsent snapshot.
         self._refused_since: float | None = None
-        # Events ingested since the cursor, id to timestamp, so that reading
-        # that stretch again ingests only what was not there before.
-        self._seen: dict[str, str] = {}
         # Snapshots core has not taken yet, oldest first.
         self._unsent: list[dict] = []
 
@@ -86,15 +88,15 @@ class CorrelateSessionModule:
         return "correlate"
 
     async def restore_state(self, state: dict | None) -> None:
-        """Restore cursor, ingested ids, unsent snapshots and open window
-        metadata from component_state. A state with no ids (saved before 8.1) has the latest
-        event as its cursor, so nothing before it is read again."""
+        """Restore the feed's position, unsent snapshots and open window
+        metadata from component_state."""
         if not state:
             return
-        self._cursor = state.get("cursor")
-        seen = state.get("seen")
-        if isinstance(seen, dict):
-            self._seen = {eid: ts for eid, ts in seen.items() if parse_aware(ts) is not None}
+        if "feed" in state:
+            self._feed.restore(state["feed"])
+        else:
+            for event_type in _EVENT_TYPES:
+                self._feed.start_from(event_type, state.get("cursor"), state.get("seen"))
         self._unsent = list(state.get("unsent") or [])
         windows = state.get("windows", {})
         for key, metadata in windows.items():
@@ -106,12 +108,12 @@ class CorrelateSessionModule:
 
     async def process_cycle(self) -> None:
         """One correlation cycle."""
-        # Before any new one: respond and learn read past a snapshot older
-        # than the last they read.
+        # Before any new one: respond opens incidents in the order core
+        # stored their snapshots.
         await self._send_unsent()
 
-        # 1. Poll core for new events
-        events = await self._poll_events()
+        # 1. Read core's new events
+        events = await self._read_events()
 
         # 2. Ingest into session windows
         for event in events:
@@ -127,111 +129,35 @@ class CorrelateSessionModule:
         if closed:
             await self._emit_snapshots(closed)
 
-        # 5. Last: the windows still open hold the cursor back
-        self._advance_cursor()
+        # 5. Last: a window still open is saved without its events, which are
+        # read again after a restart
+        self._feed.settle({
+            event.id for window in self._manager.open_windows.values() for event in window.events
+        })
 
     async def get_state(self) -> dict:
-        """Return cursor, ingested ids, unsent snapshots and open window
+        """Return the feed's position, unsent snapshots and open window
         metadata for persistence."""
-        state: dict[str, Any] = {}
-        if self._cursor:
-            state["cursor"] = self._cursor
-        # Not those in an open window: it is saved without its events, which
-        # are read again after a restart.
-        in_open_window = {
-            event.id for window in self._manager.open_windows.values() for event in window.events
-        }
-        seen = {eid: ts for eid, ts in self._seen.items() if eid not in in_open_window}
-        if seen:
-            state["seen"] = seen
+        state: dict[str, Any] = {"feed": self._feed.state()}
         if self._unsent:
             state["unsent"] = list(self._unsent)
         state["windows"] = self._manager.to_state()
         return state
 
-    async def _poll_events(self) -> list[SitRepEvent]:
-        """Poll core API for verdicts and assessments not ingested yet."""
-        events: list[SitRepEvent] = []
-        read_failed = False
-
-        # Poll verdicts (quality_breach, autonomy_change)
-        verdict_params: dict[str, Any] = {"limit": 100}
-        if self._cursor:
-            verdict_params["created_after"] = self._cursor
-        for vtype in ("quality_breach", "autonomy_change"):
-            result = await self.client.get_verdicts(verdict_type=vtype, **verdict_params)
-            read_failed |= not result.ok
-            if result.ok and result.data:
-                for v in result.data:
-                    events.append(verdict_to_event(v))
-
-        # Poll assessments (slo_status, drift_signal).
-        # v1.5 limitation: assessments API has no created_after filter.
-        # Client-side filtering against cursor. If volume exceeds limit=100,
-        # newer assessments beyond page boundary are silently missed until
-        # the next cycle. Tracked as a known v1.5 constraint.
-        cursor_dt = parse_aware(self._cursor)
-        for kind in ("slo_status", "drift_signal"):
-            result = await self.client.get_assessments(kind=kind, limit=100)
-            read_failed |= not result.ok
-            if result.ok and result.data:
-                for a in result.data:
-                    if cursor_dt:
-                        a_dt = parse_aware(a.get("created_at"))
-                        if a_dt and a_dt <= cursor_dt:
-                            continue
-                    events.append(assessment_to_event(a))
-
-        if not read_failed:
-            self._reads_failing_since = None
-        elif self._reads_failing_since is None:
-            self._reads_failing_since = time.monotonic()
-
-        events = [e for e in events if e.id not in self._seen]
-
-        # By instant, not by text: producers write Z, +00:00 and other
-        # offsets, which sort wrongly as strings [opensrm-4epo]. An event
-        # whose timestamp does not parse cannot be placed in a window or
-        # against the cursor, so it is passed over.
-        dated = {e.id: at for e in events if (at := parse_aware(e.timestamp)) is not None}
-        unparseable = sum(1 for e in events if e.id not in dated)
-        if self._cursor is not None and cursor_dt is None:
-            unparseable += 1
-        if unparseable:
-            logger.warning(
-                "correlate_cursor_timestamps_unparseable",
-                count=unparseable,
-                cursor_unparseable=self._cursor is not None and cursor_dt is None,
-            )
-        if dated:
-            newest = max(dated.values())
-            self._latest = newest if self._latest is None else max(self._latest, newest)
-            self._seen.update((eid, at.isoformat()) for eid, at in dated.items())
-
-        return [e for e in events if e.id in dated]
-
-    def _advance_cursor(self) -> None:
-        """Move the cursor up to the oldest event that may be read again, and
-        forget the ids before it. It never moves back."""
-        if self._latest is None:
-            return
-        # A failed read may have missed the events of a window restored
-        # without them. Waited out for as long as a window can last.
-        failing_since = self._reads_failing_since
-        if (failing_since is not None
-                and time.monotonic() - failing_since < self.max_duration_seconds):
-            return
-        settled = min([
-            self._latest - timedelta(seconds=self.late_seconds),
-            # Just before: _poll_events skips an assessment at the cursor.
-            *(at - timedelta(microseconds=1) for window in self._manager.open_windows.values()
-              for event in window.events
-              if (at := parse_aware(event.timestamp)) is not None),
-        ])
-        cursor_dt = parse_aware(self._cursor)
-        if cursor_dt is None or settled > cursor_dt:
-            self._cursor, cursor_dt = settled.isoformat(), settled
-        self._seen = {eid: ts for eid, ts in self._seen.items() if parse_aware(ts) >= cursor_dt}
+    async def _read_events(self) -> list[SitRepEvent]:
+        """The verdicts and assessments not ingested yet, as events."""
+        events = []
+        for record_type, record in await self._feed.read():
+            to_event = verdict_to_event if record_type.kind == "verdict" else assessment_to_event
+            try:
+                events.append(to_event(record))
+            except Exception:  # noqa: BLE001 - one record must not cost the others
+                logger.exception("correlate_record_unreadable", record_id=record["id"])
+        # An event whose timestamp does not parse cannot be placed in a window.
+        dated = [event for event in events if parse_aware(event.timestamp) is not None]
+        if len(dated) < len(events):
+            logger.warning("correlate_event_timestamps_unparseable", count=len(events) - len(dated))
+        return dated
 
     async def _send_unsent(self) -> None:
         """Submit the snapshots core has not taken, oldest first, as they were

@@ -5,7 +5,7 @@ producers, with ``Z`` or ``+00:00`` or no offset at all, and sometimes as
 ``datetime`` objects already. Comparing an aware time with a naive one
 raises, so every reader normalises the same way: naive reads as UTC.
 Every correlate site that parses a timestamp uses it: session windows and
-their restore, the poll cursor, snapshot breach order, temporal grouping,
+their restore, snapshot breach order, temporal grouping,
 dedup, change ranking and the replay CLI [opensrm-o7kk], summary sampling
 and the engine's first/last seen [opensrm-ma17], and the SQLite event
 store's ts_utc column [opensrm-ffpk].

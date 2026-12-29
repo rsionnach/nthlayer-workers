@@ -30,3 +30,38 @@ worker takes no lease, so the new one would run beside it.
   not answer, the incident waits for the next cycle.
 - **A hung module keeps its lease,** so a standby does not take over from it.
   Watch `running_since` in `module_status`.
+
+## 9.1: records come from core's change feed
+
+`correlate.session`, `respond` and `learn.retrospective` follow core's change
+feed (opensrm-iibu, opensrm-ace3). There is nothing to do: the saved cursors
+are taken up at the first start.
+
+**Upgrade core to 5.7.0 or later to get it.** With an older core these modules
+list the newest 1000 records of each type at every cycle and log
+`feed_not_served` once. An upgraded core is followed from the next cycle.
+
+- **A burst is read whole.** Before, more than 100 new records of one type
+  between two cycles lost the older ones.
+- **`respond` starts within about a second** of a snapshot or an approval,
+  not at its next cycle. `--respond-interval` still sets how often it runs
+  otherwise.
+- **If core's store is replaced** by an older backup, the modules log
+  `feed_cursor_ahead` and go on from what it holds.
+- **`feed_cursor_given_up`** means core listed its records but failed to send
+  the feed for 30 seconds (an hour, when it did not list one of the types
+  either). The modules list the newest 1000 of each type and follow from there.
+- **`feed_list_shortened`** means an older core failed to list a type for 15
+  minutes, as one record it cannot send makes it. The modules read what came
+  since, the newest 100 at a time, and may miss older ones. A restart of the
+  worker in those 15 minutes, or a failure of another kind (core not reached,
+  say), begins them again, so it can miss a few more.
+- **`feed_backlog`** means more than 10,000 rows were waiting. The rest are
+  read in the next cycles.
+- **Renamed:** the log event `correlate_cursor_timestamps_unparseable` is now
+  `correlate_event_timestamps_unparseable`.
+
+**Going back to 9.0:** it does not read the position 9.1 saved, so it takes up
+the newest 100 records of each type again. `correlate` can send a snapshot of
+events it has already grouped, and `respond` can open an incident again when it
+was resolved more than 24 hours ago.

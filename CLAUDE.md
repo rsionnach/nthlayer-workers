@@ -28,7 +28,9 @@ verdict chain, or make module composition impossible.
    inside `process_cycle()` that fires "every N seconds." If you need
    a different cadence, register a separate module at that cadence.
    This is why observe / correlate were both split into 3 modules at
-   P3-B.2 / P3-D.2. Each module runs in its own task on one shared event
+   P3-B.2 / P3-D.2. To run sooner than the interval on a change in core, give
+   the module a `wait_for_change` method: the runner does the waiting
+   [opensrm-iibu]. Each module runs in its own task on one shared event
    loop [opensrm-xko6]: never block it (await I/O, or `asyncio.to_thread`),
    and register a new module with a `CoreAPIClient` of its own. A module runs
    only while its process holds its lease [opensrm-6aww]. Losing the lease

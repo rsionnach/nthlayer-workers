@@ -1,7 +1,6 @@
 """Tests for RespondModule worker (P3-E.1)."""
 from __future__ import annotations
 
-import json
 import re
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
@@ -22,7 +21,6 @@ from nthlayer_workers.respond.types import (
     IncidentState,
 )
 from nthlayer_workers.respond.worker import (
-    Cursors,
     RespondModule,
     _is_terminal_and_aged,
     _NoopContextStore,
@@ -89,15 +87,12 @@ def test_respond_module_satisfies_worker_protocol(fake_client, config):
 async def test_restore_state_none_leaves_defaults(fake_client, config):
     module = RespondModule(client=fake_client, config=config)
     await module.restore_state(None)
-    assert module._cursors.snapshot_after is None
-    assert module._cursors.breach_after is None
     assert module._incidents == {}
 
 
 async def test_restore_state_empty_dict(fake_client, config):
     module = RespondModule(client=fake_client, config=config)
     await module.restore_state({})
-    assert module._cursors.snapshot_after is None
     assert module._incidents == {}
 
 
@@ -106,16 +101,12 @@ async def test_restore_state_empty_dict(fake_client, config):
 # ------------------------------------------------------------------ #
 
 
-async def test_get_state_serializes_cursors_and_incidents(fake_client, config):
+async def test_get_state_serializes_incidents(fake_client, config):
     module = RespondModule(client=fake_client, config=config)
-    module._cursors = Cursors(snapshot_after="2026-04-25T12:00:00+00:00",
-                              breach_after="2026-04-25T11:59:00+00:00")
     ctx = make_context(state=IncidentState.TRIAGING, verdict_chain=["vrd-1", "vrd-2"])
     module._incidents[ctx.id] = ctx
 
     state = await module.get_state()
-    assert state["cursors"]["snapshot_after"] == "2026-04-25T12:00:00+00:00"
-    assert state["cursors"]["breach_after"] == "2026-04-25T11:59:00+00:00"
     assert ctx.id in state["incidents"]
 
 
@@ -156,7 +147,7 @@ async def test_get_state_prunes_terminal_aged_incidents(fake_client, config):
 
 
 async def test_state_roundtrip_preserves_all_fields(fake_client, config):
-    """get_state → restore_state on a fresh module restores cursors and incidents.
+    """get_state → restore_state on a fresh module restores incidents.
 
     P3-E.1 critical invariant: verdict_chain MUST survive roundtrip. Without
     it, post-restart _emit_verdict reads context.verdict_chain[-1] against an
@@ -164,7 +155,7 @@ async def test_state_roundtrip_preserves_all_fields(fake_client, config):
     breaking lineage continuity across restarts.
     """
     src = RespondModule(client=fake_client, config=config)
-    src._cursors = Cursors(snapshot_after="2026-04-25T10:00:00+00:00")
+    src._breaches_waiting = {"vrd-9": _breach(breach_id="vrd-9")}
     ctx = make_context(
         incident_id="INC-ROUND",
         state=IncidentState.INVESTIGATING,
@@ -179,7 +170,7 @@ async def test_state_roundtrip_preserves_all_fields(fake_client, config):
     dst = RespondModule(client=fake_client, config=config)
     await dst.restore_state(state)
 
-    assert dst._cursors.snapshot_after == "2026-04-25T10:00:00+00:00"
+    assert dst._breaches_waiting == src._breaches_waiting
     assert "INC-ROUND" in dst._incidents
     restored = dst._incidents["INC-ROUND"]
     assert restored.state == IncidentState.INVESTIGATING
@@ -198,10 +189,9 @@ async def test_restore_state_skips_corrupt_incident(fake_client, config):
             "INC-BAD": {"this_is_not_a_valid": "incident_dict"},
         },
     }
-    # Should not raise; corrupt incident silently skipped, cursor still restored
+    # Should not raise; corrupt incident silently skipped
     await module.restore_state(state)
     assert "INC-BAD" not in module._incidents
-    assert module._cursors.snapshot_after == "2026-04-25T10:00:00Z"
 
 
 # ------------------------------------------------------------------ #
@@ -347,7 +337,7 @@ async def test_ingest_snapshot_metadata_populated(fake_client, config):
     assert inc.metadata["affected_services"] == ["fraud-detect", "payment-api"]
 
 
-async def test_ingest_snapshot_cursor_advances(fake_client, config):
+async def test_ingest_each_new_snapshot_once(fake_client, config):
     snaps = [
         _snapshot(snap_id="asm-1", created_at="2026-04-25T11:00:00+00:00"),
         _snapshot(snap_id="asm-2", created_at="2026-04-25T12:00:00+00:00"),
@@ -357,9 +347,10 @@ async def test_ingest_snapshot_cursor_advances(fake_client, config):
 
     module = RespondModule(client=fake_client, config=config)
     await module.process_cycle()
-
-    assert module._cursors.snapshot_after == "2026-04-25T12:00:00+00:00"
     assert len(module._incidents) == 2
+    module._incidents.clear()  # resolved, and past terminal_retention_seconds
+    await module.process_cycle()
+    assert module._incidents == {}
 
 
 async def test_ingest_no_new_snapshots_noop(fake_client, config):
@@ -370,7 +361,6 @@ async def test_ingest_no_new_snapshots_noop(fake_client, config):
     await module.process_cycle()
 
     assert module._incidents == {}
-    assert module._cursors.snapshot_after is None
 
 
 async def test_ingest_already_triggered_snapshot_skipped(fake_client, config):
@@ -409,9 +399,8 @@ async def test_ingest_snapshot_of_breaches_already_triggered(fake_client, config
         existing.trigger_verdict_ids = [breach_id]
         module._incidents[existing.id] = existing
 
-    await module._ingest_snapshots()
+    await module._ingest_triggers()
     assert len(module._incidents) == 2 + opened
-    assert module._cursors.snapshot_after == snap["created_at"]
 
 
 @pytest.mark.parametrize("data", [None, {}], ids=["null", "empty"])
@@ -419,57 +408,9 @@ async def test_ingest_snapshot_with_no_data_opens_its_incident(fake_client, conf
     snap = {**_snapshot(snap_id="asm-bare"), "data": data}
     fake_client.get_assessments = AsyncMock(return_value=_ok_result([snap]))
     module = RespondModule(client=fake_client, config=config)
-    await module._ingest_snapshots()
+    await module._ingest_triggers()
     (incident,) = module._incidents.values()
     assert incident.trigger_verdict_ids == ["asm-bare"]
-
-
-async def test_a_breach_that_lands_behind_the_fallback_s_cursor_opens_its_incident(fake_client, config):
-    """measure posts while respond polls, so a retried breach lands late
-    [opensrm-xko6]. Core filters created_at >= created_after."""
-    rows = [_breach(breach_id="later", created_at="2026-04-25T11:01:00+00:00")]
-    read_from = []
-
-    async def get_verdicts(*, verdict_type, created_before, created_after=None):
-        read_from.append(created_after)
-        return _ok_result([r for r in rows if r["created_at"] >= (created_after or "")])
-
-    fake_client.get_assessments = AsyncMock(return_value=_ok_result([]))
-    fake_client.get_verdicts = get_verdicts
-    module = RespondModule(client=fake_client, config=config)
-    await module._ingest_triggers()
-    rows.append(_breach(breach_id="late", created_at="2026-04-25T11:00:30+00:00"))
-    for _ in range(2):
-        await module._ingest_triggers()
-    assert sorted(i.trigger_verdict_ids for i in module._incidents.values()) == [["late"], ["later"]]
-    assert read_from == [None] + ["2026-04-25T10:58:00+00:00"] * 2  # no further back
-    assert module._cursors.breach_after == "2026-04-25T11:01:00+00:00"
-
-
-async def test_a_breach_read_again_after_its_incident_was_pruned_opens_no_other(fake_client, config):
-    rows = [_breach(breach_id=f"vrd-{n}", created_at=f"2026-04-25T11:00:{n * 10:02}+00:00")
-            for n in range(6)]
-
-    async def get_verdicts(*, verdict_type, created_before, created_after=None):
-        return _ok_result([r for r in rows if r["created_at"] >= (created_after or "")])
-
-    fake_client.get_assessments = AsyncMock(return_value=_ok_result([]))
-    fake_client.get_verdicts = get_verdicts
-    module = RespondModule(client=fake_client, config=config)
-    await module._ingest_triggers()
-    assert len(module._incidents) == 6
-    module._incidents.clear()  # resolved, and past terminal_retention_seconds
-    await module._ingest_triggers()
-
-    after = RespondModule(client=fake_client, config=config)
-    await after.restore_state(json.loads(json.dumps(await module.get_state())))
-    await after._ingest_triggers()
-    assert (module._incidents, after._incidents) == ({}, {})
-
-    # Only what may be read again is remembered.
-    rows.append(_breach(breach_id="vrd-new", created_at="2026-04-25T12:00:00+00:00"))
-    await after._ingest_triggers()
-    assert list(after._cursors.breaches_read) == ["vrd-new"]
 
 
 async def test_a_breach_its_snapshot_covered_is_remembered_as_read(fake_client, config):
@@ -497,20 +438,10 @@ async def test_a_breach_time_core_keeps_as_it_came_is_read_once(fake_client, con
         return_value=_ok_result([_breach(breach_id="vrd-1", created_at=created_at)]))
     module = RespondModule(client=fake_client, config=config)
     await module._ingest_triggers()
+    assert [i.trigger_verdict_ids for i in module._incidents.values()] == [["vrd-1"]]
     module._incidents.clear()  # pruned
     await module._ingest_triggers()
     assert module._incidents == {}
-    assert module._cursors.breaches_read == {"vrd-1": created_at}
-
-
-async def test_a_state_saved_before_8_1_reopens_nothing_before_its_cursor(fake_client, config):
-    # It names no breaches read, so none before the cursor is read again.
-    fake_client.get_verdicts = AsyncMock(return_value=_ok_result([]))
-    module = RespondModule(client=fake_client, config=config)
-    await module.restore_state({"cursors": {"snapshot_after": None,
-                                            "breach_after": "2026-04-25T11:00:00+00:00"}})
-    await module._ingest_orphan_breaches([])
-    assert fake_client.get_verdicts.await_args.kwargs["created_after"] == "2026-04-25T11:00:00+00:00"
 
 
 async def test_ingest_two_snapshots_of_one_breach_open_one_incident(fake_client, config):
@@ -521,7 +452,7 @@ async def test_ingest_two_snapshots_of_one_breach_open_one_incident(fake_client,
     fake_client.get_assessments = AsyncMock(return_value=_ok_result(snaps))
     fake_client.get_verdicts = AsyncMock(return_value=_ok_result([]))
     module = RespondModule(client=fake_client, config=config)
-    await module._ingest_snapshots()
+    await module._ingest_triggers()
     (incident,) = module._incidents.values()
     assert incident.trigger_verdict_ids == ["asm-1", "vrd-1"]
 
@@ -534,8 +465,7 @@ async def test_ingest_unreadable_parent_ids_do_not_hold_back_later_snapshots(fak
     ]
     fake_client.get_assessments = AsyncMock(return_value=_ok_result(snaps))
     module = RespondModule(client=fake_client, config=config)
-    await module._ingest_snapshots()
-    assert module._cursors.snapshot_after == "2026-04-25T12:00:00+00:00"
+    await module._ingest_triggers()
     assert any("asm-good" in i.trigger_verdict_ids for i in module._incidents.values())
 
 
@@ -970,43 +900,19 @@ async def test_resolve_tiers_degrades_on_manifest_fetch_exception(fake_client, c
     assert inc.topology["services"][0]["tier"] == "standard"
 
 
-async def test_fallback_skipped_when_cursor_ahead_of_cutoff(fake_client, config):
-    """R5 edge case fix: if breach_after >= cutoff (clock skew or stalled
-    worker), the worker must not request created_after > created_before
-    from the API (undefined at the core API level)."""
+async def test_a_breach_that_cannot_be_opened_does_not_hold_back_the_next(fake_client, config):
+    breaches = [
+        _breach(breach_id="vrd-bad", created_at="2026-04-25T10:00:00+00:00", service=["a", "list"]),
+        _breach(breach_id="vrd-good", created_at="2026-04-25T11:00:00+00:00"),
+    ]
     fake_client.get_assessments = AsyncMock(return_value=_ok_result([]))
-    fake_client.get_verdicts = AsyncMock(return_value=_ok_result([]))
-
+    fake_client.get_verdicts = AsyncMock(return_value=_ok_result(breaches))
     module = RespondModule(client=fake_client, config=config)
-    # Cursor far in the future relative to (now - fallback_threshold_seconds)
-    future = (datetime.now(UTC) + timedelta(days=365)).isoformat()
-    module._cursors.breach_after = future
-
-    await module._ingest_triggers()
-    # The verdict-poll must have been skipped — get_verdicts not called
-    fake_client.get_verdicts.assert_not_awaited()
-
-
-async def test_breach_path_cursor_advances_on_open_failure(fake_client, config):
-    """R5 correctness fix: a malformed breach must not stall the cursor.
-
-    The wrapper try/except in _ingest_orphan_breaches catches open failures,
-    logs them, and still advances the cursor so the next cycle moves past
-    the bad record instead of looping forever.
-    """
-    bad_breach = {
-        "id": "vrd-bad",
-        "created_at": "2026-04-25T10:00:00+00:00",
-        # Missing service field — open_from_breach falls back to "unknown"
-    }
-    fake_client.get_assessments = AsyncMock(return_value=_ok_result([]))
-    fake_client.get_verdicts = AsyncMock(return_value=_ok_result([bad_breach]))
-    fake_client.get_manifest = AsyncMock(return_value=_err_result(404))
-
-    module = RespondModule(client=fake_client, config=config)
-    await module._ingest_triggers()
-    # Cursor advanced past the bad record
-    assert module._cursors.breach_after == "2026-04-25T10:00:00+00:00"
+    with structlog.testing.capture_logs() as logs:
+        await module._ingest_triggers()
+        await module._ingest_triggers()
+    assert [i.trigger_verdict_ids for i in module._incidents.values()] == [["vrd-good"]]
+    assert [e["breach_id"] for e in logs if e["event"] == "respond_breach_open_failed"] == ["vrd-bad"]
 
 
 async def test_drive_no_incidents_no_coordinator_init(fake_client, config):
@@ -1019,19 +925,6 @@ async def test_drive_no_incidents_no_coordinator_init(fake_client, config):
 
     assert module._coordinator is None
     assert module._agents is None
-
-
-async def test_ingest_breach_cursor_advances(fake_client, config):
-    breaches = [
-        _breach(breach_id="vrd-1", created_at="2026-04-25T10:00:00+00:00"),
-        _breach(breach_id="vrd-2", created_at="2026-04-25T11:00:00+00:00"),
-    ]
-    fake_client.get_assessments = AsyncMock(return_value=_ok_result([]))
-    fake_client.get_verdicts = AsyncMock(return_value=_ok_result(breaches))
-
-    module = RespondModule(client=fake_client, config=config)
-    await module.process_cycle()
-    assert module._cursors.breach_after == "2026-04-25T11:00:00+00:00"
 
 
 # ------------------------------------------------------------------ #

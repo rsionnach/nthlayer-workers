@@ -20,6 +20,8 @@ from collections.abc import Iterable
 
 from nthlayer_common.api_client import APIResult
 
+from tests.core_feed import NoFeed
+
 # -- core's read: store.py _with_derived (nthlayer-core 4.2.0 to 4.4.4) ------
 #
 # A COPY of core's rule, read from its source and CLAUDE.md hard rule 2, not
@@ -92,7 +94,7 @@ def failed(status_code: int = 503) -> APIResult:
     return APIResult(ok=False, status_code=status_code, error="unavailable")
 
 
-class FakeCore:
+class FakeCore(NoFeed):
     """Verdicts with lineage, assessments and cases, behind the client's
     method names. ``fail`` names methods that answer 503 until removed."""
 
