@@ -1,0 +1,426 @@
+"""New records from core, each once [opensrm-iibu, opensrm-ace3].
+
+Decision: nthlayer ``docs/superpowers/decisions/workers-change-feed-consumers.md``.
+
+``ChangeFeed`` lists, then follows. It notes core's ``last_seq``, lists the
+newest records of the types its module names, then follows ``GET /events`` from
+that seq, which misses nothing however large a burst. It lists again every
+``RESYNC_SECONDS`` and after a restart, for what a seq cannot show: rows that a
+restored store wrote under numbers already passed. A record read either way is
+known by its id.
+
+A core that does not serve the feed with its records (before 5.7.0) is listed
+at every read.
+
+A module's cycle:
+
+    for record_type, record in await feed.read():
+        ...
+    feed.settle(unfinished)   # ids to be read again after a restart
+    state["feed"] = feed.state()
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Collection, Iterable
+from contextlib import aclosing
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any, NamedTuple
+
+import structlog
+from nthlayer_common.api_client import APIResult, CoreAPIClient, CoreAPIError
+
+logger = structlog.get_logger()
+
+# A producer stamps ``created_at`` before it posts, so a record can land behind
+# later ones by as long as CoreAPIClient retries (about 127s). A list reaches
+# this much further back than the newest record read.
+LATE_SECONDS = 180.0
+RESYNC_SECONDS = 300.0
+# How soon to list again when a list failed.
+LIST_RETRY_SECONDS = 30.0
+# How far back the ids of a type are kept while its list keeps failing.
+MAX_LIST_SPAN_SECONDS = 3600.0
+
+# Rows in one feed page and records in one list: core's LIMIT_CAP.
+PAGE_LIMIT = 1000
+# A list with nothing to start from takes records of any age, so only a few.
+FIRST_LIST_LIMIT = 100
+# The most rows one read takes. What is left is there for the next.
+MAX_ROWS_PER_READ = 10_000
+
+# Statuses that say nothing about whether core can serve the feed, besides 0
+# (no answer) and 5xx.
+_NO_VERDICT_ON_THE_FEED = frozenset({401, 403, 408, 429})
+
+
+class RecordType(NamedTuple):
+    """A feed kind, and the record's own ``type`` (verdict) or ``kind``
+    (assessment)."""
+
+    kind: str
+    name: str
+
+    def __str__(self) -> str:
+        return f"{self.kind}:{self.name}"
+
+
+QUALITY_BREACH = RecordType("verdict", "quality_breach")
+AUTONOMY_CHANGE = RecordType("verdict", "autonomy_change")
+APPROVAL = RecordType("verdict", "approval")
+SLO_STATUS = RecordType("assessment", "slo_status")
+DRIFT_SIGNAL = RecordType("assessment", "drift_signal")
+CORRELATION_SNAPSHOT = RecordType("assessment", "correlation_snapshot")
+
+
+class _Read(NamedTuple):
+    """What is kept of a record once it has been read."""
+
+    at: datetime | None  # its created_at
+    seq: int | None  # its feed row's, unless only a list has returned it
+
+
+@dataclass
+class _Known:
+    """One type's records read so far, as far back as a list may return them."""
+
+    # The next list takes records created after this; None is any age.
+    list_from: datetime | None = None
+    read: dict[str, _Read] = field(default_factory=dict)
+    listed: bool = False  # since the last settle()
+
+
+class ChangeFeed:
+    """The new records of ``types``, in the order core stored them."""
+
+    def __init__(self, client: CoreAPIClient, types: Iterable[RecordType]) -> None:
+        self._client = client
+        # Listed in this order: name a type before those derived from it, so
+        # that a list never holds a derived record without its source.
+        self._known = {record_type: _Known() for record_type in types}
+        # The last feed row read. None: list, then follow from last_seq.
+        self._after: int | None = None
+        # What a restart reads on from: before any unfinished record.
+        self._saved_after: int | None = None
+        self._unfinished: frozenset[str] = frozenset()
+        self._unsettled: set[str] = set()  # read since the last settle()
+        self._latest: datetime | None = None  # newest created_at read
+        self._list_due_at = 0.0  # time.monotonic()
+        self._up_to_date = False
+        self._feed_error: str | None = None  # logged once until it changes
+
+    @property
+    def up_to_date(self) -> bool:
+        """Whether the last read reached the end of what core holds. False when
+        core did not answer, or rows are left for the next read."""
+        return self._up_to_date
+
+    # -- State ---------------------------------------------------------------
+
+    def state(self) -> dict[str, Any]:
+        """What ``restore`` takes, as of the last ``settle``."""
+        again = self._unfinished | self._unsettled
+        return {
+            "after": self._saved_after,
+            "types": {
+                str(record_type): {
+                    "list_from": _text(known.list_from),
+                    "read": {rid: [_text(read.at), read.seq] for rid, read in known.read.items()
+                             if rid not in again},
+                }
+                for record_type, known in self._known.items()
+            },
+        }
+
+    def restore(self, state: Any) -> None:
+        """Take up a saved ``state``. What does not read as one is left out,
+        and costs a list."""
+        if not isinstance(state, dict):
+            return
+        self._after = self._saved_after = _seq(state.get("after"))
+        types = state.get("types")
+        for record_type, known in self._known.items():
+            saved = types.get(str(record_type)) if isinstance(types, dict) else None
+            if not isinstance(saved, dict):
+                # Its rows before ``after`` may never have been read.
+                self._after = self._saved_after = None
+                continue
+            known.list_from = _instant(saved.get("list_from"))
+            read = saved.get("read")
+            for rid, entry in read.items() if isinstance(read, dict) else ():
+                if isinstance(entry, list) and len(entry) == 2:
+                    known.read[rid] = _Read(_instant(entry[0]), _seq(entry[1]))
+
+    def start_from(self, record_type: RecordType, created_after: Any, read: Any = None) -> None:
+        """Take up a timestamp cursor saved before 9.1, with the ids (to their
+        ``created_at``) that were read after it."""
+        known = self._known[record_type]
+        known.list_from = _instant(created_after)
+        for rid, created_at in read.items() if isinstance(read, dict) else ():
+            if (at := _instant(created_at)) is not None:
+                known.read[rid] = _Read(at, None)
+
+    def settle(self, unfinished: Collection[str] = ()) -> None:
+        """Note that what was read is dealt with, but for the ids in
+        ``unfinished``, which a restart from ``state()`` returns again. Forgets
+        the ids that no later read can return."""
+        self._unfinished = frozenset(unfinished)
+        self._unsettled.clear()
+        reads = {rid: read for known in self._known.values() for rid, read in known.read.items()
+                 if rid in self._unfinished}
+        self._saved_after = self._after
+        if self._after is not None:
+            seqs = [read.seq for read in reads.values() if read.seq is not None]
+            self._saved_after = min([self._after, *(seq - 1 for seq in seqs)])
+        for known in self._known.values():
+            self._advance(known, reads)
+
+    def _advance(self, known: _Known, unfinished: dict[str, _Read]) -> None:
+        if self._latest is not None:
+            latest = min(self._latest, datetime.now(UTC))
+            # Not listed: the records since its last list are still to check.
+            reach = LATE_SECONDS if known.listed else MAX_LIST_SPAN_SECONDS
+            may_advance = known.listed or self._after is not None
+            limits = [latest - timedelta(seconds=reach)]
+            # Just before: a list leaves out one created at list_from itself.
+            limits += [read.at - timedelta(microseconds=1) for rid, read in unfinished.items()
+                       if rid in known.read and read.at is not None]
+            if may_advance and (known.list_from is None or min(limits) > known.list_from):
+                known.list_from = min(limits)
+        known.listed = False
+        known.read = {
+            rid: read for rid, read in known.read.items()
+            if known.list_from is None
+            or (read.at is not None and read.at > known.list_from)
+            or (read.seq is not None and self._saved_after is not None
+                and read.seq > self._saved_after)
+            or rid in unfinished
+        }
+
+    # -- Reading -------------------------------------------------------------
+
+    async def read(self) -> list[tuple[RecordType, dict]]:
+        """The records not returned before. Never raises; see ``up_to_date``."""
+        self._up_to_date = False
+        new: list[tuple[RecordType, dict]] = []
+        if self._after is not None and not await self._follow(new):
+            return new
+        if self._after is None:
+            await self._list_then_follow(new)
+        elif self._up_to_date and time.monotonic() >= self._list_due_at:
+            before = len(new)
+            await self._list(new)
+            if len(new) > before:
+                logger.info("feed_resync_found_records", count=len(new) - before)
+        return new
+
+    async def wait(self, types: Collection[RecordType]) -> None:
+        """Return once the feed has a row of one of ``types`` that ``read`` has
+        not come to. Raises when the feed cannot be followed."""
+        if self._after is None:
+            raise RuntimeError("the change feed is not being followed")
+        rows = self._client.iter_events(
+            after=self._after, kinds=sorted({t.kind for t in types}), follow=True,
+            limit=PAGE_LIMIT, records=True)
+        async with aclosing(rows):
+            async for row in rows:
+                if _type_of(row["kind"], row["record"]) in types:
+                    return
+
+    async def _follow(self, new: list) -> bool:
+        """Add the rows after the cursor; False when core did not answer."""
+        try:
+            await self._read_rows(new)
+        except CoreAPIError as exc:
+            result = exc.result
+            if result.error == "cursor_ahead":
+                # A database error in core reads the same (opensrm-ja4ai).
+                return await self._confirm_ahead(new)
+            if not _is_an_answer(result):
+                self._log_feed_error("feed_read_failed", result)
+                return False
+            # As when it never could: what a list returns meanwhile must not
+            # come again from here.
+            self._log_feed_error("feed_not_served", result)
+            self._after = None
+        except Exception as exc:  # noqa: BLE001 - e.g. httpx.ReadError
+            self._log_feed_error("feed_read_failed", _no_answer(exc))
+            return False
+        return True
+
+    async def _confirm_ahead(self, new: list) -> bool:
+        try:
+            await self._read_rows(new)
+        except CoreAPIError as exc:
+            if exc.result.error != "cursor_ahead":
+                self._log_feed_error("feed_read_failed", exc.result)
+                return False
+            logger.warning("feed_cursor_ahead", **exc.result.detail,
+                           remedy="core's store was replaced: listing, then following its feed")
+            self._after = None
+        except Exception as exc:  # noqa: BLE001 - as in _follow
+            self._log_feed_error("feed_read_failed", _no_answer(exc))
+            return False
+        return True
+
+    async def _read_rows(self, new: list) -> None:
+        count = 0
+        without_record = 0
+        rows = self._client.iter_events(
+            after=self._after, kinds=self._kinds(), limit=PAGE_LIMIT, records=True)
+        try:
+            async with aclosing(rows):
+                async for row in rows:
+                    self._after = row["seq"]
+                    without_record += row["record"] is None
+                    self._take(_type_of(row["kind"], row["record"]), row["record"], row["seq"], new)
+                    count += 1
+                    if count >= MAX_ROWS_PER_READ:
+                        logger.info("feed_backlog", rows_read=count, after=self._after)
+                        return
+        finally:
+            if without_record:  # pruned since, or core could not send it
+                logger.warning("feed_rows_without_record", count=without_record)
+        self._feed_error = None
+        self._up_to_date = True
+
+    async def _list_then_follow(self, new: list) -> None:
+        # Before the lists: a record stored in between is in both, not neither.
+        try:
+            result = await self._client.get_events(after=0, limit=1, records=True)
+        except Exception as exc:  # noqa: BLE001 - as in _follow
+            result = _no_answer(exc)
+        if not result.ok and not _is_an_answer(result):
+            self._log_feed_error("feed_read_failed", result)
+            return
+        last_seq = _last_seq(result)
+        if last_seq is None:
+            self._log_feed_error("feed_not_served", result)
+        if await self._list(new) and last_seq is not None:
+            self._after = last_seq
+            self._feed_error = None
+            logger.info("feed_followed", after=last_seq)
+        self._up_to_date = True
+
+    async def _list(self, new: list) -> bool:
+        """Add the listed records not read yet; False when a list failed."""
+        found: list[tuple[RecordType, dict]] = []
+        all_listed = True
+        for record_type, known in self._known.items():
+            limit = FIRST_LIST_LIMIT if known.list_from is None else PAGE_LIMIT
+            records = await self._newest(record_type, limit)
+            if records is None:
+                all_listed = False
+                continue
+            known.listed = True
+            times = [_instant(r.get("created_at")) for r in records]
+            for record, at in zip(records, times, strict=True):
+                if known.list_from is None or (at is not None and at > known.list_from):
+                    self._take(record_type, record, None, found)
+            if len(records) < limit:
+                continue
+            if known.list_from is None:
+                # What this left out stays out.
+                oldest = min((at for at in times if at is not None), default=None)
+                known.list_from = oldest and oldest - timedelta(microseconds=1)
+            elif all(at is not None and at > known.list_from for at in times):
+                logger.warning("feed_list_truncated", type=str(record_type), limit=limit,
+                               list_from=known.list_from.isoformat(), following=self._after is not None)
+        self._list_due_at = time.monotonic() + (
+            RESYNC_SECONDS if all_listed else LIST_RETRY_SECONDS)
+        # Oldest first within a type; the types stay in their order.
+        order = list(self._known)
+        found.sort(key=lambda f: (order.index(f[0]), _instant(f[1].get("created_at"))
+                                  or datetime.max.replace(tzinfo=UTC)))
+        new += found
+        return all_listed
+
+    async def _newest(self, record_type: RecordType, limit: int) -> list[dict] | None:
+        """The newest records of a type, or None."""
+        try:
+            if record_type.kind == "verdict":
+                result = await self._client.get_verdicts(verdict_type=record_type.name, limit=limit)
+            else:
+                result = await self._client.get_assessments(kind=record_type.name, limit=limit)
+        except Exception as exc:  # noqa: BLE001 - as in _follow
+            result = _no_answer(exc)
+        if not result.ok or not isinstance(result.data, list | None):
+            logger.warning("feed_list_failed", type=str(record_type),
+                           status_code=result.status_code, error=result.error)
+            return None
+        return [record for record in result.data or [] if isinstance(record, dict)]
+
+    def _take(self, record_type: RecordType | None, record: Any, seq: int | None,
+              new: list) -> None:
+        """Add a record to ``new`` unless it was read before."""
+        known = self._known.get(record_type)
+        rid = record.get("id") if known is not None else None
+        if not isinstance(rid, str) or not rid:
+            return
+        before = known.read.get(rid)
+        if before is not None:
+            if before.seq is None:
+                known.read[rid] = before._replace(seq=seq)
+            return
+        at = _instant(record.get("created_at"))
+        known.read[rid] = _Read(at, seq)
+        self._unsettled.add(rid)
+        if at is not None:
+            self._latest = at if self._latest is None else max(self._latest, at)
+        new.append((record_type, record))
+
+    def _kinds(self) -> list[str]:
+        return sorted({record_type.kind for record_type in self._known})
+
+    def _log_feed_error(self, event: str, result: APIResult) -> None:
+        error = f"{result.status_code} {result.error}"
+        if error != self._feed_error:
+            self._feed_error = error
+            logger.warning(event, status_code=result.status_code, error=result.error,
+                           detail=result.detail)
+
+
+def _no_answer(exc: Exception) -> APIResult:
+    return APIResult(ok=False, status_code=0, error=repr(exc))
+
+
+def _is_an_answer(result: APIResult) -> bool:
+    """Whether a failed feed read says that core cannot serve it."""
+    status = result.status_code
+    return 0 < status < 500 and status not in _NO_VERDICT_ON_THE_FEED
+
+
+def _last_seq(result: APIResult) -> int | None:
+    """The feed's newest seq from its first row's page, or None. Below that
+    row, it is a database error in core (opensrm-ja4ai)."""
+    if not result.ok or not isinstance(result.data, dict):
+        return None
+    last_seq = _seq(result.data.get("last_seq"))
+    first = next(iter(result.data.get("events") or []), None)
+    seq = _seq(first.get("seq")) if isinstance(first, dict) else 0
+    return None if last_seq is None or seq is None or seq > last_seq else last_seq
+
+
+def _type_of(kind: str, record: Any) -> RecordType | None:
+    if not isinstance(record, dict):
+        return None
+    return RecordType(kind, record.get("type" if kind == "verdict" else "kind"))
+
+
+def _seq(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _instant(value: Any) -> datetime | None:
+    """An ISO 8601 text as an aware time (UTC if it names no zone), or None."""
+    try:
+        at = datetime.fromisoformat(value)
+        return (at if at.tzinfo else at.replace(tzinfo=UTC)).astimezone(UTC)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _text(at: datetime | None) -> str | None:
+    return None if at is None else at.isoformat()
