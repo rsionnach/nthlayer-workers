@@ -497,3 +497,91 @@ class TestHeartbeat:
         assert not task.done()  # it waits for its shutdown, as before
         runner.request_shutdown()
         await asyncio.wait_for(task, BOUND)
+
+
+class _Woken(_Module):
+    """A module with ``wait_for_change``, which returns when ``change`` is set."""
+
+    def __init__(self, name: str, **kwargs: Any):
+        super().__init__(name, **kwargs)
+        self.change = asyncio.Event()
+        self.waits = 0
+        self.waiting = 0
+        self.waited_in_a_cycle = False
+        self.error: BaseException | None = None
+
+    async def wait_for_change(self) -> None:
+        self.waits += 1
+        self.waiting += 1
+        try:
+            if self.error is not None:
+                raise self.error
+            await self.change.wait()
+            self.change.clear()
+        finally:
+            self.waiting -= 1
+
+    async def process_cycle(self) -> None:
+        self.waited_in_a_cycle |= self.waiting > 0
+        await super().process_cycle()
+
+
+class TestAChangeWakesAModule:
+    """[opensrm-iibu]"""
+
+    async def test_it_runs_at_once_and_not_at_its_interval(self):
+        module = _Woken("a")
+        core = _Core()
+
+        def two_changes() -> bool:
+            if module.waiting and module.finished < 3:
+                module.change.set()
+            return module.finished >= 3
+
+        await _run_until(_runner(core, module, interval=3600), two_changes)
+        assert core.saved == ["a"] * 4  # each cycle, then the final save
+        assert not module.waited_in_a_cycle
+
+    async def test_without_a_change_it_runs_at_its_interval(self):
+        module = _Woken("a")
+        await _run_until(_runner(_Core(), module, interval=0.03), lambda: module.finished >= 3)
+        assert (module.waiting, module.waited_in_a_cycle) == (0, False)
+        assert module.waits >= 2
+
+    async def test_changes_without_a_pause_do_not_run_it_without_one(self):
+        module = _Woken("a")
+        module.change.clear = lambda: None
+        module.change.set()
+        runner = _runner(_Core(), module, interval=3600)
+        runner.tick_interval = 0.05
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        await _run_until(runner, lambda: module.finished >= 4)
+        assert loop.time() - start >= 3 * 0.05
+
+    @pytest.mark.parametrize("error", [RuntimeError("no feed"), asyncio.CancelledError()],
+                             ids=["raises", "cancelled"])
+    async def test_a_wait_that_fails_is_tried_once_a_cycle(self, error):
+        module, other = _Woken("a"), _Module("b")
+        module.error = error
+        core = _Core()
+        runner = _runner(core, other)
+        runner.register(module, interval_seconds=0.1)
+        await _run_until(runner, lambda: module.finished >= 3)
+        assert module.waits <= module.finished
+
+    async def test_it_does_not_wait_before_it_is_restored(self):
+        module, other = _Woken("a"), _Module("b")
+        core = _Core(restores={"a": [_UNREACHABLE]})
+        await _run_until(_runner(core, module, other), lambda: other.finished >= 5)
+        assert module.waits == 0
+
+    async def test_a_shutdown_ends_the_wait_and_saves(self):
+        module = _Woken("a")
+        core = _Core()
+        with capture_logs() as logs:
+            await _run_until(_runner(core, module, interval=3600, drain_timeout=BOUND),
+                             lambda: module.waiting == 1)
+        assert module.waiting == 0
+        assert core.saved == ["a", "a"]
+        assert "drain_timed_out" not in [e["event"] for e in logs]

@@ -56,6 +56,11 @@ class WorkerModule(Protocol):
     A module may also have a ``confirm_lease`` attribute, which the runner sets
     to ``ModuleLease.confirm``: await it right before a step that two processes
     must not both do, and skip the step when it is false.
+
+    And it may have ``async def wait_for_change()``, which returns when there is
+    work that should not wait for the interval. The runner awaits it between two
+    cycles, never during one, and cancels it when the next is due. If it raises,
+    it is not awaited again until after the next cycle.
     """
 
     @property
@@ -519,7 +524,8 @@ class ModuleRunner:
         await asyncio.gather(*keepers, return_exceptions=True)
 
     async def _run_while_held(self, reg: RegisteredModule) -> None:
-        """Run the module on its interval, restoring it first if need be."""
+        """Run the module on its interval, or sooner when its
+        ``wait_for_change`` returns, restoring it first if need be."""
         while reg.can_run and not (self._shutdown or self._tasks_ending or reg.lost_lease):
             if (
                 self._is_due(reg)
@@ -528,6 +534,34 @@ class ModuleRunner:
                 and not (self._shutdown or reg.lost_lease)
             ):
                 await self._run_module(reg)
+            # At least this long between two cycles, so that a burst of
+            # changes is a few cycles and not one each.
+            await asyncio.sleep(self.tick_interval)
+            if reg.restored and hasattr(reg.module, "wait_for_change"):
+                await self._wait_until_due(reg)
+
+    async def _wait_until_due(self, reg: RegisteredModule) -> None:
+        """Return when the module is due, by its interval or by a change
+        [opensrm-iibu], or may not run any more."""
+        change = asyncio.create_task(
+            reg.module.wait_for_change(), name=f"change:{reg.module.name}")
+        try:
+            while not (self._is_due(reg) or self._shutdown or reg.lost_lease):
+                await asyncio.wait({change}, timeout=self.tick_interval)
+                if not change.done():
+                    continue
+                if change.cancelled() or (error := change.exception()) is not None:
+                    logger.debug("wait_for_change_failed", module=reg.module.name,
+                                 error="cancelled" if change.cancelled() else repr(error))
+                    return await self._pause_until_due(reg)
+                logger.debug("module_woken", module=reg.module.name)
+                reg.last_run = None
+        finally:
+            change.cancel()
+            await asyncio.gather(change, return_exceptions=True)
+
+    async def _pause_until_due(self, reg: RegisteredModule) -> None:
+        while not (self._is_due(reg) or self._shutdown or reg.lost_lease):
             await asyncio.sleep(self.tick_interval)
 
     @staticmethod
