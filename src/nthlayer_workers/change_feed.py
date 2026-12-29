@@ -254,6 +254,7 @@ class ChangeFeed:
     async def _follow(self, new: list) -> None:
         """Add the rows after the cursor, or forget the cursor when core says
         that it cannot be followed."""
+        start = self._after
         result = await self._try_rows(new)
         if result is not None and _is_an_answer(result):
             # A database error in core reads as one too (opensrm-ja4ai).
@@ -272,16 +273,17 @@ class ChangeFeed:
             self._after = None
         else:
             self._log_feed_error("feed_read_failed", result)
-            if self._failing_since is None:
+            if self._failing_since is None or self._after != start:
                 self._failing_since = time.monotonic()
 
     async def _give_up_cursor(self, new: list) -> None:
         """List in the failing feed's place, and follow from its newest row at
-        the next read. When core does not list either, it is down: keep the
-        cursor, which will miss nothing, and try again later."""
-        all_listed = await self._list(new)
+        the next read. When core lists nothing either, it is down: keep the
+        cursor, which will miss nothing, and try again later. A type that alone
+        is not listed keeps the time to list it from."""
+        await self._list(new)
         self._up_to_date = self._any_listed()
-        if all_listed:
+        if self._up_to_date:
             logger.warning("feed_cursor_given_up", after=self._after,
                            remedy="core lists its records but does not send the rows after this one: "
                                   "listing, then following from its newest row")
@@ -324,10 +326,12 @@ class ChangeFeed:
         # Before the lists: a record stored in between is in both, not neither.
         # With a row, since only then does a core before 5.7.0 show itself.
         result = await self._one_row(after=0)
-        if not result.ok and not _is_an_answer(result):
-            # That row may be one core cannot send. Past the last there is none.
-            result = await self._one_row(after=_PAST_EVERY_ROW)
         last_seq = _last_seq(result)
+        if not result.ok and not _is_an_answer(result):
+            # That row may be one core cannot send. Past the last there is none,
+            # so nothing to tell a last_seq of 0 from an error: not taken.
+            result = await self._one_row(after=_PAST_EVERY_ROW)
+            last_seq = _last_seq(result) or None
         if last_seq is None:
             answered = result.ok or _is_an_answer(result)
             self._log_feed_error("feed_not_served" if answered else "feed_read_failed", result)

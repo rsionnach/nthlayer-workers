@@ -627,7 +627,60 @@ async def test_one_type_that_cannot_be_listed_does_not_hold_back_the_other(
     assert await _ids(feed) == [listed]
     assert feed.up_to_date
     core.fail.clear()
-    assert await _ids(feed) == [left]  # from the cursor it kept
+    assert await _ids(feed) == [left]
+
+
+async def test_an_end_of_feed_of_zero_is_not_taken_when_the_first_row_failed(core):
+    # opensrm-ja4ai: following from it would return all of core's records as new.
+    for n in range(400):
+        core.verdict(f"v{n}", _ago(3600 * 24 * 30))
+    events, answers = core._events, [None, 0]
+
+    async def trouble(params):
+        if not answers:
+            return await events(params)
+        last_seq = answers.pop(0)
+        if last_seq is None:
+            raise Refused(500)
+        return {**await events(params), "last_seq": last_seq}
+
+    core._events = trouble
+    feed = _feed(core)
+    assert len(await _ids(feed)) == 100
+    assert await _ids(feed) == []
+    assert feed.state()["after"] == 400
+
+
+async def test_a_feed_that_moves_on_between_failures_is_not_given_up(core, clock):
+    feed = _feed(core)
+    await _ids(feed)
+    for n in range(12_000):
+        core.assessment(f"a{n}", _ago(9))
+    events, calls = core._events, []
+
+    async def every_fourth(params):
+        calls.append(params)
+        if len(calls) % 4 == 0:
+            raise Refused(500)
+        return await events(params)
+
+    core._events = every_fourth
+    read = []
+    for _ in range(6):
+        read += await _ids(feed)
+        clock.now += FEED_PATIENCE_SECONDS / 2
+    assert len(read) == 12_000
+
+
+async def test_what_is_kept_stays_small_while_the_feed_and_a_list_fail(core, clock):
+    feed = _feed(core)
+    await _ids(feed)
+    core.fail.update({"/events": 500, "/verdicts": 500})
+    for n in range(300):
+        core.assessment(f"a{n}", _ago(9000 - 30 * n))
+        await _ids(feed)
+        clock.now += FEED_PATIENCE_SECONDS
+    assert len(feed.state()["types"][str(SLO_STATUS)]["read"]) < 10
 
 
 async def test_a_wrong_last_seq_for_one_read_with_rows_waiting_loses_none(core):
