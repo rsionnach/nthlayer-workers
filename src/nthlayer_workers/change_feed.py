@@ -158,6 +158,8 @@ class ChangeFeed:
             for rid, entry in read.items() if isinstance(read, dict) else ():
                 if isinstance(entry, list) and len(entry) == 2:
                     known.read[rid] = _Read(_instant(entry[0]), _seq(entry[1]))
+                    if known.read[rid].seq is None:
+                        self._rows_to_come.add(rid)
 
     def start_from(self, record_type: RecordType, created_after: Any, read: Any = None) -> None:
         """Take up a timestamp cursor saved before 9.1, with the ids (to their
@@ -190,9 +192,9 @@ class ChangeFeed:
             latest = min(known.latest, datetime.now(UTC))
             # Not listed: the records since its last list are still to check.
             reach = LATE_SECONDS if known.listed else MAX_LIST_SPAN_SECONDS
-            limits = [latest - timedelta(seconds=reach)]
+            limits = [earlier(latest, seconds=reach)]
             # Just before: a list leaves out one created at list_from itself.
-            limits += [read.at - timedelta(microseconds=1) for rid, read in unfinished.items()
+            limits += [earlier(read.at, microseconds=1) for rid, read in unfinished.items()
                        if rid in known.read and read.at is not None]
             if known.list_from is None or min(limits) > known.list_from:
                 known.list_from = min(limits)
@@ -325,7 +327,7 @@ class ChangeFeed:
                 # What a full page left out stays out.
                 oldest = min((at for at in times if at is not None), default=None)
                 known.list_from = (_ANY_AGE if len(records) < limit
-                                   else oldest and oldest - timedelta(microseconds=1))
+                                   else oldest and earlier(oldest, microseconds=1))
             elif len(records) == limit and all(at is not None and at > known.list_from for at in times):
                 logger.warning("feed_list_truncated", type=str(record_type), limit=limit,
                                list_from=known.list_from.isoformat(), following=self._after is not None)
@@ -414,6 +416,12 @@ def _type_of(kind: str, record: Any) -> RecordType | None:
 
 def _seq(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def earlier(at: datetime, **span: float) -> datetime:
+    """``at`` less a ``timedelta(**span)``, or the first time there is. Core
+    takes any text as a ``created_at``, Go's zero time (year 1) included."""
+    return _ANY_AGE + max(at - _ANY_AGE - timedelta(**span), timedelta(0))
 
 
 def _instant(value: Any) -> datetime | None:

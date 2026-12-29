@@ -171,6 +171,16 @@ async def test_the_cursors_9_0_saved_are_taken_up(core, ids_kept):
     assert "cursors" not in await module.get_state()
 
 
+async def test_a_zero_time_neither_stops_a_restore_nor_a_cycle(core):
+    zero = "0001-01-01T00:00:00Z"
+    core.verdict("zero", zero)
+    module = _module(core)
+    await module.restore_state({"cursors": {"breach_after": zero, "breaches_read": {"x": zero}}})
+    core.verdict("down", _ago(200))
+    await module._ingest_triggers()
+    assert _triggers(module) == [["down"]]
+
+
 @pytest.mark.parametrize("wakes", ["snapshot", "approval"])
 async def test_a_snapshot_or_an_approval_wakes_it(core, wakes):
     module = _module(core)

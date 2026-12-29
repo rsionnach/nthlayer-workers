@@ -700,6 +700,9 @@ async def test_an_old_record_stored_between_the_follow_and_the_list_is_read_once
     clock.now += RESYNC_SECONDS
     assert await _ids(feed) == ["raced", "newer"]
     reader = _restarted(feed, core) if restart else feed
+    core.fail["/events"] = 503
+    assert await _ids(reader) == []
+    del core.fail["/events"]
     assert await _ids(reader) == []
     assert await _ids(reader) == []
     assert list(reader.state()["types"]["verdict:quality_breach"]["read"]) == ["newer"]
@@ -745,6 +748,33 @@ async def test_records_whose_times_do_not_parse_among_others(core, clock):
     core.verdict("w", _ago(2))
     clock.now += RESYNC_SECONDS
     assert len(await _ids(feed)) == 1001
+    assert await _ids(feed) == []
+
+
+# Go's zero time, and the last there is. Core checks only that created_at is text.
+@pytest.mark.parametrize("at", ["0001-01-01T00:00:00Z", "0001-01-01T00:00:00.000002Z",
+                                "0001-01-01T00:00:00+05:00", "9999-12-31T23:59:59-05:00"])
+@pytest.mark.parametrize("serves", [True, False], ids=["followed", "listed"])
+async def test_a_time_at_the_edge_of_the_calendar_costs_nothing(core, clock, at, serves):
+    core.serves_records = serves
+    feed = _feed(core)
+    core.verdict("a", _ago(9))
+    await _ids(feed)
+    core.assessment("edge", at)  # the only one of its type
+    read = await _ids(feed, ["edge"])
+    core.verdict("b", _ago(8))
+    clock.now += RESYNC_SECONDS
+    assert await _ids(feed, ["edge"]) == ["b"]
+    assert await _ids(_restarted(feed, core)) == read
+    if serves:
+        assert read == ["edge"]
+
+
+async def test_a_first_page_of_zero_times_costs_nothing(core):
+    for n in range(100):
+        core.verdict(f"v{n}", "0001-01-01T00:00:00Z")
+    feed = _feed(core)
+    assert len(await _ids(feed)) == 100
     assert await _ids(feed) == []
 
 

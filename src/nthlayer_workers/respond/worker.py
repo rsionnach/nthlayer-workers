@@ -28,6 +28,7 @@ from nthlayer_workers.change_feed import (
     LATE_SECONDS,
     QUALITY_BREACH,
     ChangeFeed,
+    earlier,
 )
 from nthlayer_workers.derived_ids import derived_id
 from nthlayer_workers.respond import measure_verdict
@@ -356,7 +357,7 @@ class RespondModule:
         # LATE_SECONDS before it are kept, since one may land among them late.
         known = cursors.get("breaches_read")
         if known and (latest := _instant(breach_after)) is not None:
-            breach_after = (latest - timedelta(seconds=LATE_SECONDS)).isoformat()
+            breach_after = earlier(latest, seconds=LATE_SECONDS).isoformat()
         self._feed.start_from(QUALITY_BREACH, breach_after, known)
 
     async def wait_for_change(self) -> None:
