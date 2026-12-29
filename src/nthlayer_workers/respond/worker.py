@@ -29,6 +29,7 @@ from nthlayer_workers.change_feed import (
     QUALITY_BREACH,
     ChangeFeed,
     earlier,
+    instant,
 )
 from nthlayer_workers.derived_ids import derived_id
 from nthlayer_workers.respond import measure_verdict
@@ -177,14 +178,6 @@ def _cooldowns_from_state(raw: Any) -> dict[str, dict[str, float]]:
             ):
                 cooldowns.setdefault(name, {})[target] = float(stamp)
     return cooldowns
-
-
-def _instant(ts: Any) -> datetime | None:
-    try:
-        at = datetime.fromisoformat(ts)
-    except (TypeError, ValueError):
-        return None
-    return at if at.tzinfo else at.replace(tzinfo=UTC)
 
 
 def _outcome_write_pending(context: IncidentContext) -> bool:
@@ -356,7 +349,7 @@ class RespondModule:
         # From 8.1 that is the latest breach read, and the ids of those up to
         # LATE_SECONDS before it are kept, since one may land among them late.
         known = cursors.get("breaches_read")
-        if known and (latest := _instant(breach_after)) is not None:
+        if known and (latest := instant(breach_after)) is not None:
             breach_after = earlier(latest, seconds=LATE_SECONDS).isoformat()
         self._feed.start_from(QUALITY_BREACH, breach_after, known)
 
@@ -546,7 +539,7 @@ class RespondModule:
         )
         # One whose time does not parse has no age to wait for.
         stamps = {
-            breach_id: _instant(breach.get("created_at")) or cutoff
+            breach_id: instant(breach.get("created_at")) or cutoff
             for breach_id, breach in self._breaches_waiting.items()
         }
         due = sorted((at, breach_id) for breach_id, at in stamps.items() if at <= cutoff)

@@ -179,11 +179,11 @@ class ChangeFeed:
             saved = types.get(str(record_type)) if isinstance(types, dict) else None
             if not isinstance(saved, dict):
                 continue
-            known.list_from = _instant(saved.get("list_from"))
+            known.list_from = instant(saved.get("list_from"))
             read = saved.get("read")
             for rid, entry in read.items() if isinstance(read, dict) else ():
                 if isinstance(entry, list) and len(entry) == 2:
-                    known.read[rid] = _Read(_instant(entry[0]), _seq(entry[1]))
+                    known.read[rid] = _Read(instant(entry[0]), _seq(entry[1]))
                     if known.read[rid].seq is None:
                         self._rows_to_come.add(rid)
 
@@ -191,9 +191,9 @@ class ChangeFeed:
         """Take up a timestamp cursor saved before 9.1, with the ids (to their
         ``created_at``) that were read after it."""
         known = self._known[record_type]
-        known.list_from = _instant(created_after)
+        known.list_from = instant(created_after)
         for rid, created_at in read.items() if isinstance(read, dict) else ():
-            if (at := _instant(created_at)) is not None:
+            if (at := instant(created_at)) is not None:
                 known.read[rid] = _Read(at, None)
 
     def settle(self, unfinished: Collection[str] = ()) -> None:
@@ -393,7 +393,7 @@ class ChangeFeed:
             known.listed = records is not None
             if records is None:
                 continue
-            times = [_instant(r.get("created_at")) for r in records]
+            times = [instant(r.get("created_at")) for r in records]
             for record, at in zip(records, times, strict=True):
                 if known.list_from is None or (at is not None and at > known.list_from):
                     self._take(record_type, record, None, found)
@@ -410,7 +410,7 @@ class ChangeFeed:
             RESYNC_SECONDS if self._all_listed() else LIST_RETRY_SECONDS)
         # Oldest first within a type; the types stay in their order.
         order = list(self._known)
-        found.sort(key=lambda f: (order.index(f[0]), _instant(f[1].get("created_at"))
+        found.sort(key=lambda f: (order.index(f[0]), instant(f[1].get("created_at"))
                                   or datetime.max.replace(tzinfo=UTC)))
         new += found
 
@@ -460,7 +460,7 @@ class ChangeFeed:
             if before.seq is None:
                 known.read[rid] = before._replace(seq=seq)
             return
-        at = _instant(record.get("created_at"))
+        at = instant(record.get("created_at"))
         known.read[rid] = _Read(at, seq)
         self._unsettled.add(rid)
         if seq is None:
@@ -530,7 +530,7 @@ def earlier(at: datetime, **span: float) -> datetime:
     return _ANY_AGE + max(at - _ANY_AGE - timedelta(**span), timedelta(0))
 
 
-def _instant(value: Any) -> datetime | None:
+def instant(value: Any) -> datetime | None:
     """An ISO 8601 text as an aware time (UTC if it names no zone), or None."""
     try:
         at = datetime.fromisoformat(value)

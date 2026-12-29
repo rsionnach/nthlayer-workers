@@ -958,8 +958,7 @@ class LearnRetrospectiveModule:
         retrospective has the same id (``retrospective_id``). The read only
         saves the work in between.
         """
-        candidates = [snapshot for _, snapshot in await self._feed.read()
-                      if snapshot["id"] not in self._pending]
+        candidates = [snapshot for _, snapshot in await self._feed.read()]
         if candidates:
             # A failed read skips nothing: core still refuses a second
             # retrospective for a snapshot that has one.

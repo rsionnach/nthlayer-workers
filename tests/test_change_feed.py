@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 
 import httpx
@@ -550,6 +551,27 @@ async def test_an_outage_does_not_shorten_a_list(core, clock, status):
     assert core.count("/verdicts") == asked + 1  # the wait begins only now
     core.fail.clear()
     assert await _ids(feed) == ["v", "w"]
+
+
+async def test_only_the_kinds_of_its_types_are_asked_for(core):
+    feed = ChangeFeed(core.client(), (SLO_STATUS,))
+    await _ids(feed)
+    await _ids(feed)
+    path, params = core.requests[-1]
+    assert (path, params["kinds"]) == ("/events", "assessment")
+
+
+async def test_what_is_no_record_in_a_list_is_passed_over(core):
+    core.verdict("v", _ago(9))
+    feed = _feed(core)
+    get_verdicts = feed._client.get_verdicts
+
+    async def with_others(**params):
+        result = await get_verdicts(**params)
+        return replace(result, data=[None, "text", {}, *result.data])
+
+    feed._client.get_verdicts = with_others
+    assert await _ids(feed) == ["v"]
 
 
 async def test_the_pages_read_before_a_failure_are_kept(core):

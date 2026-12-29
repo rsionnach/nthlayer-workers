@@ -95,6 +95,25 @@ async def test_a_breach_is_as_old_as_its_time_says_whatever_the_utc_offset(core)
     assert _triggers(module) == [["due"]]
 
 
+async def test_a_breach_time_with_no_zone_is_utc(core):
+    module = _module(core)
+    core.verdict("due", _ago(100).removesuffix("+00:00"))
+    core.verdict("new", _ago(10).removesuffix("+00:00"))
+    await module._ingest_triggers()
+    assert _triggers(module) == [["due"]]
+
+
+async def test_a_saved_breach_that_is_not_one_is_left_out(core):
+    module = _module(core)
+    core.verdict("due", _ago(59))
+    await module._ingest_triggers()
+    state = await module.get_state()
+    state["breaches_waiting"]["damaged"] = "text"
+    after = _module(core)
+    await after.restore_state(state)
+    assert list(after._breaches_waiting) == ["due"]
+
+
 async def test_a_snapshot_takes_every_breach_it_names_out_of_waiting(core):
     module = _module(core)
     await module._ingest_triggers()
