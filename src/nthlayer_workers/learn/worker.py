@@ -19,6 +19,7 @@ from nthlayer_common.api_client import CoreAPIClient
 from nthlayer_common.cloudevents import wrap_assessment
 from nthlayer_common.manifest import extract_declared_dependencies
 
+from nthlayer_workers.change_feed import CORRELATION_SNAPSHOT, ChangeFeed
 from nthlayer_workers.learn._trigger import resolve_trigger_service
 
 logger = structlog.get_logger()
@@ -862,14 +863,13 @@ class LearnRetrospectiveModule:
     at once, as it used to be, the retrospective preceded everything respond
     did [opensrm-91pa].
 
-    The cursor and the pending snapshots are in ``get_state``, but nothing
-    here relies on getting them back: core keeps none of a worker's state
-    today (opensrm-youu). After a restart the module reads core's newest
-    page of snapshots again, and the quiet clock runs from core's
-    timestamps. No snapshot gets a second retrospective, because a
-    snapshot's retrospective always has the same id and core refuses a
-    duplicate. What a restart can lose is a pending snapshot that has
-    fallen off that page.
+    The pending snapshots and the change feed's position are in ``get_state``.
+    No snapshot gets a second retrospective, because a snapshot's retrospective
+    always has the same id and core refuses a duplicate.
+
+    It runs on its interval only, not when the feed has a row: a retrospective
+    waits for its incident to go quiet, so a new row never makes one due
+    [opensrm-iibu].
 
     A snapshot whose chain cannot be read stays pending, and is given up
     (``retrospective_abandoned``) once it is twice the maximum age old.
@@ -888,11 +888,12 @@ class LearnRetrospectiveModule:
     client: CoreAPIClient
     quiet_minutes: float = 10
     max_age_hours: float = 24
-    # The newest snapshot taken into ``_pending``; older ones are not looked
-    # at again.
-    _cursor: str | None = None
+    _feed: ChangeFeed = field(init=False)
     # Snapshots with no retrospective yet, by id, as core returned them.
     _pending: dict[str, dict] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self._feed = ChangeFeed(self.client, (CORRELATION_SNAPSHOT,))
 
     @property
     def name(self) -> str:
@@ -900,7 +901,10 @@ class LearnRetrospectiveModule:
 
     async def restore_state(self, state: dict | None) -> None:
         if state:
-            self._cursor = state.get("cursor")
+            if "feed" in state:
+                self._feed.restore(state["feed"])
+            else:  # saved before 9.1
+                self._feed.start_from(CORRELATION_SNAPSHOT, state.get("cursor"))
             pending = state.get("pending")
             if isinstance(pending, dict):
                 self._pending = {
@@ -944,45 +948,26 @@ class LearnRetrospectiveModule:
                 del self._pending[snapshot_id]
 
     async def _take_new_snapshots(self) -> None:
-        """Move snapshots newer than the cursor, and not yet written up, into
-        ``_pending``.
+        """Move new snapshots, not yet written up, into ``_pending``.
 
-        A process that starts with no state, which is every process until
-        core keeps worker state (opensrm-youu), takes up the snapshots core's
-        newest page still holds: the pending ones are pending again. The
-        finished ones are skipped when core's newest page of retrospectives
-        names them. That page can miss one, since retrospectives are not
-        written in snapshot order, and it does not need to be complete: a
-        snapshot taken up needlessly is refused by core when it is
-        submitted, because its retrospective has the same id
-        (``retrospective_id``). The read only saves the work in between.
+        A first run also takes up core's newest snapshots. The finished ones
+        are skipped when core's newest page of retrospectives names them. That
+        page can miss one, since retrospectives are not written in snapshot
+        order, and it does not need to be complete: a snapshot taken up
+        needlessly is refused by core when it is submitted, because its
+        retrospective has the same id (``retrospective_id``). The read only
+        saves the work in between.
         """
-        result = await self.client.get_assessments(kind="correlation_snapshot")
-        if not result.ok or not result.data:
-            return
-        candidates: list[dict] = []
-        for snapshot in result.data:
-            created = snapshot.get("created_at", "")
-            if self._cursor and created <= self._cursor:
-                continue
-            snapshot_id = snapshot.get("id")
-            if not snapshot_id:
-                logger.warning("retrospective_snapshot_without_id", created_at=created)
-                continue
-            if snapshot_id not in self._pending:
-                candidates.append(snapshot)
+        candidates = [snapshot for _, snapshot in await self._feed.read()
+                      if snapshot["id"] not in self._pending]
         if candidates:
             # A failed read skips nothing: core still refuses a second
             # retrospective for a snapshot that has one.
             written = await self._written_snapshot_ids() or set()
-            for snapshot in candidates:
-                if snapshot["id"] not in written:
-                    self._pending[snapshot["id"]] = snapshot
-        newest = max(
-            (s.get("created_at", "") for s in result.data), default=""
-        )
-        if newest and (not self._cursor or newest > self._cursor):
-            self._cursor = newest
+            self._pending.update(
+                (snapshot["id"], snapshot) for snapshot in candidates
+                if snapshot["id"] not in written)
+        self._feed.settle()
 
     async def _written_snapshot_ids(self) -> set[str] | None:
         """The snapshots core's newest page of retrospectives covers; None
@@ -1137,9 +1122,7 @@ class LearnRetrospectiveModule:
         return True
 
     async def get_state(self) -> dict:
-        state: dict[str, Any] = {}
-        if self._cursor:
-            state["cursor"] = self._cursor
+        state: dict[str, Any] = {"feed": self._feed.state()}
         if self._pending:
             state["pending"] = dict(self._pending)
         return state

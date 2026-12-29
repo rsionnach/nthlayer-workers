@@ -13,6 +13,7 @@ from nthlayer_workers.learn.worker import (
     _build_chain_timeline,
     _generate_recommendations,
 )
+from tests.core_feed import FeedCore
 
 # ---------------------------------------------------------------------------
 # LearnOutcomeModule
@@ -257,17 +258,6 @@ class TestRetrospectiveModuleProtocol:
         module = LearnRetrospectiveModule(client=AsyncMock())
         await module.restore_state(None)
 
-    async def test_restore_state_restores_cursor(self):
-        module = LearnRetrospectiveModule(client=AsyncMock())
-        await module.restore_state({"cursor": "2026-04-24T12:00:00+00:00"})
-        assert module._cursor == "2026-04-24T12:00:00+00:00"
-
-    async def test_get_state_includes_cursor(self):
-        module = LearnRetrospectiveModule(client=AsyncMock())
-        module._cursor = "2026-04-24T12:00:00+00:00"
-        state = await module.get_state()
-        assert state["cursor"] == "2026-04-24T12:00:00+00:00"
-
     def test_satisfies_protocol(self):
         from nthlayer_workers.runner import WorkerModule
         module = LearnRetrospectiveModule(client=AsyncMock())
@@ -346,27 +336,34 @@ class TestRetrospectiveCycle:
         assert retro["data"]["timeline"] == []
         assert retro["data"]["outcome_coverage"]["total"] == 0
 
-    async def test_cursor_persisted(self):
-        """Cursor advances after processing snapshots."""
-        client = AsyncMock()
-        client.get_assessments = AsyncMock(return_value=APIResult(ok=True, status_code=200, data=[
-            {
-                "id": "csn-003",
-                "created_at": "2026-04-24T13:00:00+00:00",
-                "kind": "correlation_snapshot",
-                "service": "svc",
-                "data": {"domain": {"service": "svc"}, "window": {}, "affected_services": [],
-                         "correlation_groups": []},
-            }
-        ]))
-        client.get_verdicts = AsyncMock(return_value=APIResult(ok=True, status_code=200, data=[]))
-        client.submit_assessment = AsyncMock(return_value=APIResult(ok=True, status_code=201, data={}))
+    async def test_snapshots_are_read_from_the_feed(self):
+        """More than the hundred a list of core's newest gave, and one stored
+        after a later one was read [opensrm-iibu]."""
+        core = FeedCore()
+        now = datetime.now(UTC)
 
-        module = LearnRetrospectiveModule(client=client)
+        def snapshot(sid, seconds_ago):
+            core.assessment(sid, (now - timedelta(seconds=seconds_ago)).isoformat(),
+                            "correlation_snapshot", data={})
+
+        module = LearnRetrospectiveModule(client=core.client())
+        snapshot("first", 1)
         await module.process_cycle()
+        snapshot("late", 500)
+        for n in range(150):
+            snapshot(f"csn-{n}", 1)
+        await module.process_cycle()
+        assert list(module._pending) == ["first", "late", *(f"csn-{n}" for n in range(150))]
 
-        state = await module.get_state()
-        assert state["cursor"] == "2026-04-24T13:00:00+00:00"
+        restarted = LearnRetrospectiveModule(client=core.client())
+        await restarted.restore_state(await module.get_state())
+        snapshot("down", 1)
+        await restarted.process_cycle()
+        assert list(restarted._pending) == [*module._pending, "down"]
+
+    def test_it_is_not_woken_by_the_feed(self):
+        # Its incident has to go quiet first: a new row never makes one due.
+        assert not hasattr(LearnRetrospectiveModule(client=AsyncMock()), "wait_for_change")
 
 
 # ---------------------------------------------------------------------------

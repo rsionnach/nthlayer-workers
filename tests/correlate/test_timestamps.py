@@ -61,9 +61,9 @@ async def test_a_naive_cursor_filters_aware_assessments():
     client.get_assessments = AsyncMock(return_value=APIResult(ok=True, status_code=200,
                                                                data=[older, newer]))
     module = CorrelateSessionModule(client=client)
-    module._cursor = "2026-04-24T12:00:00"  # naive
+    await module.restore_state({"cursor": "2026-04-24T12:00:00", "windows": {}})  # naive
 
-    events = await module._poll_events()
+    events = await module._read_events()
 
     assert sorted({e.id for e in events}) == ["asm-new"]
 
@@ -78,9 +78,10 @@ async def test_an_aware_cursor_filters_naive_assessments():
     client.get_assessments = AsyncMock(return_value=APIResult(ok=True, status_code=200,
                                                                data=[older, newer]))
     module = CorrelateSessionModule(client=client)
-    module._cursor = datetime(2026, 4, 24, 13, 0, tzinfo=timezone(timedelta(hours=1))).isoformat()
+    await module.restore_state({"cursor": datetime(
+        2026, 4, 24, 13, 0, tzinfo=timezone(timedelta(hours=1))).isoformat(), "windows": {}})
 
-    events = await module._poll_events()
+    events = await module._read_events()
 
     assert sorted({e.id for e in events}) == ["asm-new"]
 

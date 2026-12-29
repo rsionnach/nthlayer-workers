@@ -30,6 +30,7 @@ from nthlayer_workers.respond.types import (
 from nthlayer_workers.respond.verdict_submission import Submission, submit_verdict_to_core
 from nthlayer_workers.respond.worker import RespondModule
 from nthlayer_workers.respond.worker_helpers import open_from_breach, open_from_snapshot
+from tests.core_feed import NoFeed
 from tests.respond.test_approval import _Core, _ok, _refused
 
 BREACH = {
@@ -49,7 +50,7 @@ SNAPSHOT = {
 }
 
 
-class _SharedCore(_Core):
+class _SharedCore(NoFeed, _Core):
     def __init__(self) -> None:
         super().__init__()
         self.cases: dict[str, dict] = {}

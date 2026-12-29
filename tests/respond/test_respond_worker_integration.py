@@ -258,8 +258,8 @@ async def test_p3_e1_milestone_full_chain_to_core():
     state = await module.get_state()
     # RESOLVED is terminal but recently updated, so it's NOT pruned (within retention)
     assert incident.id in state["incidents"]
-    # Cursor advanced
-    assert state["cursors"]["snapshot_after"] == "2026-04-25T12:00:00+00:00"
+    # The snapshot is known as read
+    assert "asm-snap-INT-001" in state["feed"]["types"]["assessment:correlation_snapshot"]["read"]
 
     # CRITICAL: verdict_chain preserved across roundtrip
     persisted_chain = state["incidents"][incident.id]["verdict_chain"]

@@ -1,8 +1,7 @@
 """Helpers for opening IncidentContext from triggers.
 
 ``open_from_snapshot`` and ``open_from_breach`` build IncidentContext objects
-from polled core API payloads. ``filter_after`` and ``breach_ids_with_snapshots``
-support the cursor / dedup logic in ``RespondModule._ingest_*``. Topology tier
+from core API payloads. Topology tier
 fields are populated by the worker via ``client.get_manifest()`` and passed
 into the open helpers as the ``tiers`` mapping.
 """
@@ -178,27 +177,3 @@ def open_from_breach(
         metadata=metadata,
         service=service,
     )
-
-
-def filter_after(records: list, cursor: str | None) -> list:
-    """Return records with created_at strictly greater than cursor."""
-    if cursor is None:
-        return list(records)
-    return [r for r in records if (r.get("created_at") or "") > cursor]
-
-
-def breach_ids_with_snapshots(snapshots: list[dict]) -> set[str]:
-    """Set of breach IDs that already have an associated correlation snapshot.
-
-    Used by the fallback path to dedup orphan breaches without an O(N) HTTP
-    fan-out. v1.5 limitation: pagination of the snapshot list means breaches
-    referenced only by snapshots beyond page 1 are not deduped — fallback
-    will over-trigger an incident in that case (safer than dropping signals).
-    """
-    seen: set[str] = set()
-    for snap in snapshots or []:
-        data = snap.get("data") or {}
-        for pid in (data.get("parent_ids") or []):
-            if isinstance(pid, str):
-                seen.add(pid)
-    return seen
