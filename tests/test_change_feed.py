@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 
@@ -333,9 +334,9 @@ async def test_a_store_restored_and_written_past_the_cursor_loses_nothing(core, 
 
 async def test_a_list_that_fails_is_made_again_from_where_it_was(core, clock):
     feed = _feed(core)
-    core.verdict("v", _ago(1000))
+    core.verdict("v", _ago(MAX_LIST_SPAN_SECONDS - 200))
     await _ids(feed)
-    core.verdict("missed", _ago(900))
+    core.verdict("missed", _ago(MAX_LIST_SPAN_SECONDS - 300))
     core.lose_row("missed")
     core.verdict("w", _ago(5))
     core.fail["quality_breach"] = 500
@@ -553,6 +554,20 @@ async def test_an_outage_does_not_shorten_a_list(core, clock, status):
     assert await _ids(feed) == ["v", "w"]
 
 
+async def test_a_late_record_still_open_does_not_bring_old_ones_back(core, clock):
+    feed = _feed(core)
+    core.verdict("old", _ago(5000))
+    core.verdict("v", _ago(1000))
+    assert set(await _ids(feed)) == {"old", "v"}
+    assert await _ids(feed) == []  # past their rows, "old" is forgotten
+    core.verdict("late", _ago(6000))
+    core.verdict("new", _ago(5))
+    clock.now += RESYNC_SECONDS
+    assert set(await _ids(feed, {"late"})) == {"late", "new"}
+    clock.now += RESYNC_SECONDS
+    assert await _ids(feed, {"late"}) == []
+
+
 async def test_only_the_kinds_of_its_types_are_asked_for(core):
     feed = ChangeFeed(core.client(), (SLO_STATUS,))
     await _ids(feed)
@@ -664,11 +679,11 @@ async def test_a_core_that_is_down_keeps_its_place_in_the_feed(core, clock):
     await _ids(feed)
     down = dict.fromkeys(["/events", "/verdicts", "/assessments"], 503)
     core.fail.update(down)
-    for _ in range(5):
+    for _ in range(13):
         assert await _ids(feed) == []
         assert not feed.up_to_date
-        clock.now += PATIENCE_SECONDS
-    assert core.count("/verdicts") == 1 + 4  # each time that long has passed
+        clock.now += PATIENCE_SECONDS / 3
+    assert core.count("/verdicts") == 1 + 4  # once each time that long has passed
     clock.now += 2 * MAX_LIST_SPAN_SECONDS
     assert await _ids(feed) == []
     core.fail.clear()
@@ -888,6 +903,48 @@ async def test_what_is_unfinished_comes_again_though_the_cursor_was_given_up(cor
     assert feed.state()["after"] is None
     core.fail.clear()
     assert await _ids(_restarted(feed, core)) == ["open"]
+
+
+@pytest.mark.parametrize("early, kept", [(1, True), (0, False)])
+async def test_a_cursor_whose_feed_and_list_both_fail_is_kept_an_hour(core, clock, early, kept):
+    feed = _feed(core)
+    await _ids(feed)
+    core.fail.update({"/events": 500, "slo_status": 500})
+    core.assessment("a", _ago(9))
+    await _ids(feed)
+    clock.now += MAX_LIST_SPAN_SECONDS - early
+    await _ids(feed)
+    assert (feed.state()["after"] is not None) == kept
+
+
+@pytest.mark.parametrize("early, kept", [(1, True), (0, False)])
+async def test_where_a_wait_for_a_list_began_is_kept_an_hour(core, clock, early, kept):
+    core.fail["slo_status"] = 500
+    feed = _feed(core)
+    await _ids(feed)
+    core.assessment("a", _ago(9))
+    core.fail["/events"] = 500
+    clock.now += MAX_LIST_SPAN_SECONDS - early
+    await _ids(feed)
+    del core.fail["/events"]
+    read = []
+    for _ in range(3):
+        read += await _ids(feed)
+        clock.now += PATIENCE_SECONDS
+    assert read == (["a"] if kept else [])
+
+
+@pytest.fixture
+def new_york(monkeypatch):
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def test_a_time_with_no_zone_is_utc_wherever_the_worker_runs(new_york):
+    assert change_feed.instant("2026-07-01T12:00:00") == datetime(2026, 7, 1, 12, tzinfo=UTC)
 
 
 async def test_a_wait_for_a_list_ends_however_long_the_interval(core, clock):

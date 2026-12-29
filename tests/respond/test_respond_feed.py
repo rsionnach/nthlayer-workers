@@ -231,6 +231,17 @@ async def test_the_cursors_9_0_saved_are_taken_up(core, ids_kept):
     assert "cursors" not in await module.get_state()
 
 
+async def test_a_breach_too_old_for_the_ids_9_0_kept_is_not_opened_again(core):
+    core.verdict("opened", _ago(500))  # 200 seconds before the latest
+    core.verdict("latest", _ago(300))
+    latest = core.records["verdict", "latest"]["created_at"]
+    module = _module(core)
+    await module.restore_state(
+        {"cursors": {"breach_after": latest, "breaches_read": {"latest": latest}}})
+    await module._ingest_triggers()
+    assert _triggers(module) == []
+
+
 async def test_a_zero_time_neither_stops_a_restore_nor_a_cycle(core):
     zero = "0001-01-01T00:00:00Z"
     core.verdict("zero", zero)
