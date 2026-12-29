@@ -526,7 +526,7 @@ class ModuleRunner:
     async def _run_while_held(self, reg: RegisteredModule) -> None:
         """Run the module on its interval, or sooner when its
         ``wait_for_change`` returns, restoring it first if need be."""
-        while reg.can_run and not (self._shutdown or self._tasks_ending or reg.lost_lease):
+        while reg.can_run and not self._must_stop(reg):
             if (
                 self._is_due(reg)
                 and (reg.restored or await self._restore_module(reg))
@@ -546,7 +546,7 @@ class ModuleRunner:
         change = asyncio.create_task(
             reg.module.wait_for_change(), name=f"change:{reg.module.name}")
         try:
-            while not (self._is_due(reg) or self._shutdown or reg.lost_lease):
+            while not (self._is_due(reg) or self._must_stop(reg)):
                 await asyncio.wait({change}, timeout=self.tick_interval)
                 if not change.done():
                     continue
@@ -561,8 +561,11 @@ class ModuleRunner:
             await asyncio.gather(change, return_exceptions=True)
 
     async def _pause_until_due(self, reg: RegisteredModule) -> None:
-        while not (self._is_due(reg) or self._shutdown or reg.lost_lease):
+        while not (self._is_due(reg) or self._must_stop(reg)):
             await asyncio.sleep(self.tick_interval)
+
+    def _must_stop(self, reg: RegisteredModule) -> bool:
+        return self._shutdown or self._tasks_ending or reg.lost_lease
 
     @staticmethod
     def _is_due(reg: RegisteredModule) -> bool:

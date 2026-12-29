@@ -498,6 +498,19 @@ async def test_a_burst_over_a_page_all_reaches_its_window(no_llm):
     assert sent["data"]["event_count"] == 1201
 
 
+@pytest.mark.parametrize("data", [None, "text"])
+async def test_a_record_that_cannot_be_read_does_not_cost_the_others(no_llm, data):
+    # Core requires an assessment's id, service, kind and created_at only.
+    core = _Core()
+    module = CorrelateSessionModule(client=core)
+    core.add(_verdict("before", _now(-2)), {**_assessment("bad", _now(-1)), "data": data})
+    with capture_logs() as logs:
+        await module.process_cycle()
+        await module.process_cycle()
+    assert core.snapshots == [["before"]]
+    assert [e["record_id"] for e in logs if e["event"] == "correlate_record_unreadable"] == ["bad"]
+
+
 async def test_a_state_saved_by_9_0_goes_on_where_it_was(no_llm):
     # As 9.0.0's get_state wrote it: the cursor just before the open window's
     # event, the ids read since, and none of the window's.

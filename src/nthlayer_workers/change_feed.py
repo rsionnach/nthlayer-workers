@@ -51,6 +51,8 @@ FIRST_LIST_LIMIT = 100
 # The most rows one read takes. What is left is there for the next.
 MAX_ROWS_PER_READ = 10_000
 
+_ANY_AGE = datetime.min.replace(tzinfo=UTC)
+
 # Statuses that say nothing about whether core can serve the feed, besides 0
 # (no answer) and 5xx.
 _NO_VERDICT_ON_THE_FEED = frozenset({401, 403, 408, 429})
@@ -86,9 +88,12 @@ class _Read(NamedTuple):
 class _Known:
     """One type's records read so far, as far back as a list may return them."""
 
-    # The next list takes records created after this; None is any age.
+    # The next list takes records created after this; None is a first list.
     list_from: datetime | None = None
     read: dict[str, _Read] = field(default_factory=dict)
+    # Of its own type: records of another say nothing about how late one of
+    # these may come.
+    latest: datetime | None = None  # newest created_at read
     listed: bool = False  # since the last settle()
 
 
@@ -106,7 +111,8 @@ class ChangeFeed:
         self._saved_after: int | None = None
         self._unfinished: frozenset[str] = frozenset()
         self._unsettled: set[str] = set()  # read since the last settle()
-        self._latest: datetime | None = None  # newest created_at read
+        # Read from a list, and their rows not come to yet.
+        self._rows_to_come: set[str] = set()
         self._list_due_at = 0.0  # time.monotonic()
         self._up_to_date = False
         self._feed_error: str | None = None  # logged once until it changes
@@ -171,23 +177,24 @@ class ChangeFeed:
         reads = {rid: read for known in self._known.values() for rid, read in known.read.items()
                  if rid in self._unfinished}
         self._saved_after = self._after
-        if self._after is not None:
+        if self._after is None:
+            self._rows_to_come.clear()
+        else:
             seqs = [read.seq for read in reads.values() if read.seq is not None]
             self._saved_after = min([self._after, *(seq - 1 for seq in seqs)])
         for known in self._known.values():
             self._advance(known, reads)
 
     def _advance(self, known: _Known, unfinished: dict[str, _Read]) -> None:
-        if self._latest is not None:
-            latest = min(self._latest, datetime.now(UTC))
+        if known.latest is not None:
+            latest = min(known.latest, datetime.now(UTC))
             # Not listed: the records since its last list are still to check.
             reach = LATE_SECONDS if known.listed else MAX_LIST_SPAN_SECONDS
-            may_advance = known.listed or self._after is not None
             limits = [latest - timedelta(seconds=reach)]
             # Just before: a list leaves out one created at list_from itself.
             limits += [read.at - timedelta(microseconds=1) for rid, read in unfinished.items()
                        if rid in known.read and read.at is not None]
-            if may_advance and (known.list_from is None or min(limits) > known.list_from):
+            if known.list_from is None or min(limits) > known.list_from:
                 known.list_from = min(limits)
         known.listed = False
         known.read = {
@@ -196,7 +203,7 @@ class ChangeFeed:
             or (read.at is not None and read.at > known.list_from)
             or (read.seq is not None and self._saved_after is not None
                 and read.seq > self._saved_after)
-            or rid in unfinished
+            or rid in unfinished or rid in self._rows_to_come
         }
 
     # -- Reading -------------------------------------------------------------
@@ -277,6 +284,7 @@ class ChangeFeed:
         finally:
             if without_record:  # pruned since, or core could not send it
                 logger.warning("feed_rows_without_record", count=without_record)
+        self._rows_to_come.clear()
         self._feed_error = None
         self._up_to_date = True
 
@@ -313,13 +321,12 @@ class ChangeFeed:
             for record, at in zip(records, times, strict=True):
                 if known.list_from is None or (at is not None and at > known.list_from):
                     self._take(record_type, record, None, found)
-            if len(records) < limit:
-                continue
             if known.list_from is None:
-                # What this left out stays out.
+                # What a full page left out stays out.
                 oldest = min((at for at in times if at is not None), default=None)
-                known.list_from = oldest and oldest - timedelta(microseconds=1)
-            elif all(at is not None and at > known.list_from for at in times):
+                known.list_from = (_ANY_AGE if len(records) < limit
+                                   else oldest and oldest - timedelta(microseconds=1))
+            elif len(records) == limit and all(at is not None and at > known.list_from for at in times):
                 logger.warning("feed_list_truncated", type=str(record_type), limit=limit,
                                list_from=known.list_from.isoformat(), following=self._after is not None)
         self._list_due_at = time.monotonic() + (
@@ -361,8 +368,10 @@ class ChangeFeed:
         at = _instant(record.get("created_at"))
         known.read[rid] = _Read(at, seq)
         self._unsettled.add(rid)
+        if seq is None:
+            self._rows_to_come.add(rid)
         if at is not None:
-            self._latest = at if self._latest is None else max(self._latest, at)
+            known.latest = at if known.latest is None else max(known.latest, at)
         new.append((record_type, record))
 
     def _kinds(self) -> list[str]:

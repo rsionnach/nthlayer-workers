@@ -972,16 +972,20 @@ class LearnRetrospectiveModule:
     async def _written_snapshot_ids(self) -> set[str] | None:
         """The snapshots core's newest page of retrospectives covers; None
         when it cannot be read."""
-        result = await self.client.get_assessments(kind="retrospective")
-        if not result.ok:
+        try:
+            result = await self.client.get_assessments(kind="retrospective")
+            if not result.ok:
+                return None
+            retrospectives = result.data if isinstance(result.data, list) else []
+            return {
+                snapshot_id
+                for retro in retrospectives
+                if isinstance(retro, dict)
+                and (snapshot_id := (retro.get("data") or {}).get("correlation_snapshot_id"))
+            }
+        except Exception:  # noqa: BLE001 - e.g. httpx.ReadError; raised, it would cost the new snapshots
+            logger.warning("retrospective_read_failed", exc_info=True)
             return None
-        retrospectives = result.data if isinstance(result.data, list) else []
-        return {
-            snapshot_id
-            for retro in retrospectives
-            if isinstance(retro, dict)
-            and (snapshot_id := (retro.get("data") or {}).get("correlation_snapshot_id"))
-        }
 
     async def _generate_retrospective(
         self, snapshot: dict, incident: IncidentChain, closed_by: str

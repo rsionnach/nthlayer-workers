@@ -146,10 +146,13 @@ class CorrelateSessionModule:
 
     async def _read_events(self) -> list[SitRepEvent]:
         """The verdicts and assessments not ingested yet, as events."""
-        events = [
-            verdict_to_event(record) if record_type.kind == "verdict" else assessment_to_event(record)
-            for record_type, record in await self._feed.read()
-        ]
+        events = []
+        for record_type, record in await self._feed.read():
+            to_event = verdict_to_event if record_type.kind == "verdict" else assessment_to_event
+            try:
+                events.append(to_event(record))
+            except Exception:  # noqa: BLE001 - one record must not cost the others
+                logger.exception("correlate_record_unreadable", record_id=record["id"])
         # An event whose timestamp does not parse cannot be placed in a window.
         dated = [event for event in events if parse_aware(event.timestamp) is not None]
         if len(dated) < len(events):

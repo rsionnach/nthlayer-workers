@@ -14,6 +14,7 @@ escapes the client as httpx.ReadError.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any
@@ -587,6 +588,20 @@ class TestAChangeWakesAModule:
         runner.register(module, interval_seconds=3600)  # and so its next try is far off
         await _run_until(runner, lambda: other.finished >= 5)
         assert (core.asked_for.count("a"), module.waits) == (1, 0)
+
+    @pytest.mark.parametrize("error", [None, RuntimeError("no feed")], ids=["waiting", "failed"])
+    async def test_it_does_not_hold_the_exit_when_it_swallows_its_cancellation(self, error):
+        async def swallow() -> None:
+            with contextlib.suppress(asyncio.CancelledError):
+                await _hang()
+
+        core = _Core(restores={"refused": [_UNREACHABLE, _UNAUTHORIZED]})
+        module = _Woken("swallows", cycle=swallow)
+        module.error = error
+        runner = _runner(core, _Module("refused"))
+        runner.register(module, interval_seconds=3600)
+        with pytest.raises(CoreAuthRefused):
+            await asyncio.wait_for(runner.run(), BOUND)
 
     async def test_a_shutdown_ends_the_wait_and_saves(self):
         module = _Woken("a")

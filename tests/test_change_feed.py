@@ -660,6 +660,51 @@ async def test_an_old_core_s_ids_do_not_pile_up_and_a_failed_list_keeps_its_plac
     assert await _ids(feed) == ["missed", "v0", "v1"]
 
 
+async def test_a_late_record_of_one_type_is_read_whatever_the_others_did(core):
+    core.serves_records = False
+    core.assessment("a", _ago(900))
+    feed = _feed(core)
+    await _ids(feed)
+    core.verdict("v", _ago(1))
+    await _ids(feed)
+    core.assessment("late", _ago(800))
+    assert await _ids(feed) == ["late"]
+
+
+@pytest.mark.parametrize("there_before", [0, 1, 99])
+async def test_an_old_core_s_burst_after_a_first_run_is_read_to_a_whole_page(core, there_before):
+    core.serves_records = False
+    for n in range(there_before):
+        core.verdict(f"old{n}", _ago(9000 + n))
+    feed = _feed(core)
+    assert len(await _ids(feed)) == there_before
+    for n in range(500):
+        core.verdict(f"v{n:03}", _ago(500 - n))
+    assert await _ids(feed) == [f"v{n:03}" for n in range(500)]
+
+
+@pytest.mark.parametrize("restart", [False, True])
+async def test_an_old_record_stored_between_the_follow_and_the_list_is_read_once(core, clock, restart):
+    feed = _feed(core)
+    core.verdict("v", _ago(1000))
+    await _ids(feed)
+    lists = core._list
+
+    def store_first(kind, *args):
+        core._list = lists
+        core.verdict("raced", _ago(300))
+        core.verdict("newer", _ago(1))
+        return lists(kind, *args)
+
+    core._list = store_first
+    clock.now += RESYNC_SECONDS
+    assert await _ids(feed) == ["raced", "newer"]
+    reader = _restarted(feed, core) if restart else feed
+    assert await _ids(reader) == []
+    assert await _ids(reader) == []
+    assert list(reader.state()["types"]["verdict:quality_breach"]["read"]) == ["newer"]
+
+
 async def test_a_record_first_seen_by_a_list_is_known_by_its_row_too(core, clock):
     # Stored between the feed read and the list; an older unfinished record of
     # another type then has the row read again, long after the list forgot it.

@@ -135,8 +135,8 @@ learn.outcome does not: its sweeps go by age, and page through everything.
   follows `GET /events` (core 5.7.0) from that seq. So no burst is too large,
   and a record stored after a later-stamped one is not missed.
 - It lists again every `RESYNC_SECONDS` (300) and after a restart. The list
-  reaches `LATE_SECONDS` (180) behind the newest record read, one page of 1000
-  per type (`feed_list_truncated` when that is not enough), and finds rows a
+  reaches `LATE_SECONDS` (180) behind the newest record read of each type, one
+  page of 1000 per type (`feed_list_truncated` when that is not enough), and finds rows a
   restored store wrote under numbers already passed. Ids keep a record from
   being returned twice.
 - A cursor ahead of the feed means core's store was replaced. It is confirmed
@@ -716,7 +716,8 @@ column when opened [opensrm-ffpk].
   (`summary.SUMMARIES_AT_ONCE`, on threads of their own), those with a breach
   first, so that a burst reaches respond before its 60-second fallback
   [opensrm-xko6]. An event with an unparseable timestamp is passed over and
-  counted in `correlate_event_timestamps_unparseable` [opensrm-4epo].
+  counted in `correlate_event_timestamps_unparseable` [opensrm-4epo], and a
+  record that does not convert is logged as `correlate_record_unreadable`.
   `_build_snapshot`: builds `correlation_snapshot`
   assessment `{domain, window metadata, event_count, event_types,
   peak_severity, affected_services, environment_source="default",

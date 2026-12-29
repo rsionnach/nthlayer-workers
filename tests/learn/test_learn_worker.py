@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
+import httpx
+import pytest
 from nthlayer_common.api_client import APIResult
 
 from nthlayer_workers.learn.worker import (
@@ -363,6 +365,25 @@ class TestRetrospectiveCycle:
         snapshot("down", 1)
         await restarted.process_cycle()
         assert list(restarted._pending) == [*module._pending, "down"]
+
+    @pytest.mark.parametrize("failure", ["raises", "not one"])
+    async def test_a_failed_read_of_the_retrospectives_costs_no_snapshot(self, failure):
+        core = FeedCore()
+        core.assessment("csn-1", datetime.now(UTC).isoformat(), "correlation_snapshot", data={})
+        client = core.client()
+        get_assessments = client.get_assessments
+
+        async def fails(kind, **kwargs):
+            if kind == "retrospective":
+                if failure == "raises":
+                    raise httpx.ReadError("reset")  # the client lets it through
+                return APIResult(ok=True, status_code=200, data=[{"id": "r", "data": ["x"]}])
+            return await get_assessments(kind=kind, **kwargs)
+
+        client.get_assessments = fails
+        module = LearnRetrospectiveModule(client=client)
+        await module.process_cycle()
+        assert list((await module.get_state())["pending"]) == ["csn-1"]
 
     def test_it_is_not_woken_by_the_feed(self):
         # Its incident has to go quiet first: a new row never makes one due.
