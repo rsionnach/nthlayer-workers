@@ -185,13 +185,41 @@ async def test_a_total_outage_breaks_the_promise():
     assert sent["data"]["divergences"][0]["observed"] == 0.0
 
 
-async def test_the_lowest_of_several_availability_slos_is_reported():
-    slos = [AVAILABILITY | {"name": name} for name in ("search", "checkout", "refund")]
-    world = _World([_manifest(slos=slos)], {
+@pytest.mark.parametrize("lowest", [0, 1, 2])
+async def test_the_lowest_of_several_availability_slos_is_reported(lowest):
+    names = ["search", "refund"]
+    names.insert(lowest, "checkout")
+    windows = {"search": "28d", "checkout": "7d", "refund": "30d"}
+    world = _World([_manifest(slos=[AVAILABILITY | {"name": n, "window": windows[n]} for n in names])], {
         "search": [_budget(0.998, 99.95)], "checkout": [_budget(0.99, 99.95)],
         "refund": [_budget(0.9999, 99.95)]})
     (sent,) = await world.cycle()
-    assert [(d["slo"], d["observed"]) for d in sent["data"]["divergences"]] == [("checkout", 0.99)]
+    assert [(d["slo"], d["observed"], d["window"]) for d in sent["data"]["divergences"]] == [
+        ("checkout", 0.99, "7d")]
+
+
+@pytest.mark.parametrize("queries", [
+    {},
+    {"bad_query": GOOD.replace("!~", "=~"), "total_query": TOTAL},
+], ids=["none", "bad and total"])
+async def test_an_slo_served_without_a_query_of_its_own_is_read(queries):
+    """opensrm's services/api.yaml is served with no query at all, and an SLO
+    given as bad and total has no indicator_query."""
+    slo = {k: v for k, v in AVAILABILITY.items() if not k.endswith("_query")} | queries
+    world = _World([_manifest(slos=[slo])], {"payment-availability": [_budget(0.99, 99.95)]})
+    (sent,) = await world.cycle()
+    assert sent["data"]["divergences"][0]["observed"] == 0.99
+
+
+async def test_each_service_is_judged_on_its_own_slos():
+    other = _manifest(name="search-api", slos=[AVAILABILITY | {"name": "search"}])
+    for manifests in ([other, PAYMENT_API], [PAYMENT_API, other]):
+        world = _World(manifests, {"payment-availability": [_budget(0.99, 99.95)]})
+        with capture_logs() as logs:
+            (sent,) = await world.cycle()
+        assert sent["service"] == "payment-api"
+        assert [(e["event"], e["service"], e["reason"]) for e in logs] == [
+            ("contract_promise_not_judged", "search-api", "search: no error budget series")]
 
 
 @pytest.mark.parametrize(("good", "broken"), [(0.99, ["search"]), (1.0, [])])
@@ -208,8 +236,11 @@ async def test_availability_slos_with_the_same_reading_are_judged(good, broken):
 async def test_one_unreadable_slo_does_not_hide_another_that_breaks_the_promise():
     slos = [AVAILABILITY | {"name": "gone"}, AVAILABILITY]
     world = _World([_manifest(slos=slos)], {"payment-availability": [_budget(0.99, 99.95)]})
-    (sent,) = await world.cycle()
+    with capture_logs() as logs:
+        (sent,) = await world.cycle()
     assert sent["data"]["divergences"][0]["slo"] == "payment-availability"
+    # It was judged: broken.
+    assert _not_judged(logs) == []
 
 
 def _not_judged(logs) -> list[tuple]:
@@ -236,6 +267,18 @@ async def test_a_promise_that_cannot_be_judged_is_logged_and_not_reported(slos, 
     assert _not_judged(logs) == [("payments-v1", "availability", reason)]
 
 
+async def test_every_contract_that_cannot_be_judged_is_logged():
+    manifest = _manifest()
+    manifest["contracts"] = [
+        {"name": n, "promise": {"availability": 0.999, "latency_p99": latency}}
+        for n, latency in (("v1", None), ("v2", "500ms"))]
+    world = _World([manifest], {})
+    with capture_logs() as logs:
+        assert await world.cycle() == []
+    assert [(c, m) for c, m, _ in _not_judged(logs)] == [
+        ("v1", "availability"), ("v2", "availability"), ("v2", "latency_p99")]
+
+
 async def test_a_promise_of_zero_is_a_promise_too():
     world = _World([_manifest(promise={"availability": 0})], {})
     with capture_logs() as logs:
@@ -259,8 +302,10 @@ async def test_a_latency_promise_is_never_reported_broken():
 async def test_a_latency_promise_beside_a_broken_one_is_still_counted():
     world = _World([_manifest(promise={"availability": 0.999, "latency_p99": "500ms"})],
                    {"payment-availability": [_budget(0.99, 99.95)]})
-    (sent,) = await world.cycle()
+    with capture_logs() as logs:
+        (sent,) = await world.cycle()
     assert (sent["data"]["total_promises"], sent["data"]["divergence_count"]) == (2, 1)
+    assert [(c, m) for c, m, _ in _not_judged(logs)] == [("payments-v1", "latency_p99")]
 
 
 @pytest.mark.parametrize("promised", [99.9, 1.001, "0.999", True, False, -0.1])
