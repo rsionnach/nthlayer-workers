@@ -41,6 +41,8 @@ JUDGMENT = {
     "name": "payment-reversal", "target": 95.0, "slo_type": "availability", "window": "30d",
     "judgment_type": "reversal_rate",
 }
+OTHER_KINDS = [LATENCY, JUDGMENT, *(AVAILABILITY | {"name": kind, "slo_type": kind}
+                                    for kind in ("error_rate", "throughput", "custom"))]
 PAYMENT_API = {
     "name": "payment-api", "team": "payments", "tier": "critical", "type": "api",
     "namespace": "default", "source_format": "opensrm_v2",
@@ -67,6 +69,10 @@ def _budget(good_ratio: float, objective: float) -> dict:
     return {"metric": {"__name__": "slo:error_budget_remaining:ratio",
                        "objective": str(objective)},
             "value": [1767323045.678, str(remaining)]}
+
+
+# Each of the other kinds far below any promise.
+LOW = {slo["name"]: [_budget(0.5, 99.0)] for slo in OTHER_KINDS}
 
 
 class _World:
@@ -268,19 +274,21 @@ async def test_one_unreadable_slo_does_not_hide_another_that_breaks_the_promise(
 
 @pytest.mark.parametrize(("slos", "budgets", "reason"), [
     ([], {}, "no availability SLO"),
-    ([LATENCY, JUDGMENT, *(AVAILABILITY | {"name": kind, "slo_type": kind}
-                           for kind in ("error_rate", "throughput", "custom"))],
-     {name: [_budget(0.5, 99.0)] for name in (
-         "payment-latency-p99", "payment-reversal", "error_rate", "throughput", "custom")},
-     "no availability SLO"),
+    (OTHER_KINDS, LOW, "no availability SLO"),
     ([AVAILABILITY], {}, "payment-availability: no error budget series"),
     ([AVAILABILITY], {"payment-availability": PrometheusProviderError("refused")},
+     "payment-availability: refused"),
+    # Another kind that can be read, and is low, does not stand in for it.
+    ([*OTHER_KINDS, AVAILABILITY], LOW, "payment-availability: no error budget series"),
+    ([*OTHER_KINDS, AVAILABILITY],
+     LOW | {"payment-availability": PrometheusProviderError("refused")},
      "payment-availability: refused"),
     ([AVAILABILITY, AVAILABILITY | {"name": "ok"}], {"ok": [_budget(1.0, 99.95)]},
      "payment-availability: no error budget series"),
     ([AVAILABILITY, AVAILABILITY | {"name": "b"}], {"b": PrometheusProviderError("refused")},
      "payment-availability: no error budget series; b: refused"),
-], ids=["no slo", "other kinds", "no data", "prometheus down", "one of two", "two of two"])
+], ids=["no slo", "other kinds", "no data", "prometheus down", "no data beside other kinds",
+        "prometheus down beside other kinds", "one of two", "two of two"])
 async def test_a_promise_that_cannot_be_judged_is_logged_and_not_reported(slos, budgets, reason):
     world = _World([_manifest(slos=slos)], budgets)
     with capture_logs() as logs:
