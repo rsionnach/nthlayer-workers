@@ -137,6 +137,14 @@ async def test_an_agent_that_raised_is_handed_over(role, answered):
     assert len(core.verdicts) == answered + 1
 
 
+async def test_an_agent_that_raised_beside_one_out_of_time_is_handed_over_too():
+    core = _HandoverCore()
+    module = _raising(_slow(_worker(core, _answers("first")), COMMUNICATION), INVESTIGATION)
+    await module.process_cycle()
+    assert _incident(module).state == IncidentState.FAILED
+    assert [v["subject"]["type"] for v in core.degraded()] == ["investigation", "communication"]
+
+
 async def test_an_error_that_escapes_the_coordinator_is_handed_over():
     core = _HandoverCore()
     module = _worker(core, _answers("first"))
@@ -263,8 +271,15 @@ async def test_a_takeover_after_an_unsaved_handover(answers_now):
     assert newest["judgment"]["action"] == ("flag" if answers_now else "escalate")
     assert _incident(second).state == (
         IncidentState.AWAITING_APPROVAL if answers_now else IncidentState.FAILED)
+    # Core answered 409, it holds the verdict: that is taken, not tried again.
+    assert HANDOVER_PENDING not in _incident(second).metadata
+    sent = len(core.escalations_sent)
+    await second.process_cycle()
+    assert len(core.escalations_sent) == sent
 
 
+# What the respond CLI puts in an incident's metadata (respond/cli.py). The
+# worker's own incidents have no root causes or severity: the {} rows.
 _KNOWN = {"blast_radius": ["a", "b"], "severity": 1,
           "root_causes": [{"service": "payments", "type": "deploy"}, {"service": "z", "type": "y"}]}
 
@@ -290,7 +305,9 @@ async def test_what_a_handover_tells_the_person_taking_over(role, metadata, summ
     assert verdict["subject"]["summary"] == summary
 
 
-async def test_triage_is_handed_over_whatever_the_snapshot_left_out(monkeypatch):
+async def test_triage_is_handed_over_whatever_the_snapshot_holds(monkeypatch):
+    """Core checks only a snapshot's id, service, kind and created_at
+    (nthlayer-core ``post_assessment``), so its data may hold a null."""
     core = _HandoverCore()
     monkeypatch.setitem(SNAPSHOT["data"], "blast_radius", None)
     module = _slow(_worker(core, _answers("first")), TRIAGE)

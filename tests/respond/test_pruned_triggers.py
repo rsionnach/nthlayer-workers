@@ -74,6 +74,7 @@ async def test_a_pruned_incidents_triggers_open_nothing_again(restart):
 
 
 async def test_the_newest_pruned_triggers_are_kept(monkeypatch):
+    assert respond_worker.PRUNED_TRIGGERS_KEPT == 1000  # as docs/upgrading-9.0.md says
     monkeypatch.setattr(respond_worker, "PRUNED_TRIGGERS_KEPT", 3)
     module = _worker(_SharedCore(), _answers("first"))
     old = (datetime.now(UTC) - timedelta(days=2)).isoformat()
