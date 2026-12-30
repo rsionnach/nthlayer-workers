@@ -354,6 +354,11 @@ def _failed(incident_id: str, *, updated_at: str | None = None, **metadata) -> I
     )
 
 
+# As _open_incident_from_snapshot leaves it.
+_CASE_WAITS = {CASE_PENDING: {
+    "service": "fraud-detect", "environment": "production", "briefing": "s"}}
+
+
 @pytest.mark.parametrize("drop", [False, True], ids=["refused", "connection dropped"])
 async def test_one_refused_incident_does_not_hold_back_the_others(drop):
     core = _HandoverCore()
@@ -399,6 +404,16 @@ async def test_a_saved_handover_of_an_unknown_agent_holds_nothing_back():
         (e["event"], e.get("incident_id"), e.get("role")) for e in logs]
 
 
+async def test_a_refusal_does_not_prolong_the_retention():
+    core = _HandoverCore()
+    core.refuse_from = {"*"}
+    module = _worker(core, _answers("first"))
+    module._incidents["INC-1"] = _failed("INC-1", updated_at="2026-01-01T00:00:00+00:00")
+    await module.process_cycle()
+    assert core.escalations_sent == [("INC-1", "triage")]
+    assert module._incidents == {}
+
+
 async def test_an_incident_past_retention_is_handed_over_before_it_is_dropped():
     """respond was down for longer than it keeps a failed incident."""
     core = _HandoverCore()
@@ -435,6 +450,22 @@ async def test_a_late_case_opens_on_the_handover_of_a_triage_that_timed_out():
     assert CASE_PENDING not in incident.metadata
 
 
+async def test_an_incident_waiting_for_its_handover_does_not_hold_back_later_cases():
+    core = _HandoverCore()
+    core.refuse_from = {"INC-1", "INC-2"}
+    module = _worker(core, _answers("first"))
+    for incident_id in ("INC-1", "INC-2", "INC-3"):
+        module._incidents[incident_id] = _failed(incident_id, **_CASE_WAITS)
+        module._incidents[incident_id].trigger_verdict_ids = [f"csn-{incident_id}"]
+    ready = module._incidents["INC-3"]
+    await module._hand_over(ready)
+    await module._hand_over_failed_incidents()
+    await module._create_pending_cases()
+    assert [c["underlying_verdict"] for c in core.cases.values()] == ready.verdict_chain
+    assert [i for i, c in module._incidents.items() if CASE_PENDING in c.metadata] == [
+        "INC-2", "INC-1"]
+
+
 async def test_a_late_case_opens_in_the_cycle_its_triage_timed_out(monkeypatch):
     core = _HandoverCore()
     module = _slow(_worker(core, _answers("first")), TRIAGE)
@@ -460,16 +491,17 @@ async def test_an_incident_is_kept_from_when_it_failed():
 
 async def test_a_handover_given_up_at_retention_is_logged():
     module = _worker(_HandoverCore(), _answers("first"))
-    module._incidents["INC-1"] = _failed("INC-1", updated_at="2026-01-01T00:00:00+00:00")
+    module._incidents["INC-1"] = _failed("INC-1", updated_at="2026-01-01T00:00:00+00:00",
+                                         **_CASE_WAITS)
     settled = _failed("INC-2", updated_at="2026-01-01T00:00:00+00:00")
     del settled.metadata[HANDOVER_PENDING]
     module._incidents["INC-2"] = settled
     with capture_logs() as logs:
         module._prune_terminal_incidents()
     assert module._incidents == {}
-    (event,) = logs
-    assert (event["event"], event["incident_id"], event["roles"]) == (
-        "respond_handover_abandoned", "INC-1", ["triage"])
+    assert [(e["event"], e["incident_id"], e.get("roles")) for e in logs] == [
+        ("respond_handover_abandoned", "INC-1", ["triage"]),
+        ("respond_case_create_abandoned", "INC-1", None)]
 
 
 def test_the_agents_are_built_when_first_needed():
