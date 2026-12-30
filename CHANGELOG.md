@@ -6,6 +6,20 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [9.1.1](https://github.com/rsionnach/nthlayer-workers/compare/v9.1.0...v9.1.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* a failed incident names the agents to take over (opensrm-g8eaa) ([30e3ab3](https://github.com/rsionnach/nthlayer-workers/commit/30e3ab3e09bcb22b95eb832698673151653965a0))
+* a pruned incident's breach keeps its incident (opensrm-9rij) ([4d9eae4](https://github.com/rsionnach/nthlayer-workers/commit/4d9eae4bd9037e65141580649645a7370006cfce))
+* respond's advice for an unstamped approval works (opensrm-qsiy) ([e4e8d2c](https://github.com/rsionnach/nthlayer-workers/commit/e4e8d2c665ef248be76040686d2c1bcc500d1603))
+
+
+### Documentation
+
+* name the hand-over and pruned triggers plainly (opensrm-a6yta) ([f7e58f1](https://github.com/rsionnach/nthlayer-workers/commit/f7e58f110400bc451bf2191f71a64cd1a961d272))
+
 ## [9.1.0](https://github.com/rsionnach/nthlayer-workers/compare/v9.0.0...v9.1.0) (2026-12-29)
 
 
