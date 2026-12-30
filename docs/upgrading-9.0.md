@@ -100,5 +100,8 @@ There is nothing to do.
   core serves the bound of a latency SLO.
 - **`contract_promise_not_judged`** in the log says which promise could not be
   compared, and why.
+- **An SLO window written as a bare number** (`duration: 30`) no longer stops
+  `observe.collect` from reading the service's other SLOs. It counts as 30 days,
+  as any window that cannot be read does, and logs `unknown_window_format`.
 
 `contract_divergence` assessments stored before 9.1.2 are not reliable.

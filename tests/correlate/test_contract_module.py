@@ -262,6 +262,22 @@ async def test_a_service_that_cannot_be_checked_does_not_stop_the_next(bad):
             if e["event"] == "contract_check_failed"] == [("bad", True)]
 
 
+async def test_an_slo_with_a_window_that_is_no_text_is_read_like_the_others():
+    """``duration: 30``, unquoted, loads in common and core serves the number."""
+    slos = [AVAILABILITY | {"name": "odd", "window": 30}, AVAILABILITY]
+    world = _World([_manifest(slos=slos)], {
+        "odd": [_budget(0.9999, 99.95)], "payment-availability": [_budget(0.99, 99.95)]})
+    (sent,) = await world.cycle()
+    assert sent["data"]["divergences"][0]["slo"] == "payment-availability"
+
+
+async def test_a_manifest_without_a_name_does_not_stop_the_next():
+    nameless = {k: v for k, v in PAYMENT_API.items() if k != "name"}
+    world = _World([nameless, PAYMENT_API], {"payment-availability": [_budget(0.99, 99.95)]})
+    (sent,) = await world.cycle()
+    assert sent["service"] == "payment-api"
+
+
 async def test_a_core_that_does_not_answer_ends_the_cycle():
     world = _World(APIResult(ok=False, status_code=503, error="unavailable"), {})
     assert await world.cycle() == []

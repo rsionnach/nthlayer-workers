@@ -662,7 +662,7 @@ class CorrelateContractModule:
         for manifest in result.data:
             if not manifest.get("contracts"):
                 continue
-            service = manifest["name"]
+            service = manifest.get("name")
             try:
                 await self._check_service_contracts(service, manifest)
             except Exception:

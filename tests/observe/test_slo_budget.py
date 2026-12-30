@@ -625,3 +625,17 @@ def test_a_budget_reading_is_frozen():
     with pytest.raises(dataclasses.FrozenInstanceError):
         reading.remaining = 0.1
     assert math.isclose(reading.consumed, 0.4)
+
+
+@pytest.mark.parametrize("window", [30, None, "", "30", "d"])
+async def test_a_window_that_cannot_be_read_counts_as_30_days_and_stops_nothing(tmp_path, window):
+    """common's v2 parser lets ``duration: 30`` through as a number. All the
+    SLOs of a service are collected in one call, so it must not raise."""
+    item = _load(tmp_path)["search-availability"]
+    odd = dataclasses.replace(item, slo=dataclasses.replace(item.slo, window=window))
+    with structlog.testing.capture_logs() as logs:
+        (first, second), _ = await _collect(
+            [odd, item], {_SEARCH_AVAILABILITY: _vector(_sample(0.5))})
+    assert first.total_budget_minutes == second.total_budget_minutes == pytest.approx(216.0)
+    assert _budget_fields(first) == _budget_fields(second)
+    assert [e["window"] for e in logs if e["event"] == "unknown_window_format"] == [window]
