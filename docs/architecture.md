@@ -1023,7 +1023,11 @@ answer is retried next cycle.
 `_is_terminal_and_aged()`: prunes RESOLVED / ESCALATED / FAILED
 incidents older than `terminal_retention_seconds`; handles naive
 datetime (`replace tzinfo=UTC`), malformed timestamp → not-aged
-fail-open (debug log).
+fail-open (debug log). The triggers of pruned incidents stay in
+`_pruned_triggers` (saved as `pruned_triggers`, the newest
+`PRUNED_TRIGGERS_KEPT`), so that their breaches open nothing again and lend no
+id to another incident [opensrm-9rij]. Core cannot answer this instead: an
+incident lost before it was saved must be opened again under the same id.
 
 Trigger ingestion:
 

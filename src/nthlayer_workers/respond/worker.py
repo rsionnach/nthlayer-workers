@@ -131,6 +131,11 @@ OUTCOME_REJECTED_DURING_RUN = "rejected_during_run"
 # outcome_not_open), so this one could not replace it [opensrm-7rrt].
 OUTCOME_NOT_OPEN = "not_open"
 
+# How many triggers of pruned incidents are kept, the newest [opensrm-9rij].
+# Only a snapshot sent later than terminal_retention_seconds after its breach
+# needs them, so this bounds the saved state, not what normally happens.
+PRUNED_TRIGGERS_KEPT = 1000
+
 # Operator switch for running approved actions, read once at construction.
 # Default off: an approved proposal then waits, as it did before.
 APPROVED_ACTIONS_ENV = "RESPOND_APPROVED_ACTIONS"
@@ -290,6 +295,9 @@ class RespondModule:
     # incident of its own once it is old enough (_ingest_orphan_breaches).
     _breaches_waiting: dict[str, dict] = field(default_factory=dict)
     _incidents: dict[str, IncidentContext] = field(default_factory=dict)
+    # The triggers of incidents no longer kept, oldest first: each still has
+    # its incident, in core.
+    _pruned_triggers: list[str] = field(default_factory=list)
 
     # Lazy: agents and coordinator constructed on first drive cycle. Tests
     # may pre-set these via _agents/_coordinator to inject mocks.
@@ -330,6 +338,7 @@ class RespondModule:
             for breach_id, breach in (state.get("breaches_waiting") or {}).items()
             if isinstance(breach, dict)
         }
+        self._pruned_triggers = list(state.get("pruned_triggers") or [])
         # In place: a registry built before restore holds this dict.
         self._cooldowns.clear()
         self._cooldowns.update(_cooldowns_from_state(state.get("cooldowns")))
@@ -560,12 +569,13 @@ class RespondModule:
                 logger.exception("respond_breach_open_failed", breach_id=breach_id)
 
     def _incidents_triggered_from(self) -> set[str]:
-        """Union of trigger_verdict_ids across all active incidents.
+        """Union of trigger_verdict_ids across the incidents kept, and those
+        pruned (the newest PRUNED_TRIGGERS_KEPT).
 
         A trigger we've already opened an incident for must not produce
         another incident.
         """
-        seen: set[str] = set()
+        seen = set(self._pruned_triggers)
         for ctx in self._incidents.values():
             seen.update(ctx.trigger_verdict_ids)
         return seen
@@ -1365,12 +1375,24 @@ class RespondModule:
         retention = self.config.terminal_retention_seconds
         return not _is_terminal_and_aged(context, retention) or _outcome_write_pending(context)
 
+    def _due_for_pruning(self) -> dict[str, IncidentContext]:
+        return {i: ctx for i, ctx in self._incidents.items() if not self._retained(ctx)}
+
+    def _triggers_once_pruned(self, due: dict[str, IncidentContext]) -> list[str]:
+        """``_pruned_triggers`` with those of the incidents in ``due``. Taken
+        from the caller, as an incident may come due between two looks and be
+        dropped with its triggers forgotten."""
+        added = [t for ctx in due.values() for t in ctx.trigger_verdict_ids]
+        return list(dict.fromkeys([*self._pruned_triggers, *added]))[-PRUNED_TRIGGERS_KEPT:]
+
     def _prune_terminal_incidents(self) -> None:
         """Drop terminal incidents past retention from memory, as get_state
         drops them from what is persisted, so a long-running worker holds
         what a restarted one would [opensrm-jpw1]."""
-        for incident_id in [i for i, ctx in self._incidents.items() if not self._retained(ctx)]:
-            context = self._incidents.pop(incident_id)
+        due = self._due_for_pruning()
+        self._pruned_triggers = self._triggers_once_pruned(due)
+        for incident_id, context in due.items():
+            del self._incidents[incident_id]
             if (
                 context.state == IncidentState.RESOLVED
                 and not context.metadata.get(CASE_RESOLUTION)
@@ -1388,20 +1410,27 @@ class RespondModule:
                 )
 
     async def get_state(self) -> dict:
-        """Return the feed's position, the breaches waiting for a snapshot and
-        the incidents (with terminal-state pruning).
+        """Return the feed's position, the breaches waiting for a snapshot, the
+        incidents (with terminal-state pruning) and the triggers of those pruned.
 
         Pruning rule: incidents in TERMINAL_STATES whose updated_at is older
         than config.terminal_retention_seconds are dropped. Active incidents
         are never pruned regardless of age.
+
+        ``pruned_triggers`` is left out while there are none, which leaves the
+        state as 9.1.0 saved it: the front door compares it whole
+        (nthlayer ``test/test_component_state_seam.py``).
         """
+        due = self._due_for_pruning()
+        pruned_triggers = self._triggers_once_pruned(due)
         return {
             "feed": self._feed.state(),
             "breaches_waiting": dict(self._breaches_waiting),
+            **({"pruned_triggers": pruned_triggers} if pruned_triggers else {}),
             "cooldowns": {name: dict(targets) for name, targets in self._cooldowns.items()},
             "incidents": {
                 inc_id: incident_context_to_dict(ctx)
                 for inc_id, ctx in self._incidents.items()
-                if self._retained(ctx)
+                if inc_id not in due
             },
         }
