@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -44,6 +45,32 @@ _STEP_STATES: dict[int, IncidentState] = {
     2: IncidentState.REMEDIATING,
     3: IncidentState.REMEDIATING,  # still remediating phase for resolution update
 }
+
+
+# IncidentContext.metadata key: the agents a failed incident still has to be
+# handed over for, as role names in PIPELINE order [opensrm-g8eaa]. Normally each
+# was cut off before it wrote a verdict, so nothing in core says that it failed
+# until the worker writes one for it (``RespondModule._hand_over_failed_incidents``).
+HANDOVER_PENDING = "handover_pending"
+
+
+def mark_failed(
+    context: IncidentContext, error: str, unfinished: Sequence[AgentRole] | None = None
+) -> None:
+    """Set the incident FAILED, and leave ``unfinished`` to be handed over: the
+    agents of the first step not completed, when not given. Never raises: it is
+    called where errors are handled."""
+    if unfinished is None:
+        try:
+            step = Coordinator._next_step(context)
+            unfinished = [] if step is None else PIPELINE[step]
+        except (TypeError, IndexError):  # restored with an index that is no step
+            unfinished = []
+    context.state = IncidentState.FAILED
+    # P3-E.1: <reason>: <details> error format convention
+    context.error = error
+    context.updated_at = datetime.now(UTC).isoformat()
+    context.metadata[HANDOVER_PENDING] = [role.value for role in unfinished]
 
 
 def _build_approval_custom(
@@ -107,9 +134,7 @@ class Coordinator:
             return await self._run_pipeline(context)
         except Exception as exc:  # noqa: BLE001
             logger.error("coordinator_unrecoverable", error=str(exc))
-            context.state = IncidentState.FAILED
-            # P3-E.1: <reason>: <details> error format convention
-            context.error = f"unrecoverable: {exc}"
+            mark_failed(context, f"unrecoverable: {exc}")
             self._context_store.save(context)
             return context
 
@@ -336,11 +361,12 @@ class Coordinator:
             # The communication agent adds to the updates it finds, so a step
             # that has to run again must start from the ones it had.
             communication_before = copy.deepcopy(context.communication)
+            unfinished = list(step_roles)  # _run_agent takes off each that ends
             try:
                 if len(step_roles) == 1:
-                    coro = self._run_serial_step(context, step_roles[0])
+                    coro = self._run_serial_step(context, step_roles[0], unfinished)
                 else:
-                    coro = self._run_parallel_step(context, step_roles)
+                    coro = self._run_parallel_step(context, step_roles, unfinished)
                 if timeout is not None:
                     await asyncio.wait_for(coro, timeout=timeout)
                 else:
@@ -355,8 +381,9 @@ class Coordinator:
                     if len(step_roles) == 1
                     else "+".join(r.value for r in step_roles)
                 )
-                context.state = IncidentState.FAILED
-                context.error = f"step_timeout: {step_label} exceeded {timeout}s"
+                # All of the step's when the time ran out just as the last ended.
+                mark_failed(context, f"step_timeout: {step_label} exceeded {timeout}s",
+                            unfinished or step_roles)
                 self._context_store.save(context)
                 return context
 
@@ -392,24 +419,35 @@ class Coordinator:
 
         return context
 
+    async def _run_agent(
+        self, context: IncidentContext, role: AgentRole, unfinished: list[AgentRole]
+    ) -> None:
+        """Run one agent, and take it off ``unfinished`` once it has ended: it
+        has then sent its verdict, normal or degraded. One that raised has not."""
+        try:
+            await self._agents[role].execute(context)
+        except StoredVerdictUnreadable:
+            unfinished.remove(role)  # core holds its verdict
+            raise
+        unfinished.remove(role)
+
     async def _run_serial_step(
-        self, context: IncidentContext, role: AgentRole
+        self, context: IncidentContext, role: AgentRole, unfinished: list[AgentRole]
     ) -> None:
         """Run a single agent synchronously."""
-        agent = self._agents[role]
         logger.info("step_start", role=role.value, incident=context.id)
-        await agent.execute(context)
+        await self._run_agent(context, role, unfinished)
         logger.info("step_complete", role=role.value, incident=context.id)
 
     async def _run_parallel_step(
-        self, context: IncidentContext, roles: list[AgentRole]
+        self, context: IncidentContext, roles: list[AgentRole], unfinished: list[AgentRole]
     ) -> None:
         """Run multiple agents in parallel via asyncio.gather.
 
         Each agent writes to a different field on context, so no data race.
         Investigation failure is critical; communication failure is non-blocking.
         """
-        tasks = [self._agents[role].execute(context) for role in roles]
+        tasks = [self._run_agent(context, role, unfinished) for role in roles]
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
         for result in results:

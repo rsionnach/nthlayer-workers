@@ -570,6 +570,11 @@ async def test_unstamped_approvals_run_nothing_and_are_logged_once_per_set():
         (REM, 2, ["vrd-approval-a", "vrd-approval-b"]),
         (REM, 3, ["vrd-approval-a", "vrd-approval-b", "vrd-approval-c"]),
     ]
+    # Not "approve again": the Bench sends approval-<remediation id> every time,
+    # and core refuses an id it holds [opensrm-qsiy].
+    assert {e["remedy"] for e in events} == {
+        "reject the proposal in the Bench and handle the incident by hand, "
+        "or POST an approval under a new id as an operator"}
     assert context.state == IncidentState.AWAITING_APPROVAL
     assert handler.calls == []
     assert APPROVAL_EXECUTION not in context.metadata

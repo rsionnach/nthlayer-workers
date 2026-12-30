@@ -458,11 +458,19 @@ class AgentBase(ABC):
         log.warning("agent_summary_empty", role=role, incident=context.id)
         return "Agent response produced no summary — see raw output"
 
-    async def _degraded_verdict(self, context: IncidentContext, reason: str) -> Verdict:
+    async def hand_over(self, context: IncidentContext, reason: str) -> bool:
+        """Write this agent's degraded verdict for a step that was cut off
+        before the agent could [opensrm-g8eaa]. False when core did not take it."""
+        _, sent = await self._degraded_verdict(context, reason)
+        return sent is not Submission.FAILED
+
+    async def _degraded_verdict(
+        self, context: IncidentContext, reason: str
+    ) -> tuple[Verdict, Submission]:
         """Emit a degraded escalation verdict when the agent cannot produce a
         normal judgment (e.g. model timeout, API error)."""
         summary = self._build_degraded_summary(context)
-        return await self._emit_verdict(
+        return await self._submit_verdict(
             context,
             subject_summary=summary,
             action="escalate",
@@ -497,7 +505,7 @@ class AgentBase(ABC):
         """Build an informative degraded summary using available context data."""
         role = self.role.value
         meta = getattr(context, "metadata", {}) or {}
-        blast = meta.get("blast_radius", [])
+        blast = meta.get("blast_radius") or []
         root_causes = meta.get("root_causes", [])
         severity = meta.get("severity", "?")
         incident_id = getattr(context, "id", "unknown")

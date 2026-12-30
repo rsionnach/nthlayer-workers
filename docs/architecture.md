@@ -933,6 +933,9 @@ inverts cutoff semantics). YAML key path `workers.respond.*`.
   (idempotent under worker polling — resumption is P3-E.3).
 - Per-step `asyncio.wait_for(step_timeout_seconds)` →
   `IncidentState.FAILED` on timeout.
+- `mark_failed` is the one way to FAILED. It leaves the agents that did not
+  finish in `metadata["handover_pending"]`, for the worker to hand over
+  [opensrm-g8eaa].
 - `context.error` format convention `"<reason>: <details>"` (e.g.
   `"step_timeout: triage exceeded 90s"`,
   `"unrecoverable: <exc>"`).
@@ -981,7 +984,15 @@ consistent with core lineage, avoids dangling `parent_ids`).
 
 `worker.py` — P3-E.1 implemented. `RespondModule(WorkerModule)`:
 `process_cycle()` = `_ingest_triggers` → `_drive_active_incidents` →
-`_settle_approvals` → `_resolve_cases_of_resolved_incidents`.
+`_hand_over_failed_incidents` → `_create_pending_cases` →
+`_settle_approvals` → `_resolve_cases_of_resolved_incidents` →
+`_prune_terminal_incidents`.
+`_hand_over_failed_incidents` (opensrm-g8eaa) writes, for each agent in
+`metadata["handover_pending"]`, the degraded verdict it was cut off before
+writing (`AgentBase.hand_over`), since the Bench knows a failed agent only by
+that. It stops at the first one core does not take, tries again next cycle, and
+puts that incident last. It runs before `_create_pending_cases`, so a case
+without a breach verdict can anchor on it.
 `_settle_approvals` (opensrm-zcup) reads, for each AWAITING_APPROVAL
 incident, the decision under its remediation verdict (`approval.py`
 `read_decision`: `derived.reversed` → reject, an `approval` child with
@@ -1023,7 +1034,11 @@ answer is retried next cycle.
 `_is_terminal_and_aged()`: prunes RESOLVED / ESCALATED / FAILED
 incidents older than `terminal_retention_seconds`; handles naive
 datetime (`replace tzinfo=UTC`), malformed timestamp → not-aged
-fail-open (debug log).
+fail-open (debug log). The triggers of pruned incidents stay in
+`_pruned_triggers` (saved as `pruned_triggers`, the newest
+`PRUNED_TRIGGERS_KEPT`), so that their breaches open nothing again and lend no
+id to another incident [opensrm-9rij]. Core cannot answer this instead: an
+incident lost before it was saved must be opened again under the same id.
 
 Trigger ingestion:
 
@@ -1038,15 +1053,16 @@ Trigger ingestion:
 A breach read from the feed waits in `_breaches_waiting` until a snapshot names
 it or it is old enough. None is taken for an orphan while the feed has rows
 unread or core does not answer, since its snapshot may be among them.
-`_incidents_triggered_from()` is the union of `trigger_verdict_ids` across
-active incidents. A snapshot whose breaches
-(`parent_ids`) all have an active incident opens no other
+`_incidents_triggered_from()` is the union of `trigger_verdict_ids` across the
+incidents kept and `_pruned_triggers`. A snapshot whose breaches
+(`parent_ids`) all have had an incident opens no other
 (`respond_snapshot_already_covered`). Incident opening delegates to
 `worker_helpers.open_from_snapshot` / `open_from_breach`.
 
 State blob: `component_state("respond") = {feed, breaches_waiting: {id →
-verdict}, incidents: {id → IncidentContext}}`; the `cursors` saved before 9.1
-are taken up by `restore_state`. `get_state()`
+verdict}, pruned_triggers: [id], cooldowns: {action → {target → time}},
+incidents: {id → IncidentContext}}`, with `pruned_triggers` left out while it is
+empty; the `cursors` saved before 9.1 are taken up by `restore_state`. `get_state()`
 prunes terminal-and-aged incidents. `parent_ids` on first incident
 verdict = `trigger_verdict_ids` (cross-module lineage bridge).
 Escalation flag `metadata["escalation_pending"]` set at write-time

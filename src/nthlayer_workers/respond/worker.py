@@ -44,9 +44,10 @@ from nthlayer_workers.respond.context_store import (
     incident_context_from_dict,
     incident_context_to_dict,
 )
-from nthlayer_workers.respond.coordinator import Coordinator
+from nthlayer_workers.respond.coordinator import HANDOVER_PENDING, Coordinator, mark_failed
 from nthlayer_workers.respond.types import (
     TERMINAL_STATES,
+    AgentRole,
     IncidentContext,
     IncidentState,
 )
@@ -130,6 +131,11 @@ OUTCOME_REJECTED_DURING_RUN = "rejected_during_run"
 # Not written: another outcome is already in effect (core's 422
 # outcome_not_open), so this one could not replace it [opensrm-7rrt].
 OUTCOME_NOT_OPEN = "not_open"
+
+# How many triggers of pruned incidents are kept, the newest [opensrm-9rij].
+# Only a snapshot sent later than terminal_retention_seconds after its breach
+# needs them, so this bounds the saved state, not what normally happens.
+PRUNED_TRIGGERS_KEPT = 1000
 
 # Operator switch for running approved actions, read once at construction.
 # Default off: an approved proposal then waits, as it did before.
@@ -290,6 +296,9 @@ class RespondModule:
     # incident of its own once it is old enough (_ingest_orphan_breaches).
     _breaches_waiting: dict[str, dict] = field(default_factory=dict)
     _incidents: dict[str, IncidentContext] = field(default_factory=dict)
+    # The triggers of incidents no longer kept, oldest first, so that these
+    # breaches open nothing again and lend no id to another incident.
+    _pruned_triggers: list[str] = field(default_factory=list)
 
     # Lazy: agents and coordinator constructed on first drive cycle. Tests
     # may pre-set these via _agents/_coordinator to inject mocks.
@@ -330,6 +339,9 @@ class RespondModule:
             for breach_id, breach in (state.get("breaches_waiting") or {}).items()
             if isinstance(breach, dict)
         }
+        pruned = state.get("pruned_triggers")
+        self._pruned_triggers = (
+            [t for t in pruned if isinstance(t, str)] if isinstance(pruned, list) else [])
         # In place: a registry built before restore holds this dict.
         self._cooldowns.clear()
         self._cooldowns.update(_cooldowns_from_state(state.get("cooldowns")))
@@ -360,14 +372,15 @@ class RespondModule:
         await self._feed.wait({CORRELATION_SNAPSHOT, APPROVAL})
 
     async def process_cycle(self) -> None:
-        """One cycle: detect new triggers → drive active incidents → create
-        the cases that waited for a first verdict → settle approvals →
-        resolve the cases of incidents that have resolved.
+        """One cycle: detect new triggers → drive active incidents → hand over
+        those that failed → create the cases that waited for a first verdict →
+        settle approvals → resolve the cases of incidents that have resolved.
 
         State is persisted by the runner via get_state() after this returns.
         """
         await self._ingest_triggers()
         await self._drive_active_incidents()
+        await self._hand_over_failed_incidents()
         await self._create_pending_cases()
         await self._settle_approvals()
         await self._resolve_cases_of_resolved_incidents()
@@ -382,11 +395,8 @@ class RespondModule:
         if self._coordinator is not None:
             return self._coordinator
 
-        if self._agents is None:
-            self._agents = self._build_agents()
-
         self._coordinator = Coordinator(
-            agents=self._agents,
+            agents=self._ensure_agents(),
             context_store=_NoopContextStore(),
             verdict_store=None,  # worker mode: agents submit via CoreAPIClient
             config=self.config,
@@ -394,6 +404,11 @@ class RespondModule:
             escalation_runner=None,     # P3-E.5
         )
         return self._coordinator
+
+    def _ensure_agents(self) -> dict:
+        if self._agents is None:
+            self._agents = self._build_agents()
+        return self._agents
 
     def _build_agents(self) -> dict:
         """Construct the agent stack with worker-mode (client-based) plumbing."""
@@ -404,7 +419,6 @@ class RespondModule:
         from nthlayer_workers.respond.agents.investigation import InvestigationAgent
         from nthlayer_workers.respond.agents.remediation import RemediationAgent
         from nthlayer_workers.respond.agents.triage import TriageAgent
-        from nthlayer_workers.respond.types import AgentRole
 
         agent_config = {
             "root_cause_threshold": self.config.root_cause_threshold,
@@ -449,8 +463,9 @@ class RespondModule:
         also early-returns on that state, but skipping here avoids the call
         entirely. Resumption (poll for approval verdict) is P3-E.3.
 
-        Incidents in TERMINAL_STATES are skipped (they only need terminal
-        retention pruning, at the end of process_cycle and in get_state()).
+        Incidents in TERMINAL_STATES are skipped: they need only the hand-over
+        of a FAILED one (_hand_over_failed_incidents) and terminal retention
+        pruning, at the end of process_cycle and in get_state().
         """
         # Snapshot the incident IDs to avoid mutation-during-iteration if
         # _ingest_triggers were ever extended to run concurrently with this.
@@ -479,9 +494,53 @@ class RespondModule:
                 # FAILED. This catch is for unexpected escapes (e.g. errors
                 # during coordinator construction). Mark FAILED so the
                 # incident doesn't get retried indefinitely.
-                context.state = IncidentState.FAILED
-                context.error = "unrecoverable: coordinator.run escape"
+                mark_failed(context, "unrecoverable: coordinator.run escape")
                 self._incidents[incident_id] = context
+
+    async def _hand_over_failed_incidents(self) -> None:
+        """Say in core which agents of each FAILED incident did not finish
+        [opensrm-g8eaa].
+
+        An agent that fails writes a degraded verdict, by which the Bench names
+        it and asks a person to take over. One cut off by the step timeout, or
+        by an error, wrote none, and the Bench would wait for it for ever. So
+        its degraded verdict is written here, from what the coordinator left in
+        ``metadata[HANDOVER_PENDING]``.
+
+        What core does not take is tried again next cycle, for as long as the
+        incident is kept: a core that is slow or down may be what failed the
+        step. The sweep stops there, since the next call would wait as long,
+        and that incident goes last, so that a verdict core refuses every time
+        does not hold back the other incidents.
+        """
+        for incident_id, context in list(self._incidents.items()):
+            if HANDOVER_PENDING not in context.metadata:
+                continue
+            if not await self._hand_over(context):
+                self._incidents[incident_id] = self._incidents.pop(incident_id)
+                return
+
+    async def _hand_over(self, context: IncidentContext) -> bool:
+        """Write the degraded verdict of each agent still pending. False at the
+        first that core did not take."""
+        pending = context.metadata[HANDOVER_PENDING]
+        while pending:
+            role = pending[0]
+            try:
+                agent = self._ensure_agents()[AgentRole(role)]
+                stored = await agent.hand_over(context, str(context.error))
+            except Exception:  # noqa: BLE001 - the client can raise a transport error
+                logger.exception("respond_handover_failed", incident_id=context.id, role=role)
+                return False
+            if not stored:
+                return False
+            pending.pop(0)
+            logger.warning(
+                "respond_agent_handed_over",
+                incident_id=context.id, role=role, reason=context.error,
+            )
+        del context.metadata[HANDOVER_PENDING]
+        return True
 
     # ------------------------------------------------------------------ #
     # Trigger ingestion                                                     #
@@ -560,12 +619,13 @@ class RespondModule:
                 logger.exception("respond_breach_open_failed", breach_id=breach_id)
 
     def _incidents_triggered_from(self) -> set[str]:
-        """Union of trigger_verdict_ids across all active incidents.
+        """Union of trigger_verdict_ids across the incidents kept, and those
+        pruned (the newest PRUNED_TRIGGERS_KEPT).
 
         A trigger we've already opened an incident for must not produce
         another incident.
         """
-        seen: set[str] = set()
+        seen = set(self._pruned_triggers)
         for ctx in self._incidents.values():
             seen.update(ctx.trigger_verdict_ids)
         return seen
@@ -742,17 +802,16 @@ class RespondModule:
         case itself, so it is logged and given up, and never holds the
         incidents behind it.
 
-        An incident that ended with no verdict at all has nothing to anchor
-        on: logged, and given up. That happens when core refused every write,
-        or when a step timeout (``step_timeout_seconds``) cancelled triage
-        before it wrote its degraded verdict.
+        A failed incident whose hand-over is pending waits for that verdict. One
+        that ended with no verdict at all has nothing to anchor on: logged, and
+        given up. That happens when core refused every write.
         """
         for context in list(self._incidents.values()):
             pending: _PendingCase | None = context.metadata.get(CASE_PENDING)
             if not pending:
                 continue
             if not context.verdict_chain:
-                if context.state in TERMINAL_STATES:
+                if context.state in TERMINAL_STATES and HANDOVER_PENDING not in context.metadata:
                     logger.warning(
                         "respond_case_create_abandoned_no_verdict",
                         incident_id=context.id,
@@ -890,7 +949,10 @@ class RespondModule:
             logger.warning(
                 "respond_approval_unstamped", incident_id=context.id,
                 verdict_id=remediation_id, count=len(unstamped), approval_ids=unstamped,
-                remedy="approve again in the Bench, as an operator",
+                # The Bench always sends one id, which core already holds, so
+                # approving there again cannot work [opensrm-qsiy].
+                remedy="reject the proposal in the Bench and handle the incident by hand, "
+                       "or POST an approval under a new id as an operator",
             )
         return read
 
@@ -1362,12 +1424,32 @@ class RespondModule:
         retention = self.config.terminal_retention_seconds
         return not _is_terminal_and_aged(context, retention) or _outcome_write_pending(context)
 
+    def _due_for_pruning(self) -> dict[str, IncidentContext]:
+        return {i: ctx for i, ctx in self._incidents.items() if not self._retained(ctx)}
+
+    def _triggers_once_pruned(self, due: dict[str, IncidentContext]) -> list[str]:
+        """``_pruned_triggers`` with those of the incidents in ``due``: the newest
+        PRUNED_TRIGGERS_KEPT, oldest first, a repeated one at its latest place.
+        ``due`` comes from the caller, as an incident may come due between two
+        looks and be dropped with its triggers forgotten."""
+        added = [t for ctx in due.values() for t in ctx.trigger_verdict_ids]
+        newest_first = dict.fromkeys(reversed([*self._pruned_triggers, *added]))
+        return list(newest_first)[:PRUNED_TRIGGERS_KEPT][::-1]
+
     def _prune_terminal_incidents(self) -> None:
         """Drop terminal incidents past retention from memory, as get_state
         drops them from what is persisted, so a long-running worker holds
         what a restarted one would [opensrm-jpw1]."""
-        for incident_id in [i for i, ctx in self._incidents.items() if not self._retained(ctx)]:
-            context = self._incidents.pop(incident_id)
+        due = self._due_for_pruning()
+        self._pruned_triggers = self._triggers_once_pruned(due)
+        for incident_id, context in due.items():
+            del self._incidents[incident_id]
+            if HANDOVER_PENDING in context.metadata:
+                # Core never took it: the Bench still waits for these agents.
+                logger.warning(
+                    "respond_handover_abandoned", incident_id=incident_id,
+                    case_id=_case_id(context), roles=context.metadata[HANDOVER_PENDING],
+                )
             if (
                 context.state == IncidentState.RESOLVED
                 and not context.metadata.get(CASE_RESOLUTION)
@@ -1385,20 +1467,27 @@ class RespondModule:
                 )
 
     async def get_state(self) -> dict:
-        """Return the feed's position, the breaches waiting for a snapshot and
-        the incidents (with terminal-state pruning).
+        """Return the feed's position, the breaches waiting for a snapshot, the
+        incidents (with terminal-state pruning) and the triggers of those pruned.
 
         Pruning rule: incidents in TERMINAL_STATES whose updated_at is older
         than config.terminal_retention_seconds are dropped. Active incidents
         are never pruned regardless of age.
+
+        ``pruned_triggers`` is left out while there are none, which leaves the
+        state as 9.1.0 saved it: the front door compares it whole
+        (nthlayer ``test/test_component_state_seam.py``).
         """
+        due = self._due_for_pruning()
+        pruned_triggers = self._triggers_once_pruned(due)
         return {
             "feed": self._feed.state(),
             "breaches_waiting": dict(self._breaches_waiting),
+            **({"pruned_triggers": pruned_triggers} if pruned_triggers else {}),
             "cooldowns": {name: dict(targets) for name, targets in self._cooldowns.items()},
             "incidents": {
                 inc_id: incident_context_to_dict(ctx)
                 for inc_id, ctx in self._incidents.items()
-                if self._retained(ctx)
+                if inc_id not in due
             },
         }

@@ -51,8 +51,10 @@ execution record) is that stamp; it used to be the approval's
   operator. In core's `open` or `insecure-no-auth` mode every caller is the
   anonymous principal with every role, so anyone who can reach core can
   approve.
-- An approval waiting from before the upgrade without a stamp: approve it
-  again in the Bench.
+- An approval waiting from before the upgrade without a stamp: reject the
+  proposal in the Bench and handle the incident by hand. Approving it there
+  again cannot work, since the Bench sends the id core already holds. Or have an
+  operator POST an `approval` under a new id.
 
 This matters only with `RESPOND_APPROVED_ACTIONS` on (default off).
 
