@@ -385,9 +385,10 @@ def _determine_status(percent_consumed: float) -> str:
 
 
 def _parse_window_minutes(window: str) -> float:
-    """Parse window string like '30d' into minutes."""
+    """Parse window string like '30d' into minutes. A v2 manifest may hold a
+    number instead (``duration: 30``), which common's parser lets through."""
     SUFFIXES = {"d": 24 * 60, "h": 60, "w": 7 * 24 * 60, "m": 1}
-    if window and window[-1] in SUFFIXES:
+    if isinstance(window, str) and window and window[-1] in SUFFIXES:
         try:
             return int(window[:-1]) * SUFFIXES[window[-1]]
         except ValueError:

@@ -801,21 +801,29 @@ column when opened [opensrm-ffpk].
   `_logged_no_backend` flag prevents repeat logging when Tempo not
   configured. Three drift categories: `declared_not_observed` /
   `observed_not_declared` / `guarantee_mismatches`.
-- `CorrelateContractModule` (P3-D.2, 1h): queries SLO indicator
-  expressions via `PrometheusProvider` (opened per cycle, closed in
-  finally). Availability promise must be ratio 0.0–1.0 (>1.0 skipped
-  with warning). `observed=None` → no violation (no-data not an
-  outage). `observed=0.0` IS a violation (total outage,
-  opensrm-e1gk). Latency query result in seconds × 1000 for ms
-  comparison. Emits `contract_divergence` assessment
-  `id="cdv-{service}-{uuid8}"` only on divergence. Skips services
+- `CorrelateContractModule` (P3-D.2, 1h): compares each contract's
+  availability promise with the service's availability SLOs, chosen by type,
+  not by name [opensrm-rgab5]. The reading is observe's
+  (`SLOMetricCollector`): the good ratio over the SLO's own window, from the
+  error budget generate writes. An SLO's own query is never run, as it is
+  often a rate over five minutes. The lowest reading below the promise is a
+  divergence, with the SLO's name and window; `observed=0.0` is one too (total
+  outage, opensrm-e1gk). A promise nothing can be read for is logged
+  (`contract_promise_not_judged`) and never reported; one that is not a ratio
+  0.0–1.0 is skipped with a warning. A `latency_p99` promise is always "not
+  judged": its SLO is a share of requests under a bound, which core does not
+  serve (opensrm-m88zk, then opensrm-wr7nr). `total_promises` counts those not
+  judged too, so the rest were not all kept. Emits `contract_divergence`
+  assessment `id="cdv-{service}-{uuid8}"` only on divergence. Skips services
   with no contracts.
 
 Module-level helpers in `worker.py`:
 `_check_guarantee_mismatches(manifests, evidence) -> list[dict{source,
 target, metric, promised, observed, tempo_window="1h"}]`.
 `_parse_latency_ms(str) -> float | None` (`"200ms"` → 200.0,
-`"1s"` → 1000.0).
+`"1s"` → 1000.0). For the contract module: `_is_ratio` (a promise is 0 to 1),
+`_availability_slos` (which SLOs speak for it), `_judge_availability` (broken,
+not judged, or kept) and `_log_not_judged`.
 
 `summary.py` — P3-D.3 NL summary generation for correlation snapshots.
 `SnapshotSummary` Pydantic model: `summary: str max_length=500`,

@@ -3,7 +3,7 @@
 Three modules implementing WorkerModule protocol:
 - CorrelateSessionModule: event correlation via session windows (10s)
 - CorrelateTopologyModule: declared vs observed topology from Tempo (1h)
-- CorrelateContractModule: promised vs observed performance from Prometheus (1h)
+- CorrelateContractModule: promised vs observed availability from Prometheus (1h)
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -35,6 +35,9 @@ from nthlayer_workers.correlate.session import (
 from nthlayer_workers.correlate.timestamps import parse_aware
 from nthlayer_workers.correlate.types import EventType, SitRepEvent
 from nthlayer_workers.derived_ids import derived_id, verdict_service
+from nthlayer_workers.measure.adapters.prometheus import _classical_kind
+from nthlayer_workers.observe.slo.collector import ServiceSLO, SLOMetricCollector, SLOResult
+from nthlayer_workers.observe.worker import _extract_service_slos
 
 logger = structlog.get_logger()
 
@@ -612,17 +615,37 @@ def _parse_latency_ms(latency_str: str) -> float | None:
 # ---------------------------------------------------------------------------
 
 
+# Why a promise could not be judged, in ``contract_promise_not_judged``.
+NO_AVAILABILITY_SLO = "no availability SLO"
+# A latency SLO says which share of requests met its bound, so it can speak for a
+# p99 promise only when the bound is known, and core's /manifests has no bound.
+LATENCY_BOUND_NOT_SERVED = "core does not serve a latency SLO's bound"
+# Digits kept of a good ratio. It is worked back from an error budget, which
+# loses the last few to rounding.
+_RATIO_PLACES = 9
+
+
 @dataclass
 class CorrelateContractModule:
     """Periodic contract divergence detection.
 
-    Compares reliability contract promises (manifests) against observed
-    performance (Prometheus). Produces contract_divergence assessments
-    when promises are violated.
+    Compares what each service promises its callers (``contracts`` in the
+    manifest) with what Prometheus measured, and writes a contract_divergence
+    assessment for each contract that is broken.
+
+    The measured side is observe's reading of the error budget generate writes
+    for each SLO: the good ratio over the SLO's own window [opensrm-rgab5]. An
+    SLO's own query is not used, as it is often a rate over five minutes. A
+    promise nothing can be read for is logged, and never reported as broken.
     """
 
     client: CoreAPIClient
     prometheus_url: str
+    # Kept across cycles, as it remembers what it has warned about.
+    _collector: SLOMetricCollector = field(init=False)
+
+    def __post_init__(self) -> None:
+        self._collector = SLOMetricCollector(self.prometheus_url)
 
     @property
     def name(self) -> str:
@@ -632,85 +655,54 @@ class CorrelateContractModule:
         pass
 
     async def process_cycle(self) -> None:
-        from nthlayer_common.providers import PrometheusProvider
-
         result = await self.client.get_manifests()
         if not result.ok or not result.data:
             return
 
-        manifests = result.data
-        provider = PrometheusProvider(self.prometheus_url)
+        for manifest in result.data:
+            service = manifest.get("name")
+            if not service or not manifest.get("contracts"):
+                continue
+            try:
+                await self._check_service_contracts(service, manifest)
+            except Exception:
+                logger.warning("contract_check_failed", service=service, exc_info=True)
 
-        try:
-            for m in manifests:
-                service = m.get("name")
-                contracts = m.get("contracts", [])
-                slos = m.get("slos", [])
-                if not service or not contracts:
-                    continue
-
-                try:
-                    await self._check_service_contracts(
-                        service, contracts, slos, provider,
-                    )
-                except Exception:
-                    logger.warning("contract_check_failed", service=service)
-        finally:
-            await provider.aclose()
-
-    async def _check_service_contracts(
-        self,
-        service: str,
-        contracts: list[dict],
-        slos: list[dict],
-        provider: Any,
-    ) -> None:
+    async def _check_service_contracts(self, service: str, manifest: dict) -> None:
         """Check all contracts for a single service."""
-        for contract in contracts:
-            promise = contract.get("promise", {})
+        readings: list[SLOResult] | None = None
+        for contract in manifest["contracts"]:
+            name, promise = contract["name"], contract["promise"]
             divergences: list[dict] = []
 
-            # Check availability promise (must be ratio 0.0-1.0)
-            promised_avail = promise.get("availability")
-            if promised_avail is not None:
-                if promised_avail > 1.0:
-                    logger.warning("contract_availability_not_ratio",
-                                   service=service, value=promised_avail)
-                    continue
-                observed = await self._query_availability(service, slos, provider)
-                if observed is not None and observed < promised_avail:
-                    divergences.append({
-                        "metric": "availability",
-                        "promised": promised_avail,
-                        "observed": round(observed, 6),
-                        "window": "30d",
-                    })
+            promised = promise.get("availability")
+            if promised is not None and not _is_ratio(promised):
+                logger.warning("contract_availability_not_ratio",
+                               service=service, contract=name, value=promised)
+            elif promised is not None:
+                if readings is None:
+                    readings = await self._collector.collect(_availability_slos(manifest))
+                broken, not_judged_reason = _judge_availability(promised, readings)
+                if broken is not None:
+                    divergences.append(broken)
+                elif not_judged_reason is not None:
+                    _log_not_judged(service, name, "availability", not_judged_reason)
 
-            # Check latency promise
-            promised_latency = promise.get("latency_p99")
-            if promised_latency:
-                observed_ms = await self._query_latency(service, slos, provider)
-                promised_ms = _parse_latency_ms(promised_latency)
-                if observed_ms is not None and promised_ms is not None and observed_ms > promised_ms:
-                    divergences.append({
-                        "metric": "latency_p99",
-                        "promised": promised_latency,
-                        "observed": f"{observed_ms:.0f}ms",
-                        "window": "30d",
-                    })
+            if promise.get("latency_p99"):
+                _log_not_judged(service, name, "latency_p99", LATENCY_BOUND_NOT_SERVED)
 
             if not divergences:
                 continue
 
-            now = datetime.now(UTC)
             assessment = {
                 "id": f"cdv-{service}-{uuid.uuid4().hex[:8]}",
-                "created_at": now.isoformat(),
+                "created_at": datetime.now(UTC).isoformat(),
                 "kind": "contract_divergence",
                 "service": service,
                 "data": {
-                    "contract_name": contract.get("name", f"{service}-contract"),
+                    "contract_name": name,
                     "divergences": divergences,
+                    # Those not judged too: the rest were not all kept.
                     "total_promises": sum(1 for k in ("availability", "latency_p99") if promise.get(k)),
                     "divergence_count": len(divergences),
                 },
@@ -723,45 +715,52 @@ class CorrelateContractModule:
                     error=result.error,
                 )
 
-    async def _query_availability(
-        self, service: str, slos: list[dict], provider: Any
-    ) -> float | None:
-        """Query Prometheus for observed availability over 30d."""
-        avail_slo = next(
-            (s for s in slos if s.get("name") == "availability" and s.get("indicator_query")),
-            None,
-        )
-        if not avail_slo:
-            return None
-        query = avail_slo["indicator_query"]
-        try:
-            return await provider.get_sli_value(query)
-        except Exception:
-            logger.debug("contract_availability_query_failed", service=service)
-            return None
-
-    async def _query_latency(
-        self, service: str, slos: list[dict], provider: Any
-    ) -> float | None:
-        """Query Prometheus for observed p99 latency in ms over 30d."""
-        latency_slo = next(
-            (s for s in slos if s.get("slo_type") == "latency" and s.get("indicator_query")),
-            None,
-        )
-        if not latency_slo:
-            return None
-        query = latency_slo["indicator_query"]
-        try:
-            value = await provider.get_sli_value(query)
-            if value is None:
-                return None
-            # Prometheus histogram_quantile returns seconds (standard
-            # _seconds metric convention). Convert to ms for comparison
-            # with ContractPromise.latency_p99 which uses "200ms" format.
-            return value * 1000
-        except Exception:
-            logger.debug("contract_latency_query_failed", service=service)
-            return None
-
     async def get_state(self) -> dict:
         return {}
+
+
+def _is_ratio(value: object) -> bool:
+    """Whether a promised availability is a number from 0 to 1. common refuses
+    any other in a v2 manifest; from an srm/v1 one (deprecated) it is kept as
+    written, a percentage say, and core serves it so."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 1
+
+
+def _availability_slos(manifest: dict) -> list[ServiceSLO]:
+    """The manifest's availability SLOs, by type and whatever their name, as
+    common's ``validate_contracts`` selects them. A judgment SLO has that type
+    too, and is not one. One with no type and "availability" in its name is
+    kept: the collector refuses to read it, and the log then names it."""
+    return [s for s in _extract_service_slos([manifest])
+            if not s.slo.judgment_type and _classical_kind(s.slo) == "availability"]
+
+
+def _judge_availability(
+    promised: float, readings: list[SLOResult]
+) -> tuple[dict | None, str | None]:
+    """``(divergence, None)`` when the promise is broken, ``(None, reason)``
+    when it could not be judged, ``(None, None)`` when it is kept.
+
+    One SLO that reads below *promised* breaks it, whatever the others say, and
+    the lowest is reported; to call it kept, all of them must have been read."""
+    if not readings:
+        return None, NO_AVAILABILITY_SLO
+    read = [(round(r.current_sli / 100, _RATIO_PLACES), r)
+            for r in readings if r.current_sli is not None]
+    if read:
+        observed, lowest = min(read, key=lambda pair: pair[0])
+        if observed < promised:
+            return {
+                "metric": "availability",
+                "promised": promised,
+                "observed": observed,
+                "slo": lowest.name,
+                "window": lowest.window,
+            }, None
+    unread = [f"{r.name}: {r.error}" for r in readings if r.current_sli is None]
+    return None, "; ".join(unread) or None
+
+
+def _log_not_judged(service: str, contract: str, metric: str, reason: str) -> None:
+    logger.info("contract_promise_not_judged",
+                service=service, contract=contract, metric=metric, reason=reason)
