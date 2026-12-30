@@ -617,7 +617,7 @@ def _parse_latency_ms(latency_str: str) -> float | None:
 
 # Why a promise could not be judged, in ``contract_promise_not_judged``.
 NO_AVAILABILITY_SLO = "no availability SLO"
-# Such an SLO says which share of requests met its bound, so it can speak for a
+# A latency SLO says which share of requests met its bound, so it can speak for a
 # p99 promise only when the bound is known, and core's /manifests has no bound.
 LATENCY_BOUND_NOT_SERVED = "core does not serve a latency SLO's bound"
 # Digits kept of a good ratio. It is worked back from an error budget, which
@@ -660,9 +660,9 @@ class CorrelateContractModule:
             return
 
         for manifest in result.data:
-            if not manifest.get("contracts"):
-                continue
             service = manifest.get("name")
+            if not service or not manifest.get("contracts"):
+                continue
             try:
                 await self._check_service_contracts(service, manifest)
             except Exception:
@@ -682,11 +682,11 @@ class CorrelateContractModule:
             elif promised is not None:
                 if readings is None:
                     readings = await self._collector.collect(_availability_slos(manifest))
-                broken, unread = _judge_availability(promised, readings)
+                broken, not_judged_reason = _judge_availability(promised, readings)
                 if broken is not None:
                     divergences.append(broken)
-                elif unread is not None:
-                    _log_not_judged(service, name, "availability", unread)
+                elif not_judged_reason is not None:
+                    _log_not_judged(service, name, "availability", not_judged_reason)
 
             if promise.get("latency_p99"):
                 _log_not_judged(service, name, "latency_p99", LATENCY_BOUND_NOT_SERVED)
@@ -702,6 +702,7 @@ class CorrelateContractModule:
                 "data": {
                     "contract_name": name,
                     "divergences": divergences,
+                    # Those not judged too: the rest were not all kept.
                     "total_promises": sum(1 for k in ("availability", "latency_p99") if promise.get(k)),
                     "divergence_count": len(divergences),
                 },
@@ -728,7 +729,8 @@ def _is_ratio(value: object) -> bool:
 def _availability_slos(manifest: dict) -> list[ServiceSLO]:
     """The manifest's availability SLOs, by type and whatever their name, as
     common's ``validate_contracts`` selects them. A judgment SLO has that type
-    too, and is not one."""
+    too, and is not one. One with no type and "availability" in its name is
+    kept: the collector refuses to read it, and the log then names it."""
     return [s for s in _extract_service_slos([manifest])
             if not s.slo.judgment_type and _classical_kind(s.slo) == "availability"]
 
@@ -736,10 +738,11 @@ def _availability_slos(manifest: dict) -> list[ServiceSLO]:
 def _judge_availability(
     promised: float, readings: list[SLOResult]
 ) -> tuple[dict | None, str | None]:
-    """The divergence when the lowest reading is below *promised*, and
-    otherwise why the promise could not be judged, if it could not. One SLO
-    below it breaks the promise, whatever the others say; to call it kept, all
-    of them must have been read."""
+    """``(divergence, None)`` when the promise is broken, ``(None, reason)``
+    when it could not be judged, ``(None, None)`` when it is kept.
+
+    One SLO that reads below *promised* breaks it, whatever the others say, and
+    the lowest is reported; to call it kept, all of them must have been read."""
     if not readings:
         return None, NO_AVAILABILITY_SLO
     read = [(round(r.current_sli / 100, _RATIO_PLACES), r)

@@ -107,6 +107,12 @@ class _World:
         return [e["data"] for e in self.envelopes]
 
 
+def _not_judged(logs) -> list[tuple]:
+    events = [e for e in logs if e["event"] == "contract_promise_not_judged"]
+    assert all(e["service"] == "payment-api" for e in events)
+    return [(e["contract"], e["metric"], e["reason"]) for e in events]
+
+
 def test_it_is_a_worker_module():
     module = CorrelateContractModule(client=AsyncMock(), prometheus_url="http://prom:9090")
     assert isinstance(module, WorkerModule)
@@ -131,6 +137,7 @@ async def test_a_broken_promise_is_reported_with_the_slo_and_its_window():
     assert re.fullmatch(r"cdv-payment-api-[0-9a-f]{8}", sent["id"])
     assert before <= datetime.fromisoformat(sent["created_at"]) <= datetime.now(UTC)
     (envelope,) = world.envelopes
+    # Its id and time are new on every call, so they are taken as they are.
     assert envelope == wrap_assessment(sent, component="correlate") | {
         k: envelope[k] for k in ("id", "time") if k in envelope}
     assert sent["data"] == {
@@ -257,12 +264,6 @@ async def test_one_unreadable_slo_does_not_hide_another_that_breaks_the_promise(
     assert sent["data"]["divergences"][0]["slo"] == "payment-availability"
     # It was judged: broken.
     assert _not_judged(logs) == []
-
-
-def _not_judged(logs) -> list[tuple]:
-    events = [e for e in logs if e["event"] == "contract_promise_not_judged"]
-    assert all(e["service"] == "payment-api" for e in events)
-    return [(e["contract"], e["metric"], e["reason"]) for e in events]
 
 
 @pytest.mark.parametrize(("slos", "budgets", "reason"), [
@@ -393,11 +394,13 @@ async def test_an_slo_with_a_window_that_is_no_text_is_read_like_the_others():
     assert sent["data"]["divergences"][0]["slo"] == "payment-availability"
 
 
-async def test_a_manifest_without_a_name_does_not_stop_the_next():
+async def test_a_manifest_without_a_name_is_passed_over():
     nameless = {k: v for k, v in PAYMENT_API.items() if k != "name"}
     world = _World([nameless, PAYMENT_API], {"payment-availability": [_budget(0.99, 99.95)]})
-    (sent,) = await world.cycle()
+    with capture_logs() as logs:
+        (sent,) = await world.cycle()
     assert sent["service"] == "payment-api"
+    assert logs == []
 
 
 async def test_a_core_that_does_not_answer_ends_the_cycle():

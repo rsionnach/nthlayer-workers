@@ -98,6 +98,8 @@ There is nothing to do.
 - **Latency promises are no longer reported.** An SLO's 99% was read as 990 ms, so
   any promise shorter than that was reported as broken. They will be judged once
   core serves the bound of a latency SLO.
+- **A stored divergence** now has the `slo` it was read from, and its `window` is
+  that SLO's own, no longer always `30d`.
 - **`contract_promise_not_judged`** in the log says which promise could not be
   compared, and why.
 - **An SLO window written as a bare number** (`duration: 30`) no longer stops

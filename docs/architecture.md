@@ -812,7 +812,8 @@ column when opened [opensrm-ffpk].
   (`contract_promise_not_judged`) and never reported; one that is not a ratio
   0.0–1.0 is skipped with a warning. A `latency_p99` promise is always "not
   judged": its SLO is a share of requests under a bound, which core does not
-  serve (opensrm-m88zk, then opensrm-wr7nr). Emits `contract_divergence`
+  serve (opensrm-m88zk, then opensrm-wr7nr). `total_promises` counts those not
+  judged too, so the rest were not all kept. Emits `contract_divergence`
   assessment `id="cdv-{service}-{uuid8}"` only on divergence. Skips services
   with no contracts.
 
@@ -820,7 +821,9 @@ Module-level helpers in `worker.py`:
 `_check_guarantee_mismatches(manifests, evidence) -> list[dict{source,
 target, metric, promised, observed, tempo_window="1h"}]`.
 `_parse_latency_ms(str) -> float | None` (`"200ms"` → 200.0,
-`"1s"` → 1000.0).
+`"1s"` → 1000.0). For the contract module: `_is_ratio` (a promise is 0 to 1),
+`_availability_slos` (which SLOs speak for it), `_judge_availability` (broken,
+not judged, or kept) and `_log_not_judged`.
 
 `summary.py` — P3-D.3 NL summary generation for correlation snapshots.
 `SnapshotSummary` Pydantic model: `summary: str max_length=500`,
