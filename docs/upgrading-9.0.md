@@ -61,6 +61,11 @@ list the newest 1000 records of each type at every cycle and log
 - **Renamed:** the log event `correlate_cursor_timestamps_unparseable` is now
   `correlate_event_timestamps_unparseable`.
 
+**Going back to 9.0:** it does not read the position 9.1 saved, so it takes up
+the newest 100 records of each type again. `correlate` can send a snapshot of
+events it has already grouped, and `respond` can open an incident again when it
+was resolved more than 24 hours ago.
+
 ### 9.1.1: failed and pruned incidents
 
 There is nothing to do.
@@ -70,15 +75,11 @@ There is nothing to do.
   degraded verdict (`degraded`, `human-takeover-required`) of each agent that did
   not finish. The Bench names those agents and asks for a person, where it used
   to wait for them for ever. A verdict core does not take is tried again every
-  cycle until the incident is pruned (`respond_handover_abandoned`). An incident
+  cycle until the incident is pruned; respond then logs
+  `respond_handover_abandoned`, and the Bench goes on waiting. An incident
   that failed before the upgrade is not marked: in the Bench, look for a case
   still waiting for an agent long after it opened.
 - **A breach whose incident was pruned is still taken as handled**
   (opensrm-9rij). respond keeps the newest 1000 triggers of pruned incidents, so
   a late snapshot that names an old breach and a new one opens an incident for
   the new one, and no longer reopens the old.
-
-**Going back to 9.0:** it does not read the position 9.1 saved, so it takes up
-the newest 100 records of each type again. `correlate` can send a snapshot of
-events it has already grouped, and `respond` can open an incident again when it
-was resolved more than 24 hours ago.

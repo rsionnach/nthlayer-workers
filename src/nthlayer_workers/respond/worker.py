@@ -296,8 +296,8 @@ class RespondModule:
     # incident of its own once it is old enough (_ingest_orphan_breaches).
     _breaches_waiting: dict[str, dict] = field(default_factory=dict)
     _incidents: dict[str, IncidentContext] = field(default_factory=dict)
-    # The triggers of incidents no longer kept, oldest first: each still has
-    # its incident, in core.
+    # The triggers of incidents no longer kept, oldest first, so that these
+    # breaches open nothing again and lend no id to another incident.
     _pruned_triggers: list[str] = field(default_factory=list)
 
     # Lazy: agents and coordinator constructed on first drive cycle. Tests
@@ -463,8 +463,9 @@ class RespondModule:
         also early-returns on that state, but skipping here avoids the call
         entirely. Resumption (poll for approval verdict) is P3-E.3.
 
-        Incidents in TERMINAL_STATES are skipped (they only need terminal
-        retention pruning, at the end of process_cycle and in get_state()).
+        Incidents in TERMINAL_STATES are skipped: they need only the hand-over
+        of a FAILED one (_hand_over_failed_incidents) and terminal retention
+        pruning, at the end of process_cycle and in get_state().
         """
         # Snapshot the incident IDs to avoid mutation-during-iteration if
         # _ingest_triggers were ever extended to run concurrently with this.
@@ -1427,9 +1428,10 @@ class RespondModule:
         return {i: ctx for i, ctx in self._incidents.items() if not self._retained(ctx)}
 
     def _triggers_once_pruned(self, due: dict[str, IncidentContext]) -> list[str]:
-        """``_pruned_triggers`` with those of the incidents in ``due``, each at
-        its last place. ``due`` comes from the caller, as an incident may come due
-        between two looks and be dropped with its triggers forgotten."""
+        """``_pruned_triggers`` with those of the incidents in ``due``: the newest
+        PRUNED_TRIGGERS_KEPT, oldest first, a repeated one at its latest place.
+        ``due`` comes from the caller, as an incident may come due between two
+        looks and be dropped with its triggers forgotten."""
         added = [t for ctx in due.values() for t in ctx.trigger_verdict_ids]
         newest_first = dict.fromkeys(reversed([*self._pruned_triggers, *added]))
         return list(newest_first)[:PRUNED_TRIGGERS_KEPT][::-1]
@@ -1446,7 +1448,7 @@ class RespondModule:
                 # Core never took it: the Bench still waits for these agents.
                 logger.warning(
                     "respond_handover_abandoned", incident_id=incident_id,
-                    roles=context.metadata[HANDOVER_PENDING],
+                    case_id=_case_id(context), roles=context.metadata[HANDOVER_PENDING],
                 )
             if (
                 context.state == IncidentState.RESOLVED

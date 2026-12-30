@@ -48,9 +48,9 @@ _STEP_STATES: dict[int, IncidentState] = {
 
 
 # IncidentContext.metadata key: the agents a failed incident still has to be
-# handed over for, as role names in PIPELINE order [opensrm-g8eaa]. Each was cut
-# off before it wrote a verdict, so nothing in core says that it failed until
-# the worker writes one for it (``RespondModule._hand_over_failed_incidents``).
+# handed over for, as role names in PIPELINE order [opensrm-g8eaa]. Normally each
+# was cut off before it wrote a verdict, so nothing in core says that it failed
+# until the worker writes one for it (``RespondModule._hand_over_failed_incidents``).
 HANDOVER_PENDING = "handover_pending"
 
 
@@ -361,7 +361,7 @@ class Coordinator:
             # The communication agent adds to the updates it finds, so a step
             # that has to run again must start from the ones it had.
             communication_before = copy.deepcopy(context.communication)
-            unfinished = list(step_roles)
+            unfinished = list(step_roles)  # _run_agent takes off each that ends
             try:
                 if len(step_roles) == 1:
                     coro = self._run_serial_step(context, step_roles[0], unfinished)

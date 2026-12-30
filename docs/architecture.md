@@ -1053,15 +1053,16 @@ Trigger ingestion:
 A breach read from the feed waits in `_breaches_waiting` until a snapshot names
 it or it is old enough. None is taken for an orphan while the feed has rows
 unread or core does not answer, since its snapshot may be among them.
-`_incidents_triggered_from()` is the union of `trigger_verdict_ids` across
-active incidents. A snapshot whose breaches
-(`parent_ids`) all have an active incident opens no other
+`_incidents_triggered_from()` is the union of `trigger_verdict_ids` across the
+incidents kept and `_pruned_triggers`. A snapshot whose breaches
+(`parent_ids`) all have had an incident opens no other
 (`respond_snapshot_already_covered`). Incident opening delegates to
 `worker_helpers.open_from_snapshot` / `open_from_breach`.
 
 State blob: `component_state("respond") = {feed, breaches_waiting: {id →
-verdict}, incidents: {id → IncidentContext}}`; the `cursors` saved before 9.1
-are taken up by `restore_state`. `get_state()`
+verdict}, pruned_triggers: [id], cooldowns: {action → {target → time}},
+incidents: {id → IncidentContext}}`, with `pruned_triggers` left out while it is
+empty; the `cursors` saved before 9.1 are taken up by `restore_state`. `get_state()`
 prunes terminal-and-aged incidents. `parent_ids` on first incident
 verdict = `trigger_verdict_ids` (cross-module lineage bridge).
 Escalation flag `metadata["escalation_pending"]` set at write-time

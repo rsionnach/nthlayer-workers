@@ -499,9 +499,9 @@ async def test_a_handover_given_up_at_retention_is_logged():
     with capture_logs() as logs:
         module._prune_terminal_incidents()
     assert module._incidents == {}
-    assert [(e["event"], e["incident_id"], e.get("roles")) for e in logs] == [
-        ("respond_handover_abandoned", "INC-1", ["triage"]),
-        ("respond_case_create_abandoned", "INC-1", None)]
+    assert [(e["event"], e["incident_id"], e["case_id"], e.get("roles")) for e in logs] == [
+        ("respond_handover_abandoned", "INC-1", "case-INC-1", ["triage"]),
+        ("respond_case_create_abandoned", "INC-1", "case-INC-1", None)]
 
 
 def test_the_agents_are_built_when_first_needed():
