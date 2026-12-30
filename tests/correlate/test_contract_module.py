@@ -213,7 +213,7 @@ async def test_an_slo_served_without_a_query_of_its_own_is_read(queries):
 
 @pytest.mark.parametrize("other", [
     {"slo_type": "error_rate"}, {"slo_type": "latency"}, {"slo_type": "throughput"},
-    {"slo_type": "saturation"}, {"slo_type": ""}, {"judgment_type": "reversal_rate"},
+    {"slo_type": "custom"}, {"slo_type": ""}, {"judgment_type": "reversal_rate"},
 ], ids=lambda o: next(iter(o.values())) or "no type")
 async def test_an_slo_of_another_kind_says_nothing_about_availability(other):
     """opensrm's migration/api-full-v2.yaml has four kinds beside each other."""
@@ -267,7 +267,11 @@ def _not_judged(logs) -> list[tuple]:
 
 @pytest.mark.parametrize(("slos", "budgets", "reason"), [
     ([], {}, "no availability SLO"),
-    ([LATENCY, JUDGMENT], {}, "no availability SLO"),
+    ([LATENCY, JUDGMENT, *(AVAILABILITY | {"name": kind, "slo_type": kind}
+                           for kind in ("error_rate", "throughput", "custom"))],
+     {name: [_budget(0.5, 99.0)] for name in (
+         "payment-latency-p99", "payment-reversal", "error_rate", "throughput", "custom")},
+     "no availability SLO"),
     ([AVAILABILITY], {}, "payment-availability: no error budget series"),
     ([AVAILABILITY], {"payment-availability": PrometheusProviderError("refused")},
      "payment-availability: refused"),
