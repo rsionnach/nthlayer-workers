@@ -17,20 +17,23 @@ import httpx
 import pytest
 from structlog.testing import capture_logs
 
+from nthlayer_workers.respond.config import RespondConfig
+from nthlayer_workers.respond.context_store import SQLiteContextStore
 from nthlayer_workers.respond.coordinator import HANDOVER_PENDING
 from nthlayer_workers.respond.types import AgentRole, IncidentContext, IncidentState
 from nthlayer_workers.respond.worker import CASE_PENDING, RespondModule
 from tests.respond.test_approval import _refused
 from tests.respond.test_takeover import SNAPSHOT, _answers, _incident, _SharedCore, _worker
 
-STEP_TIMEOUT = 0.05
+# Long enough for the agents that answer, on a busy machine too.
+STEP_TIMEOUT = 0.5
 TRIAGE, INVESTIGATION = AgentRole.TRIAGE, AgentRole.INVESTIGATION
 COMMUNICATION, REMEDIATION = AgentRole.COMMUNICATION, AgentRole.REMEDIATION
 
 
 class _HandoverCore(_SharedCore):
-    """A core that can refuse, or drop the connection on, the verdicts whose
-    judgment is ``escalate``: the degraded ones."""
+    """A core that can refuse, or drop the connection on, the ``escalate``
+    verdicts (the degraded ones) of some incidents, or of all (``*``)."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -43,9 +46,9 @@ class _HandoverCore(_SharedCore):
         if verdict["judgment"]["action"] == "escalate":
             incident = verdict["subject"]["ref"]
             self.escalations_sent.append((incident, verdict["subject"]["type"]))
-            if self.drop_connection:
-                raise httpx.ReadError("connection dropped")
-            if incident in self.refuse_from or "*" in self.refuse_from:
+            if {incident, "*"} & self.refuse_from:
+                if self.drop_connection:
+                    raise httpx.ReadError("connection dropped")
                 return _refused(503, "unavailable")
         return await super().submit_verdict(envelope)
 
@@ -73,23 +76,28 @@ def _raising(module: RespondModule, role: AgentRole) -> RespondModule:
     return module
 
 
-@pytest.mark.parametrize(("slow", "handed_over", "answered"), [
-    ([TRIAGE], ["triage"], []),
-    ([INVESTIGATION], ["investigation"], ["triage", "communication"]),
-    ([COMMUNICATION], ["communication"], ["triage", "investigation"]),
-    ([INVESTIGATION, COMMUNICATION], ["investigation", "communication"], ["triage"]),
-    ([REMEDIATION], ["remediation"], ["triage", "investigation", "communication"]),
+@pytest.mark.parametrize(("slow", "step", "handed_over", "answered"), [
+    ([TRIAGE], "triage", ["triage"], []),
+    ([INVESTIGATION], "investigation+communication", ["investigation"],
+     ["triage", "communication"]),
+    ([COMMUNICATION], "investigation+communication", ["communication"],
+     ["triage", "investigation"]),
+    ([INVESTIGATION, COMMUNICATION], "investigation+communication",
+     ["investigation", "communication"], ["triage"]),
+    ([REMEDIATION], "remediation", ["remediation"],
+     ["triage", "investigation", "communication"]),
 ])
 async def test_a_step_that_ran_out_of_time_names_the_agents_that_did_not_finish(
-    slow, handed_over, answered,
+    slow, step, handed_over, answered,
 ):
     core = _HandoverCore()
     module = _slow(_worker(core, _answers("first")), *slow)
-    await module.process_cycle()
+    with capture_logs() as logs:
+        await module.process_cycle()
 
     incident = _incident(module)
     assert incident.state == IncidentState.FAILED
-    assert incident.error.startswith("step_timeout: ")
+    assert incident.error == f"step_timeout: {step} exceeded {STEP_TIMEOUT}s"
     degraded = core.degraded()
     assert [v["subject"]["type"] for v in degraded] == handed_over
     for verdict in degraded:
@@ -98,7 +106,8 @@ async def test_a_step_that_ran_out_of_time_names_the_agents_that_did_not_finish(
         assert verdict["judgment"]["action"] == "escalate"
         assert verdict["judgment"]["confidence"] == 0.0
         assert verdict["judgment"]["tags"] == ["degraded", "human-takeover-required"]
-        assert incident.error in verdict["judgment"]["reasoning"]
+        assert verdict["judgment"]["reasoning"] == (
+            f"Agent operating in degraded mode: {incident.error}")
     others = [v["subject"]["type"] for v in core.verdicts.values() if v not in degraded]
     assert sorted(others) == sorted(answered)
     # One chain, each a child of the verdict before it, from the triggers.
@@ -106,6 +115,9 @@ async def test_a_step_that_ran_out_of_time_names_the_agents_that_did_not_finish(
     parents = [v["parent_ids"] for v in core.verdicts.values()]
     assert parents == [["csn-1", "vrd-breach-1"], *([v] for v in incident.verdict_chain[:-1])]
     assert HANDOVER_PENDING not in incident.metadata
+    assert [(e["incident_id"], e["role"], e["reason"]) for e in logs
+            if e["event"] == "respond_agent_handed_over"] == [
+        (incident.id, role, incident.error) for role in handed_over]
 
 
 @pytest.mark.parametrize(("role", "answered"), [
@@ -191,17 +203,22 @@ async def test_a_handover_core_did_not_take_is_tried_again_next_cycle(drop):
     core.refuse_from = {"*"}
     core.drop_connection = drop
     module = _slow(_worker(core, _answers("first")), INVESTIGATION, COMMUNICATION)
-    await module.process_cycle()
+    with capture_logs() as logs:
+        await module.process_cycle()
     incident = _incident(module)
     assert incident.state == IncidentState.FAILED
     assert core.degraded() == []
+    # A refusal is logged where it is sent (respond_verdict_submit_failed).
+    assert [(e["incident_id"], e["role"]) for e in logs
+            if e["event"] == "respond_handover_failed"] == (
+        [(incident.id, "investigation")] if drop else [])
     # One call a cycle while core takes nothing.
     assert core.escalations_sent == [(incident.id, "investigation")]
     assert incident.metadata[HANDOVER_PENDING] == ["investigation", "communication"]
 
     # Through a restart, as the component state is what core keeps.
     state = json.loads(json.dumps(await module.get_state()))
-    core.refuse_from, core.drop_connection = set(), False
+    core.refuse_from = set()
     restarted = _worker(core, _answers("second"))
     await restarted.restore_state(state)
     await restarted.process_cycle()
@@ -239,9 +256,11 @@ def _failed(incident_id: str, *, updated_at: str | None = None, **metadata) -> I
     )
 
 
-async def test_one_refused_incident_does_not_hold_back_the_others():
+@pytest.mark.parametrize("drop", [False, True], ids=["refused", "connection dropped"])
+async def test_one_refused_incident_does_not_hold_back_the_others(drop):
     core = _HandoverCore()
     core.refuse_from = {"INC-1"}
+    core.drop_connection = drop
     module = _worker(core, _answers("first"))
     for incident_id in ("INC-1", "INC-2", "INC-3"):
         module._incidents[incident_id] = _failed(incident_id)
@@ -279,6 +298,15 @@ async def test_a_late_case_opens_on_the_handover_of_a_triage_that_timed_out():
     assert CASE_PENDING not in incident.metadata
 
 
+async def test_a_late_case_opens_in_the_cycle_its_triage_timed_out(monkeypatch):
+    core = _HandoverCore()
+    module = _slow(_worker(core, _answers("first")), TRIAGE)
+    monkeypatch.setitem(SNAPSHOT["data"], "parent_ids", [])
+    await module.process_cycle()
+    (case,) = core.cases.values()
+    assert case["underlying_verdict"] == core.degraded()[0]["id"]
+
+
 async def test_an_incident_is_kept_from_when_it_failed():
     """Retention runs from the failure, not the opening, so a hand-over core
     refused is tried again however long the incident had waited before."""
@@ -302,5 +330,35 @@ async def test_a_handover_given_up_at_retention_is_logged():
     with capture_logs() as logs:
         module._prune_terminal_incidents()
     assert module._incidents == {}
-    (event,) = [e for e in logs if e["event"] == "respond_handover_abandoned"]
-    assert (event["incident_id"], event["roles"]) == ("INC-1", ["triage"])
+    (event,) = logs
+    assert (event["event"], event["incident_id"], event["roles"]) == (
+        "respond_handover_abandoned", "INC-1", ["triage"])
+
+
+def test_the_agents_are_built_when_first_needed():
+    module = RespondModule(client=_HandoverCore(), config=RespondConfig())
+    agents = module._ensure_agents()
+    assert set(agents) == set(AgentRole)
+    assert module._ensure_agents() is agents
+    assert module._ensure_coordinator()._agents is agents
+
+
+@pytest.mark.parametrize("fail", ["timeout", "error"])
+async def test_a_failure_is_saved_with_what_is_still_to_hand_over(tmp_path, fail):
+    """The coordinator keeps its own store outside the worker: what it saves is
+    the incident as it failed."""
+    store = SQLiteContextStore(str(tmp_path / "incidents.db"))
+    module = _worker(_HandoverCore(), _answers("first"))
+    fault = {"timeout": _slow, "error": _raising}[fail]
+    fault(module, TRIAGE)
+    module._ensure_coordinator()._context_store = store
+    incident = _failed("INC-1")
+    incident.state, incident.error, incident.metadata = IncidentState.TRIGGERED, None, {}
+    store.save(incident)
+    await module._ensure_coordinator().run(incident)
+    saved = store.load("INC-1")
+    store.close()
+    assert saved.state == IncidentState.FAILED
+    assert saved.error == incident.error
+    assert saved.error.split(":")[0] == {"timeout": "step_timeout", "error": "unrecoverable"}[fail]
+    assert saved.metadata[HANDOVER_PENDING] == ["triage"]

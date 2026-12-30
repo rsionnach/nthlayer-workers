@@ -66,8 +66,7 @@ def mark_failed(
     # P3-E.1: <reason>: <details> error format convention
     context.error = error
     context.updated_at = datetime.now(UTC).isoformat()
-    if unfinished:
-        context.metadata[HANDOVER_PENDING] = [role.value for role in unfinished]
+    context.metadata[HANDOVER_PENDING] = [role.value for role in unfinished]
 
 
 def _build_approval_custom(

@@ -104,6 +104,18 @@ async def test_an_incident_that_comes_due_meanwhile_is_not_dropped_without_its_t
     assert (opened in held) != ("vrd-breach-1" in triggers)
 
 
+async def test_incidents_pruned_together_all_leave_their_triggers():
+    module = _worker(_SharedCore(), _answers("first"))
+    for n in (1, 2, 3):
+        opened = await module._open_incident_from_snapshot(_snapshot(f"csn-{n}", f"vrd-{n}"))
+        module._incidents[opened].state = IncidentState.FAILED
+        module._incidents[opened].updated_at = "2026-01-01T00:00:00+00:00"
+    saved = (await module.get_state())["pruned_triggers"]
+    module._prune_terminal_incidents()
+    assert module._pruned_triggers == saved == [
+        "csn-1", "vrd-1", "csn-2", "vrd-2", "csn-3", "vrd-3"]
+
+
 async def test_a_trigger_of_two_pruned_incidents_is_kept_once():
     module, _ = await _pruned(_SharedCore(), restart=False)
     opened = await module._open_incident_from_snapshot(
