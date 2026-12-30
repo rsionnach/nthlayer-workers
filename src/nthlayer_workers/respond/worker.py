@@ -339,7 +339,9 @@ class RespondModule:
             for breach_id, breach in (state.get("breaches_waiting") or {}).items()
             if isinstance(breach, dict)
         }
-        self._pruned_triggers = list(state.get("pruned_triggers") or [])
+        pruned = state.get("pruned_triggers")
+        self._pruned_triggers = (
+            [t for t in pruned if isinstance(t, str)] if isinstance(pruned, list) else [])
         # In place: a registry built before restore holds this dict.
         self._cooldowns.clear()
         self._cooldowns.update(_cooldowns_from_state(state.get("cooldowns")))
@@ -1425,11 +1427,12 @@ class RespondModule:
         return {i: ctx for i, ctx in self._incidents.items() if not self._retained(ctx)}
 
     def _triggers_once_pruned(self, due: dict[str, IncidentContext]) -> list[str]:
-        """``_pruned_triggers`` with those of the incidents in ``due``. Taken
-        from the caller, as an incident may come due between two looks and be
-        dropped with its triggers forgotten."""
+        """``_pruned_triggers`` with those of the incidents in ``due``, each at
+        its last place. ``due`` comes from the caller, as an incident may come due
+        between two looks and be dropped with its triggers forgotten."""
         added = [t for ctx in due.values() for t in ctx.trigger_verdict_ids]
-        return list(dict.fromkeys([*self._pruned_triggers, *added]))[-PRUNED_TRIGGERS_KEPT:]
+        newest_first = dict.fromkeys(reversed([*self._pruned_triggers, *added]))
+        return list(newest_first)[:PRUNED_TRIGGERS_KEPT][::-1]
 
     def _prune_terminal_incidents(self) -> None:
         """Drop terminal incidents past retention from memory, as get_state

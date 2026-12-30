@@ -116,14 +116,14 @@ async def test_incidents_pruned_together_all_leave_their_triggers():
         "csn-1", "vrd-1", "csn-2", "vrd-2", "csn-3", "vrd-3"]
 
 
-async def test_a_trigger_of_two_pruned_incidents_is_kept_once():
+async def test_a_trigger_of_two_pruned_incidents_is_kept_once_as_the_newer():
     module, _ = await _pruned(_SharedCore(), restart=False)
     opened = await module._open_incident_from_snapshot(
         _snapshot("csn-2", "vrd-breach-1", "vrd-breach-2"))
     module._incidents[opened].state = IncidentState.RESOLVED
     module._incidents[opened].updated_at = "2026-01-01T00:00:00+00:00"
     module._prune_terminal_incidents()
-    assert module._pruned_triggers == ["csn-1", "vrd-breach-1", "csn-2", "vrd-breach-2"]
+    assert module._pruned_triggers == ["csn-1", "csn-2", "vrd-breach-1", "vrd-breach-2"]
 
 
 async def test_an_incident_still_kept_is_not_among_the_pruned():
@@ -133,6 +133,15 @@ async def test_an_incident_still_kept_is_not_among_the_pruned():
     # Left out, not empty: the state is then what 9.1.0 saves.
     assert set(await module.get_state()) == {
         "feed", "breaches_waiting", "cooldowns", "incidents"}
+
+
+@pytest.mark.parametrize(("saved", "kept"), [
+    (5, []), ("vrd-1", []), (None, []), ([{"id": "vrd-1"}, "vrd-2", None], ["vrd-2"]),
+])
+async def test_damaged_pruned_triggers_do_not_stop_the_restore(saved, kept):
+    module = _worker(_SharedCore(), _answers("first"))
+    await module.restore_state({"feed": None, "pruned_triggers": saved})
+    assert module._pruned_triggers == kept
 
 
 async def test_a_state_saved_before_9_1_1_has_no_pruned_triggers():

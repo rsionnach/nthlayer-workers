@@ -63,9 +63,9 @@ def mark_failed(
     if unfinished is None:
         try:
             step = Coordinator._next_step(context)
-        except TypeError:  # restored with an index that is no number
-            step = None
-        unfinished = [] if step is None else PIPELINE[step]
+            unfinished = [] if step is None else PIPELINE[step]
+        except (TypeError, IndexError):  # restored with an index that is no step
+            unfinished = []
     context.state = IncidentState.FAILED
     # P3-E.1: <reason>: <details> error format convention
     context.error = error

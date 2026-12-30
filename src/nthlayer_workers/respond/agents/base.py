@@ -505,7 +505,7 @@ class AgentBase(ABC):
         """Build an informative degraded summary using available context data."""
         role = self.role.value
         meta = getattr(context, "metadata", {}) or {}
-        blast = meta.get("blast_radius", [])
+        blast = meta.get("blast_radius") or []
         root_causes = meta.get("root_causes", [])
         severity = meta.get("severity", "?")
         incident_id = getattr(context, "id", "unknown")

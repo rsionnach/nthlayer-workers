@@ -169,14 +169,15 @@ async def test_a_failure_after_the_last_step_names_no_agent():
     assert core.verdicts == {}
 
 
-async def test_an_incident_restored_with_a_bad_step_index_fails_alone():
+@pytest.mark.parametrize("index", ["1", 1.0, -9])
+async def test_an_incident_restored_with_a_bad_step_index_fails_alone(index):
     """respond saves an integer or null; anything else is a damaged state, and
     must not stop the incidents beside it."""
     core = _HandoverCore()
     module = _worker(core, _answers("first"))
     damaged = _failed("INC-1")
     damaged.state, damaged.metadata, damaged.last_completed_step_index = (
-        IncidentState.INVESTIGATING, {}, "1")
+        IncidentState.INVESTIGATING, {}, index)
     damaged.trigger_verdict_ids = ["vrd-breach-0"]
     module._incidents["INC-1"] = damaged
     await module.process_cycle()
@@ -244,6 +245,32 @@ async def test_a_handover_core_did_not_take_is_tried_again_next_cycle(drop):
     sent = len(core.escalations_sent)
     await restarted.process_cycle()
     assert len(core.escalations_sent) == sent
+
+
+@pytest.mark.parametrize("answers_now", [True, False])
+async def test_a_takeover_after_an_unsaved_handover(answers_now):
+    """The first worker stopped before it saved the failure, so the second runs
+    the step again: what it finds stands, and no hand-over is written twice."""
+    core = _HandoverCore()
+    await _slow(_worker(core, _answers("first")), INVESTIGATION).process_cycle()
+    second = _worker(core, _answers("second"))
+    if not answers_now:
+        _slow(second, INVESTIGATION)
+    await second.process_cycle()
+    assert [v["subject"]["type"] for v in core.degraded()] == ["investigation"]
+    # The Bench takes an agent's newest verdict.
+    newest = [v for v in core.verdicts.values() if v["subject"]["type"] == "investigation"][-1]
+    assert newest["judgment"]["action"] == ("flag" if answers_now else "escalate")
+    assert _incident(second).state == (
+        IncidentState.AWAITING_APPROVAL if answers_now else IncidentState.FAILED)
+
+
+async def test_triage_is_handed_over_whatever_the_snapshot_left_out(monkeypatch):
+    core = _HandoverCore()
+    monkeypatch.setitem(SNAPSHOT["data"], "blast_radius", None)
+    module = _slow(_worker(core, _answers("first")), TRIAGE)
+    await module.process_cycle()
+    assert [v["subject"]["type"] for v in core.degraded()] == ["triage"]
 
 
 async def test_a_handover_taken_in_part_goes_on_from_the_rest():
