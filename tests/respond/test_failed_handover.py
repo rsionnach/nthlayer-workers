@@ -239,10 +239,7 @@ async def test_a_handover_core_did_not_take_is_tried_again_next_cycle(drop):
     incident = _incident(module)
     assert incident.state == IncidentState.FAILED
     assert core.degraded() == []
-    # A refusal is logged where it is sent (respond_verdict_submit_failed).
-    assert [(e["incident_id"], e["role"]) for e in logs
-            if e["event"] == "respond_handover_failed"] == (
-        [(incident.id, "investigation")] if drop else [])
+    assert len([e for e in logs if e["event"] == "respond_verdict_submit_failed"]) == 1
     # One call a cycle while core takes nothing.
     assert core.escalations_sent == [(incident.id, "investigation")]
     assert incident.metadata[HANDOVER_PENDING] == ["investigation", "communication"]

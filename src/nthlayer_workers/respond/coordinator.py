@@ -22,7 +22,12 @@ from nthlayer_workers.respond.types import (
     IncidentContext,
     IncidentState,
 )
-from nthlayer_workers.respond.verdict_submission import StoredVerdictUnreadable
+from nthlayer_workers.respond.verdict_submission import (
+    UNSENT_VERDICTS,
+    StepMustWait,
+    StoredVerdictUnreadable,
+    VerdictRefused,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -371,9 +376,14 @@ class Coordinator:
                     await asyncio.wait_for(coro, timeout=timeout)
                 else:
                     await coro
-            except StoredVerdictUnreadable as exc:
-                logger.warning("step_waits_for_stored_verdict", incident=context.id, error=str(exc))
+            except StepMustWait as exc:
+                logger.warning("step_waits_for_core", incident=context.id,
+                               reason=type(exc).__name__, error=str(exc))
                 context.communication = communication_before
+                return context
+            except VerdictRefused as exc:
+                mark_failed(context, f"verdict_refused: {exc}", unfinished)
+                self._context_store.save(context)
                 return context
             except TimeoutError:
                 step_label = (
@@ -422,8 +432,8 @@ class Coordinator:
     async def _run_agent(
         self, context: IncidentContext, role: AgentRole, unfinished: list[AgentRole]
     ) -> None:
-        """Run one agent, and take it off ``unfinished`` once it has ended: it
-        has then sent its verdict, normal or degraded. One that raised has not."""
+        """Run one agent, and take it off ``unfinished`` once core holds its
+        verdict, normal or degraded. For one that raised it does not."""
         try:
             await self._agents[role].execute(context)
         except StoredVerdictUnreadable:
@@ -447,16 +457,24 @@ class Coordinator:
         Each agent writes to a different field on context, so no data race.
         Investigation failure is critical; communication failure is non-blocking.
         """
-        tasks = [self._run_agent(context, role, unfinished) for role in roles]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+        # First those with a verdict core has not taken: while it still does
+        # not, the others wait too, rather than ask the model every cycle.
+        unsent = [r for r in roles if r.value in context.metadata.get(UNSENT_VERDICTS, {})]
+        results: dict[AgentRole, BaseException | None] = {}
+        for group in (unsent, [r for r in roles if r not in unsent]):
+            ended = await asyncio.gather(
+                *(self._run_agent(context, role, unfinished) for role in group),
+                return_exceptions=True)
+            results.update(zip(group, ended, strict=True))
+            if any(isinstance(result, StepMustWait) for result in ended):
+                break
+        # A refusal first: it ends the incident, and what waits is handed over.
+        for kind in (VerdictRefused, StepMustWait):
+            for result in results.values():
+                if isinstance(result, kind):
+                    raise result
 
-        for result in results:
-            if isinstance(result, StoredVerdictUnreadable):
-                raise result
-
-        # strict=True: asyncio.gather preserves task order, so len(results)
-        # must equal len(roles) — surface any future drift loudly.
-        for role, result in zip(roles, results, strict=True):
+        for role, result in results.items():
             if isinstance(result, Exception):
                 if role == AgentRole.INVESTIGATION:
                     logger.error(

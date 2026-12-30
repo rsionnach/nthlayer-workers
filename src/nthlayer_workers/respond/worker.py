@@ -1273,10 +1273,7 @@ class RespondModule:
         """
         from nthlayer_common.verdicts import create as verdict_create
 
-        from nthlayer_workers.respond.verdict_submission import (
-            Submission,
-            submit_verdict_to_core,
-        )
+        from nthlayer_workers.respond.verdict_submission import submit_verdict_to_core
 
         v = verdict_create(
             subject={
@@ -1302,7 +1299,7 @@ class RespondModule:
         v.parent_ids = [parent] if parent else list(context.trigger_verdict_ids)
         v.id = derived_id("vrd", context.id, "approval", parent or "", judgment_action)
         sent = await submit_verdict_to_core(self.client, v, deployment_id=self.deployment_id)
-        if sent is not Submission.FAILED:
+        if sent.in_core:
             context.verdict_chain.append(v.id)
 
     @staticmethod

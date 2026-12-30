@@ -1,0 +1,339 @@
+"""An incident does not go on from a verdict core does not hold [opensrm-nn18m].
+
+Core may be down when an agent has answered: the answer is kept with the
+incident and sent again, and the step waits. Core may also refuse the verdict
+itself (422 ``verdict_invalid``, nthlayer-core ``post_verdict``): sending it
+again cannot help, so a person takes over.
+"""
+from __future__ import annotations
+
+import json
+
+import httpx
+import pytest
+from structlog.testing import capture_logs
+
+from nthlayer_workers.respond.coordinator import HANDOVER_PENDING
+from nthlayer_workers.respond.types import AgentRole, IncidentState
+from nthlayer_workers.respond.verdict_submission import UNSENT_VERDICTS
+from tests.respond.test_approval import _refused
+from tests.respond.test_failed_handover import _slow
+from tests.respond.test_takeover import _answers, _incident, _SharedCore, _worker
+
+TRIAGE, INVESTIGATION = AgentRole.TRIAGE, AgentRole.INVESTIGATION
+COMMUNICATION, REMEDIATION = AgentRole.COMMUNICATION, AgentRole.REMEDIATION
+ROLES = [TRIAGE, INVESTIGATION, COMMUNICATION, REMEDIATION]
+# The states a step that waits leaves the incident in: the step's own.
+WAITING_IN = {TRIAGE: IncidentState.TRIAGING, INVESTIGATION: IncidentState.INVESTIGATING,
+              COMMUNICATION: IncidentState.INVESTIGATING,
+              REMEDIATION: IncidentState.REMEDIATING}
+
+
+class _DroppingCore(_SharedCore):
+    """A core that gives ``answers[(agent, action)]`` to that verdict, for as
+    long as it is set: a refusal, or an exception the client raises."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.answers: dict[tuple[str, str], object] = {}
+        self.sent: list[tuple[str, str, str]] = []
+
+    async def submit_verdict(self, envelope):
+        verdict = envelope["data"]
+        key = (verdict["subject"]["type"], verdict["judgment"]["action"])
+        self.sent.append((*key, verdict["id"]))
+        answer = self.answers.get(key)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer or await super().submit_verdict(envelope)
+
+    def sent_ids(self, role, action) -> list[str]:
+        return [vid for r, a, vid in self.sent if (r, a) == (role.value, action)]
+
+    def held(self) -> list[tuple[str, str]]:
+        return [(v["subject"]["type"], v["judgment"]["action"]) for v in self.verdicts.values()]
+
+
+def _calls(module, role) -> int:
+    return module._agents[role]._call_model_structured.await_count
+
+
+def _failing(module, *roles):
+    """The model of these agents answers with an error: a degraded verdict."""
+    for role in roles:
+        module._agents[role]._call_model_structured.side_effect = RuntimeError("model down")
+    return module
+
+
+_DOWN = [_refused(503, "unavailable"), _refused(0, "connection_failed"), _refused(429, "busy"),
+         _refused(500, "http_500"), _refused(401, "unauthorized"), _refused(403, "forbidden"),
+         _refused(404, "not_found"), _refused(409, "conflict"), httpx.ReadError("dropped")]
+
+
+@pytest.mark.parametrize("role", ROLES)
+async def test_a_step_waits_until_core_takes_its_verdict(role):
+    core = _DroppingCore()
+    core.answers[(role.value, "flag")] = _refused(503, "unavailable")
+    module = _worker(core, _answers("first"))
+    for _ in range(3):
+        await module.process_cycle()
+        incident = _incident(module)
+        assert incident.state == WAITING_IN[role]
+        assert (role.value, "flag") not in core.held()
+        assert incident.verdict_chain == list(core.verdicts)
+        assert HANDOVER_PENDING not in incident.metadata
+    # The answer is kept: the model is not asked again, and the verdict is the same.
+    assert _calls(module, role) == 1
+    assert len({vid for r, _, vid in core.sent if r == role.value}) == 1
+
+    core.answers = {}
+    await module.process_cycle()
+    incident = _incident(module)
+    assert incident.state == IncidentState.AWAITING_APPROVAL
+    assert _calls(module, role) == 1
+    assert sorted(core.held()) == sorted((r.value, "flag") for r in ROLES)
+    assert incident.verdict_chain == list(core.verdicts)
+    assert UNSENT_VERDICTS not in incident.metadata
+    # What a person decides on is the newest, and it is in core.
+    assert core.verdicts[incident.verdict_chain[-1]]["subject"]["type"] == "remediation"
+    # The kept answer is used, not just stored.
+    assert incident.triage.assigned_team == "first"
+    assert incident.investigation.root_cause == "first"
+    assert len(incident.communication.updates_sent) == 2
+    assert incident.remediation.proposed_action == "rollback"
+
+
+@pytest.mark.parametrize("answer", _DOWN, ids=lambda a: str(getattr(a, "status_code", "raised")))
+async def test_any_other_failure_than_a_refusal_is_waited_out(answer):
+    core = _DroppingCore()
+    core.answers[("triage", "flag")] = answer
+    module = _worker(core, _answers("first"))
+    with capture_logs() as logs:
+        await module.process_cycle()
+    assert _incident(module).state == IncidentState.TRIAGING
+    assert core.held() == []
+    (failed,) = [e for e in logs if e["event"] == "respond_verdict_submit_failed"]
+    assert failed["verdict_id"] == core.sent[0][2]
+    (waits,) = [e for e in logs if e["event"] == "step_waits_for_core"]
+    assert waits["incident"] == _incident(module).id
+    core.answers = {}
+    await module.process_cycle()
+    assert _incident(module).state == IncidentState.AWAITING_APPROVAL
+
+
+async def test_a_kept_verdict_survives_a_restart():
+    core = _DroppingCore()
+    core.answers[("remediation", "flag")] = _refused(503, "unavailable")
+    first = _worker(core, _answers("first"))
+    await first.process_cycle()
+    state = json.loads(json.dumps(await first.get_state()))
+    core.answers = {}
+    second = _worker(core, _answers("second", action="scale_up"))
+    await second.restore_state(state)
+    await second.process_cycle()
+    incident = _incident(second)
+    assert incident.state == IncidentState.AWAITING_APPROVAL
+    assert _calls(second, REMEDIATION) == 0
+    assert incident.remediation.proposed_action == "rollback"
+    assert core.verdicts[incident.verdict_chain[-1]]["metadata"]["custom"][
+        "proposed_action"] == "rollback"
+
+
+@pytest.mark.parametrize("role", [INVESTIGATION, COMMUNICATION])
+async def test_the_other_agent_of_a_step_is_not_asked_while_core_is_away(role):
+    other = COMMUNICATION if role is INVESTIGATION else INVESTIGATION
+    core = _DroppingCore()
+    core.answers[(role.value, "flag")] = _refused(503, "unavailable")
+    module = _worker(core, _answers("first"))
+    for _ in range(4):
+        await module.process_cycle()
+    assert _calls(module, other) == 1
+    core.answers = {}
+    await module.process_cycle()
+    # Once more when the step runs to its end: core's verdict stands.
+    assert _calls(module, other) == 2
+    assert len(core.verdicts) == 4
+    assert len(_incident(module).communication.updates_sent) == 2
+
+
+@pytest.mark.parametrize("role", ROLES)
+async def test_a_degraded_verdict_core_did_not_take_is_sent_again(role):
+    core = _DroppingCore()
+    core.answers[(role.value, "escalate")] = _refused(503, "unavailable")
+    module = _failing(_worker(core, _answers("first")), role)
+    await module.process_cycle()
+    await module.process_cycle()
+    assert _incident(module).state == WAITING_IN[role]
+    assert (role.value, "escalate") not in core.held()
+    core.answers = {}
+    await module.process_cycle()
+    incident = _incident(module)
+    assert core.held().count((role.value, "escalate")) == 1
+    assert incident.state in {IncidentState.ESCALATED, IncidentState.RESOLVED}
+    assert _calls(module, role) == 1
+    assert UNSENT_VERDICTS not in incident.metadata
+
+
+@pytest.mark.parametrize("role", ROLES)
+@pytest.mark.parametrize("status", [400, 413, 422])
+async def test_a_verdict_core_refuses_becomes_a_degraded_one(role, status):
+    core = _DroppingCore()
+    core.answers[(role.value, "flag")] = _refused(status, "verdict_invalid")
+    module = _worker(core, _answers("first"))
+    await module.process_cycle()
+    incident = _incident(module)
+    assert (role.value, "escalate") in core.held()
+    assert (role.value, "flag") not in core.held()
+    assert UNSENT_VERDICTS not in incident.metadata
+    assert incident.verdict_chain == list(core.verdicts)
+    # The refused answer is not acted on.
+    assert getattr(incident, role.value) is None
+    (degraded,) = [v for v in core.verdicts.values() if v["judgment"]["action"] == "escalate"]
+    assert degraded["judgment"]["tags"] == ["degraded", "human-takeover-required"]
+    assert degraded["judgment"]["reasoning"] == (
+        f"Agent operating in degraded mode: core refused verdict {core.sent_ids(role, 'flag')[0]}")
+
+
+async def test_a_kept_verdict_core_then_refuses_becomes_a_degraded_one():
+    core = _DroppingCore()
+    core.answers[("triage", "flag")] = _refused(503, "unavailable")
+    module = _worker(core, _answers("first"))
+    await module.process_cycle()
+    core.answers[("triage", "flag")] = _refused(422, "verdict_invalid")
+    await module.process_cycle()
+    assert core.held()[0] == ("triage", "escalate")
+    assert UNSENT_VERDICTS not in _incident(module).metadata
+    assert _incident(module).triage is None
+
+
+@pytest.mark.parametrize("role", ROLES)
+async def test_an_agent_core_takes_nothing_from_is_handed_over_until_it_does(role):
+    """Both its verdicts are refused: the incident fails, for that agent alone."""
+    core = _DroppingCore()
+    for action in ("flag", "escalate"):
+        core.answers[(role.value, action)] = _refused(422, "verdict_invalid")
+    module = _worker(core, _answers("first"))
+    await module.process_cycle()
+    incident = _incident(module)
+    assert incident.state == IncidentState.FAILED
+    assert incident.error == (
+        f"verdict_refused: core refused verdict {core.sent_ids(role, 'escalate')[0]}")
+    assert incident.metadata[HANDOVER_PENDING] == [role.value]
+    core.answers = {}
+    await module.process_cycle()
+    assert core.held()[-1] == (role.value, "escalate")
+    assert HANDOVER_PENDING not in incident.metadata
+
+
+@pytest.mark.parametrize("role", [INVESTIGATION, COMMUNICATION])
+async def test_an_answer_kept_when_its_step_runs_out_of_time_is_handed_over(role):
+    """The kept answer goes to core, not a degraded one in its place."""
+    other = COMMUNICATION if role is INVESTIGATION else INVESTIGATION
+    core = _DroppingCore()
+    core.answers[(role.value, "flag")] = _refused(503, "unavailable")
+    module = _slow(_worker(core, _answers("first")), other)
+    await module.process_cycle()
+    incident = _incident(module)
+    assert incident.state == IncidentState.FAILED
+    assert role.value in incident.metadata[HANDOVER_PENDING]
+    core.answers = {}
+    await module.process_cycle()
+    assert set(core.held()) == {
+        ("triage", "flag"), (role.value, "flag"), (other.value, "escalate")}
+    assert HANDOVER_PENDING not in incident.metadata
+    assert UNSENT_VERDICTS not in incident.metadata
+
+
+@pytest.mark.parametrize("role", [INVESTIGATION, COMMUNICATION])
+async def test_a_kept_verdict_refused_later_fails_its_agent_alone(role):
+    """The other agent of the step had answered, and core holds that."""
+    core = _DroppingCore()
+    core.answers[(role.value, "flag")] = _refused(503, "unavailable")
+    module = _worker(core, _answers("first"))
+    await module.process_cycle()
+    for action in ("flag", "escalate"):
+        core.answers[(role.value, action)] = _refused(422, "verdict_invalid")
+    await module.process_cycle()
+    incident = _incident(module)
+    assert incident.state == IncidentState.FAILED
+    assert incident.metadata[HANDOVER_PENDING] == [role.value]
+
+
+async def test_a_step_with_one_verdict_refused_and_one_waiting_hands_over_both():
+    core = _DroppingCore()
+    for action in ("flag", "escalate"):
+        core.answers[("investigation", action)] = _refused(422, "verdict_invalid")
+    core.answers[("communication", "flag")] = _refused(503, "unavailable")
+    module = _worker(core, _answers("first"))
+    await module.process_cycle()
+    incident = _incident(module)
+    assert incident.state == IncidentState.FAILED
+    assert incident.metadata[HANDOVER_PENDING] == ["investigation", "communication"]
+    core.answers = {}
+    await module.process_cycle()
+    assert core.held() == [("triage", "flag"), ("investigation", "escalate"),
+                           ("communication", "flag")]
+
+
+@pytest.mark.parametrize("refused_now", [False, True], ids=["taken", "refused"])
+async def test_a_kept_verdict_is_what_the_hand_over_sends_first(refused_now):
+    core = _DroppingCore()
+    core.answers[("investigation", "flag")] = _refused(503, "unavailable")
+    module = _slow(_worker(core, _answers("first")), COMMUNICATION)
+    await module.process_cycle()
+    assert _incident(module).metadata[HANDOVER_PENDING] == ["investigation", "communication"]
+    core.answers = {("investigation", "flag"): _refused(422, "verdict_invalid")} if refused_now else {}
+    await module.process_cycle()
+    assert core.held()[1:] == [("investigation", "escalate" if refused_now else "flag"),
+                               ("communication", "escalate")]
+    assert UNSENT_VERDICTS not in _incident(module).metadata
+
+
+async def test_a_kept_verdict_restored_damaged_is_asked_for_again():
+    core = _DroppingCore()
+    core.answers[("triage", "flag")] = _refused(503, "unavailable")
+    module = _worker(core, _answers("first"))
+    await module.process_cycle()
+    core.answers = {}
+    _incident(module).metadata[UNSENT_VERDICTS]["triage"] = {"id": "vrd-x"}
+    await module.process_cycle()
+    assert _calls(module, TRIAGE) == 2
+    assert _incident(module).state == IncidentState.AWAITING_APPROVAL
+    assert UNSENT_VERDICTS not in _incident(module).metadata
+
+
+async def test_a_kept_verdict_another_worker_stored_is_read_back():
+    """This worker lost its lease while it waited; the other one's answer stands."""
+    core = _DroppingCore()
+    core.answers[("triage", "flag")] = _refused(503, "unavailable")
+    waiting = _worker(core, _answers("first"))
+    await waiting.process_cycle()
+    core.answers = {}
+    await _worker(core, _answers("second")).process_cycle()
+    await waiting.process_cycle()
+    assert _incident(waiting).triage.assigned_team == "second"
+    assert len([1 for role, _ in core.held() if role == "triage"]) == 1
+
+
+async def test_an_incident_that_waits_does_not_hold_back_another():
+    core = _DroppingCore()
+    core.answers[("triage", "flag")] = _refused(503, "unavailable")
+    module = _worker(core, _answers("first"))
+    await module.process_cycle()
+    waiting = _incident(module)
+    core.answers = {("triage", "flag"): None}
+    real = core.submit_verdict
+
+    async def only_the_first(envelope):
+        if envelope["data"]["subject"]["ref"] == waiting.id:
+            return _refused(503, "unavailable")
+        return await real(envelope)
+    core.submit_verdict = only_the_first
+    other = await module._open_incident_from_breach(
+        {"id": "vrd-breach-9", "created_at": "2026-12-27T13:00:00+00:00",
+         "type": "quality_breach", "service": "search",
+         "subject": {"type": "agent_output", "service": "search", "summary": "b"},
+         "metadata": {"custom": {}}})
+    await module.process_cycle()
+    assert module._incidents[other].state == IncidentState.AWAITING_APPROVAL
+    assert waiting.state == IncidentState.TRIAGING

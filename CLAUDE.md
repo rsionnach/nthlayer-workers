@@ -131,13 +131,17 @@ verdict chain, or make module composition impossible.
     `W` family are separate hygiene calls, not part of the floor.
     See `AGENTS.md` for the canonical pin.
 
-13. **Verdict submission is fail-open + structured failure metric.**
+13. **An incident never goes on from a verdict core does not hold.**
     `verdict_submission.submit_verdict_to_core(client, verdict, *,
-    deployment_id) -> Submission` never raises. On failure: logged +
-    `errors_total(component="respond",
-    error_type="verdict_submit").inc()` + returns `FAILED` so the caller
-    skips appending to `verdict_chain` (keeps in-memory chain
-    consistent with core lineage, avoids dangling `parent_ids`).
+    deployment_id) -> Submission` never raises: a failure is logged and
+    counted (`errors_total(component="respond",
+    error_type="verdict_submit")`). `FAILED` (core cannot take it now): the
+    verdict stays in `metadata["unsent_verdicts"]`, the step waits, and it is
+    sent again next cycle, the model not asked again. `REFUSED` (400, 413,
+    422): the agent writes its degraded verdict instead, and if core refuses
+    that too the incident fails and is handed over. Only what is `in_core`
+    enters `verdict_chain`, so no `parent_ids` dangle and its last entry is
+    the proposal a person decides on [opensrm-nn18m].
 
 14. **Test discipline.** Tests use real `Store(tmp_path)`, not stubs
     (see `feedback_shared_db_test`). Assertions on structured-data

@@ -978,17 +978,30 @@ in 8.0.0 [opensrm-1knc.1]: an approval is an operator's verdict in core
 
 `verdict_submission.py` — P3-E.1:
 `submit_verdict_to_core(client, verdict, *, deployment_id) -> Submission`:
-`STORED`, `ALREADY_STORED` (409: core holds another verdict under the id) or
-`FAILED`. All three are truthy, so compare, never test the value.
+`STORED`, `ALREADY_STORED` (409: core holds another verdict under the id),
+`FAILED` (core cannot take it now) or `REFUSED` (400, 413 or 422: it never
+will). All are truthy, so compare or read `in_core`, never test the value.
 Calls `to_dict(verdict)` before `wrap_verdict` — serialises Verdict
 dataclass to wire-canonical dict (id / type / created_at field
 names). Wraps in CloudEvents envelope via
 `wrap_verdict(component="respond")`. Submits via
 `CoreAPIClient.submit_verdict()`. Never raises — failure logged +
 `errors_total(component="respond",
-error_type="verdict_submit").inc()`. Returns `Submission.FAILED` so
-caller skips appending to `verdict_chain` (keeps in-memory chain
-consistent with core lineage, avoids dangling `parent_ids`).
+error_type="verdict_submit").inc()`. The caller adds to `verdict_chain` only
+what is `in_core`, so no `parent_ids` dangle.
+
+An incident never goes on from a verdict core does not hold [opensrm-nn18m].
+`AgentBase._require_in_core` keeps a `FAILED` one in
+`metadata["unsent_verdicts"]`, by role, and raises `VerdictNotStored`, a
+`StepMustWait`: the coordinator logs `step_waits_for_core` and leaves the
+incident where it is. Next cycle `execute` sends the kept verdict (`_resend`)
+and goes on from the answer in it, without the model. In the parallel step the
+agents with a kept verdict run first, and the other one only once core has taken
+it. A `REFUSED` verdict is dropped and the agent writes its degraded one; if that
+is refused too, `VerdictRefused` fails the incident and it is handed over.
+Rejected: going on and sending the verdict late. It would then stand after later
+ones in `verdict_chain`, whose last entry `_settle_approval` takes for the
+proposal.
 
 `worker.py` — P3-E.1 implemented. `RespondModule(WorkerModule)`:
 `process_cycle()` = `_ingest_triggers` → `_drive_active_incidents` →
@@ -996,8 +1009,8 @@ consistent with core lineage, avoids dangling `parent_ids`).
 `_settle_approvals` → `_resolve_cases_of_resolved_incidents` →
 `_prune_terminal_incidents`.
 `_hand_over_failed_incidents` (opensrm-g8eaa) writes, for each agent in
-`metadata["handover_pending"]`, the degraded verdict it was cut off before
-writing (`AgentBase.hand_over`), since the Bench knows a failed agent only by
+`metadata["handover_pending"]`, the verdict core has not taken yet, or else the
+degraded one it was cut off before writing (`AgentBase.hand_over`), since the Bench knows a failed agent only by
 that. It stops at the first one core does not take, tries again next cycle, and
 puts that incident last. It runs before `_create_pending_cases`, so a case
 without a breach verdict can anchor on it.
@@ -1492,7 +1505,8 @@ opensrm-jmy.6.
   A failed submission leaves the snapshot pending. So does a chain
   that cannot be read: a retrospective is never written from half a
   chain, and one that is still unreadable at twice the maximum age is
-  given up (`retrospective_abandoned`). Known limit: if respond does
+  given up (`retrospective_abandoned`). A snapshot that raises is treated the
+  same (`retrospective_failed`), and the others go on [opensrm-gvuvo]. Known limit: if respond does
   not act within the quiet period, no case exists yet to hold the
   incident open, and it closes as `quiet` with its triggers alone.
   Retrospective data:
