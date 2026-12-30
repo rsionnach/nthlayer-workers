@@ -193,6 +193,9 @@ async def test_an_incident_restored_with_a_bad_step_index_fails_alone(index):
     await module.process_cycle()
     assert damaged.state == IncidentState.FAILED
     assert damaged.error.startswith("unrecoverable: ")
+    # Which agents did not finish is not known, so none is named.
+    assert core.escalations_sent == []
+    assert HANDOVER_PENDING not in damaged.metadata
     (other,) = [i for i in module._incidents.values() if i is not damaged]
     assert other.state == IncidentState.AWAITING_APPROVAL
 
@@ -281,8 +284,9 @@ async def test_a_takeover_after_an_unsaved_handover(answers_now):
 
 
 # What the respond CLI puts in an incident's metadata (respond/cli.py). Of these
-# the worker writes only the severity, for an incident opened from a breach alone;
-# one opened from a snapshot has none of them: the {} rows.
+# the worker writes the severity for an incident opened from a breach alone, and
+# the blast radius for one opened from a snapshot, empty as correlate sends none:
+# that reads as the {} rows do.
 _FROM_A_BREACH = open_from_breach(slo_breach_verdict(
     verdict_id="vrd-breach-1", service="fraud-detect", slo_name="reversal", slo_key="k",
     severity="critical", judgment_type="reversal_rate", target=95.0, current_value=80.0,
