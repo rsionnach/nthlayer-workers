@@ -265,6 +265,31 @@ async def test_a_takeover_after_an_unsaved_handover(answers_now):
         IncidentState.AWAITING_APPROVAL if answers_now else IncidentState.FAILED)
 
 
+_KNOWN = {"blast_radius": ["a", "b"], "severity": 1,
+          "root_causes": [{"service": "payments", "type": "deploy"}, {"service": "z", "type": "y"}]}
+
+
+@pytest.mark.parametrize(("role", "metadata", "summary"), [
+    (TRIAGE, _KNOWN, "DEGRADED: SEV-1 — payments deploy, 2 services in blast radius"),
+    (TRIAGE, {}, "DEGRADED: SEV-? — incident, 0 services in blast radius"),
+    (INVESTIGATION, _KNOWN, "DEGRADED: Manual investigation required — "
+                            "root cause from correlation: payments (deploy)"),
+    (INVESTIGATION, {}, "DEGRADED: Manual investigation required — "
+                        "root cause from correlation: unknown (unknown)"),
+    (COMMUNICATION, {}, "DEGRADED: Draft status update required for INC-1"),
+    (REMEDIATION, {}, "DEGRADED: Manual remediation required — "
+                      "see correlation verdict for recommended actions"),
+])
+async def test_what_a_handover_tells_the_person_taking_over(role, metadata, summary):
+    core = _HandoverCore()
+    module = _worker(core, _answers("first"))
+    module._incidents["INC-1"] = _failed("INC-1", **metadata)
+    module._incidents["INC-1"].metadata[HANDOVER_PENDING] = [role.value]
+    await module._hand_over_failed_incidents()
+    (verdict,) = core.degraded()
+    assert verdict["subject"]["summary"] == summary
+
+
 async def test_triage_is_handed_over_whatever_the_snapshot_left_out(monkeypatch):
     core = _HandoverCore()
     monkeypatch.setitem(SNAPSHOT["data"], "blast_radius", None)

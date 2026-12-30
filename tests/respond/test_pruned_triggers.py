@@ -136,7 +136,7 @@ async def test_an_incident_still_kept_is_not_among_the_pruned():
 
 
 @pytest.mark.parametrize(("saved", "kept"), [
-    (5, []), ("vrd-1", []), (None, []), ([{"id": "vrd-1"}, "vrd-2", None], ["vrd-2"]),
+    (5, []), ("vrd-1", []), (None, []), ([{"id": "vrd-1"}, "vrd-2", None, "vrd-3"], ["vrd-2", "vrd-3"]),
 ])
 async def test_damaged_pruned_triggers_do_not_stop_the_restore(saved, kept):
     module = _worker(_SharedCore(), _answers("first"))
