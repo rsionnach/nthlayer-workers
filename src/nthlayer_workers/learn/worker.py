@@ -871,8 +871,8 @@ class LearnRetrospectiveModule:
     waits for its incident to go quiet, so a new row never makes one due
     [opensrm-iibu].
 
-    A snapshot whose chain cannot be read stays pending, and is given up
-    (``retrospective_abandoned``) once it is twice the maximum age old.
+    A snapshot whose chain cannot be read, or that raises, stays pending, and is
+    given up (``retrospective_abandoned``) once it is twice the maximum age old.
 
     Known limit: if respond does not act within the quiet period (it is
     down, slow, or still busy with earlier incidents), there is no case yet to hold the incident open, and the
@@ -917,35 +917,46 @@ class LearnRetrospectiveModule:
 
         now = datetime.now(UTC)
         for snapshot_id, snapshot in list(self._pending.items()):
-            chain = await fetch_incident_chain(self.client, snapshot)
-            if chain is None:
-                # Never written from half a chain. But not held forever
-                # either: at twice the maximum age it is given up.
-                created = _parse_timestamp(snapshot.get("created_at"))
-                max_age = timedelta(hours=self.max_age_hours)
-                if created is None or now - created >= 2 * max_age:
-                    logger.error("retrospective_abandoned", snapshot_id=snapshot_id)
-                    del self._pending[snapshot_id]
-                else:
-                    logger.warning("retrospective_chain_unreadable", snapshot_id=snapshot_id)
-                continue
-            closed_by = retrospective_closure(
-                now=now,
-                snapshot_created_at=_parse_timestamp(snapshot.get("created_at")),
-                chain=chain,
-                # Respond anchors an incident's case on a trigger verdict
-                # (the first breach id), which is in the chain.
-                open_case=await has_open_case(
-                    self.client, chain.ids, incident_service(snapshot)
-                ),
-                quiet=timedelta(minutes=self.quiet_minutes),
-                max_age=timedelta(hours=self.max_age_hours),
-            )
-            if closed_by is None:
-                continue
-            # A failed submission leaves the snapshot pending for next cycle.
-            if await self._generate_retrospective(snapshot, chain, closed_by):
+            try:
+                chain = await fetch_incident_chain(self.client, snapshot)
+                if chain is not None:
+                    if await self._write_up(now, snapshot, chain):
+                        del self._pending[snapshot_id]
+                    continue
+                error = None
+            except Exception as exc:  # noqa: BLE001
+                # Core stores a snapshot's data as it came, so one that cannot
+                # be worked must not stop those after it [opensrm-gvuvo].
+                error = exc
+            # Never written from half a chain. But not held forever
+            # either: at twice the maximum age it is given up.
+            created = _parse_timestamp(snapshot.get("created_at"))
+            max_age = timedelta(hours=self.max_age_hours)
+            if created is None or now - created >= 2 * max_age:
+                logger.error("retrospective_abandoned", snapshot_id=snapshot_id, exc_info=error)
                 del self._pending[snapshot_id]
+            elif error is not None:
+                logger.warning("retrospective_failed", snapshot_id=snapshot_id, exc_info=error)
+            else:
+                logger.warning("retrospective_chain_unreadable", snapshot_id=snapshot_id)
+
+    async def _write_up(self, now: datetime, snapshot: dict, chain: IncidentChain) -> bool:
+        """Write the snapshot's retrospective if its incident has run its
+        course. False leaves it pending: not yet, or core did not take it."""
+        closed_by = retrospective_closure(
+            now=now,
+            snapshot_created_at=_parse_timestamp(snapshot.get("created_at")),
+            chain=chain,
+            # Respond anchors an incident's case on a trigger verdict
+            # (the first breach id), which is in the chain.
+            open_case=await has_open_case(
+                self.client, chain.ids, incident_service(snapshot)
+            ),
+            quiet=timedelta(minutes=self.quiet_minutes),
+            max_age=timedelta(hours=self.max_age_hours),
+        )
+        return closed_by is not None and await self._generate_retrospective(
+            snapshot, chain, closed_by)
 
     async def _take_new_snapshots(self) -> None:
         """Move new snapshots, not yet written up, into ``_pending``.

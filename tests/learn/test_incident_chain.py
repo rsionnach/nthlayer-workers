@@ -779,6 +779,46 @@ async def test_an_unreadable_chain_keeps_the_snapshot_pending_and_says_so():
     assert (event["snapshot_id"], event["log_level"]) == ("csn-fraud-1", "warning")
 
 
+def _bad_snapshot(core, data, *, minutes_ago: float = 60) -> dict:
+    """Core checks a snapshot's id, service, kind and created_at, and stores
+    its data as it came (nthlayer-core ``post_assessment``)."""
+    bad = {**_snapshot(snapshot_id="csn-bad", minutes_ago=minutes_ago), "data": data}
+    core.assessments.insert(0, bad)
+    return bad
+
+
+@pytest.mark.parametrize("data", [
+    "text", 5, ["x"], {"parent_ids": 5}, {"domain": "text"}, {"parent_ids": [], "domain": 5},
+], ids=str)
+async def test_a_snapshot_that_cannot_be_worked_does_not_stop_the_next(data):
+    core = FakeCore()
+    _incident(core, minutes_ago=30)
+    bad = _bad_snapshot(core, data)
+    module = LearnRetrospectiveModule(client=core)
+    with structlog.testing.capture_logs() as logs:
+        await module.process_cycle()
+    assert [r["data"]["correlation_snapshot_id"] for r in core.retrospectives] == ["csn-fraud-1"]
+    assert (await module.get_state())["pending"] == {"csn-bad": bad}
+    (event,) = [e for e in logs if e["event"] == "retrospective_failed"]
+    assert (event["snapshot_id"], event["log_level"]) == ("csn-bad", "warning")
+    assert isinstance(event["exc_info"], Exception)
+
+
+@pytest.mark.parametrize(("minutes_ago", "kept"), [(2 * 24 * 60 - 1, True), (2 * 24 * 60 + 1, False)])
+async def test_a_snapshot_that_cannot_be_worked_is_given_up_at_twice_the_maximum_age(
+    minutes_ago, kept,
+):
+    core = FakeCore()
+    _bad_snapshot(core, "text", minutes_ago=minutes_ago)
+    module = LearnRetrospectiveModule(client=core)
+    with structlog.testing.capture_logs() as logs:
+        await module.process_cycle()
+    assert ("pending" in await module.get_state()) is kept
+    given_up = [e for e in logs if e["event"] == "retrospective_abandoned"]
+    assert [(e["snapshot_id"], type(e["exc_info"])) for e in given_up] == (
+        [] if kept else [("csn-bad", AttributeError)])
+
+
 async def test_a_chain_that_stays_unreadable_is_given_up_at_twice_the_maximum_age():
     core = FakeCore()
     _incident(core, minutes_ago=2 * 24 * 60 + 1)
