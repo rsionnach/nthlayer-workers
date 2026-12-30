@@ -6,6 +6,13 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [9.1.2](https://github.com/rsionnach/nthlayer-workers/compare/v9.1.1...v9.1.2) (2026-12-30)
+
+
+### Bug Fixes
+
+* judge contract promises on the SLO's own window (opensrm-rgab5) ([8fad032](https://github.com/rsionnach/nthlayer-workers/commit/8fad0321d0e194c7cb8af4498181aecd3c21e7be))
+
 ## [9.1.1](https://github.com/rsionnach/nthlayer-workers/compare/v9.1.0...v9.1.1) (2026-12-30)
 
 
