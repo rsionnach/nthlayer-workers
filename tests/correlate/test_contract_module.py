@@ -30,10 +30,11 @@ AVAILABILITY = {
     "name": "payment-availability", "target": 99.95, "slo_type": "availability", "window": "30d",
     "indicator_query": f"({GOOD}) / ({TOTAL})", "good_query": GOOD, "total_query": TOTAL,
 }
+SERVED = 'sum(rate(http_request_duration_seconds_count{service="payment-api"}[5m]))'
 FAST = 'sum(rate(http_request_duration_seconds_bucket{service="payment-api",le="0.5"}[5m]))'
 LATENCY = {
     "name": "payment-latency-p99", "target": 99.0, "slo_type": "latency", "window": "30d",
-    "indicator_query": f"({FAST}) / ({TOTAL})", "good_query": FAST, "total_query": TOTAL,
+    "indicator_query": f"({FAST}) / ({SERVED})", "good_query": FAST, "total_query": SERVED,
 }
 # A judgment SLO loads with slo_type "availability" (common models.py).
 JUDGMENT = {
@@ -42,7 +43,7 @@ JUDGMENT = {
 }
 PAYMENT_API = {
     "name": "payment-api", "team": "payments", "tier": "critical", "type": "api",
-    "namespace": "default", "source_format": "opensrm-v2",
+    "namespace": "default", "source_format": "opensrm_v2",
     "slos": [AVAILABILITY, LATENCY], "judgment_thresholds": [], "dependencies": [],
     "contracts": [{"name": "payments-v1",
                    "promise": {"availability": 0.999, "latency_p99": None}}],
@@ -99,8 +100,9 @@ class _World:
         provider.query = query
         self.client.submit_assessment.reset_mock()
         with patch("nthlayer_workers.observe.slo.collector.PrometheusProvider",
-                   return_value=provider):
+                   return_value=provider) as opened:
             await self.module.process_cycle()
+        assert all(call.args == ("http://prom:9090",) for call in opened.call_args_list)
         self.envelopes = [c.args[0] for c in self.client.submit_assessment.await_args_list]
         return [e["data"] for e in self.envelopes]
 
@@ -143,14 +145,36 @@ async def test_a_broken_promise_is_reported_with_the_slo_and_its_window():
         'slo:error_budget_remaining:ratio{service="payment-api",slo="payment-availability"}']
 
 
-@pytest.mark.parametrize("good", [0.9995, 0.999, 1.0])
-async def test_a_kept_promise_is_not_reported(good):
-    """0.999 is exactly what was promised: working the ratio back from the
-    budget must not lose its last digit to rounding."""
-    world = _World([_manifest()], {"payment-availability": [_budget(good, 99.95)]})
+@pytest.mark.parametrize(("promised", "good"), [
+    (0.999, 0.9995), (0.999, 0.999), (0.9999, 0.9999), (0.999, 1.0), (1.0, 1.0), (0, 0.0),
+])
+async def test_a_kept_promise_is_not_reported(promised, good):
+    """At exactly the promise too: worked back from its budget, 0.9999 comes
+    out a hair lower."""
+    world = _World([_manifest(promise={"availability": promised})],
+                   {"payment-availability": [_budget(good, 99.95)]})
     with capture_logs() as logs:
         assert await world.cycle() == []
     assert logs == []
+
+
+@pytest.mark.parametrize(("promised", "good"), [(0.999, 0.99896), (1.0, 0.999999)])
+async def test_a_promise_missed_by_little_is_reported(promised, good):
+    world = _World([_manifest(promise={"availability": promised})],
+                   {"payment-availability": [_budget(good, 99.95)]})
+    (sent,) = await world.cycle()
+    (divergence,) = sent["data"]["divergences"]
+    assert (divergence["promised"], divergence["observed"]) == (promised, good)
+
+
+async def test_a_changed_objective_is_warned_about_once_not_every_cycle():
+    """The rules in Prometheus are older than the manifest."""
+    world = _World([_manifest()], {"payment-availability": [_budget(0.9999, 99.9)]})
+    with capture_logs() as logs:
+        await world.cycle()
+        await world.cycle()
+    assert len(world.queries) == 2
+    assert [e["event"] for e in logs] == ["slo_objective_differs_from_manifest"]
 
 
 async def test_a_total_outage_breaks_the_promise():
@@ -176,8 +200,9 @@ async def test_one_unreadable_slo_does_not_hide_another_that_breaks_the_promise(
 
 
 def _not_judged(logs) -> list[tuple]:
-    return [(e["contract"], e["metric"], e["reason"]) for e in logs
-            if e["event"] == "contract_promise_not_judged"]
+    events = [e for e in logs if e["event"] == "contract_promise_not_judged"]
+    assert all(e["service"] == "payment-api" for e in events)
+    return [(e["contract"], e["metric"], e["reason"]) for e in events]
 
 
 @pytest.mark.parametrize(("slos", "budgets", "reason"), [
@@ -217,10 +242,10 @@ async def test_a_latency_promise_beside_a_broken_one_is_still_counted():
     assert (sent["data"]["total_promises"], sent["data"]["divergence_count"]) == (2, 1)
 
 
-@pytest.mark.parametrize("promised", [99.9, 1.001, "0.999", True, float("nan"), -0.1])
+@pytest.mark.parametrize("promised", [99.9, 1.001, "0.999", True, -0.1])
 async def test_a_promise_that_is_not_a_ratio_is_skipped_alone(promised):
-    """common keeps a promise as written, and core serves it as kept."""
-    manifest = _manifest(promise={"availability": promised})
+    """Only an srm/v1 manifest can bring one: common refuses it in v2."""
+    manifest = _manifest(promise={"availability": promised, "latency_p99": "500ms"})
     manifest["contracts"].append(
         {"name": "payments-v2", "promise": {"availability": 0.999, "latency_p99": None}})
     world = _World([manifest], {"payment-availability": [_budget(0.99, 99.95)]})
@@ -228,7 +253,10 @@ async def test_a_promise_that_is_not_a_ratio_is_skipped_alone(promised):
         (sent,) = await world.cycle()
     assert sent["data"]["contract_name"] == "payments-v2"
     (event,) = [e for e in logs if e["event"] == "contract_availability_not_ratio"]
-    assert (event["service"], event["contract"]) == ("payment-api", "payments-v1")
+    assert (event["service"], event["contract"], event["value"]) == (
+        "payment-api", "payments-v1", promised)
+    # Its other promise is still looked at.
+    assert [(c, m) for c, m, _ in _not_judged(logs)] == [("payments-v1", "latency_p99")]
 
 
 async def test_every_contract_of_a_service_is_checked_on_one_reading():

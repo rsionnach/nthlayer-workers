@@ -719,8 +719,9 @@ class CorrelateContractModule:
 
 
 def _is_ratio(value: object) -> bool:
-    """Whether a promised availability is a number from 0 to 1. common keeps a
-    promise as the manifest writes it, and core serves it so."""
+    """Whether a promised availability is a number from 0 to 1. common refuses
+    any other in a v2 manifest; from an srm/v1 one (deprecated) it is kept as
+    written, a percentage say, and core serves it so."""
     return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 1
 
 
