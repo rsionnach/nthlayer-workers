@@ -58,9 +58,13 @@ def mark_failed(
     context: IncidentContext, error: str, unfinished: Sequence[AgentRole] | None = None
 ) -> None:
     """Set the incident FAILED, and leave ``unfinished`` to be handed over: the
-    agents of the first step not completed, when not given."""
+    agents of the first step not completed, when not given. Never raises: it is
+    called where errors are handled."""
     if unfinished is None:
-        step = Coordinator._next_step(context)
+        try:
+            step = Coordinator._next_step(context)
+        except TypeError:  # restored with an index that is no number
+            step = None
         unfinished = [] if step is None else PIPELINE[step]
     context.state = IncidentState.FAILED
     # P3-E.1: <reason>: <details> error format convention

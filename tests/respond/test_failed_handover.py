@@ -169,6 +169,23 @@ async def test_a_failure_after_the_last_step_names_no_agent():
     assert core.verdicts == {}
 
 
+async def test_an_incident_restored_with_a_bad_step_index_fails_alone():
+    """respond saves an integer or null; anything else is a damaged state, and
+    must not stop the incidents beside it."""
+    core = _HandoverCore()
+    module = _worker(core, _answers("first"))
+    damaged = _failed("INC-1")
+    damaged.state, damaged.metadata, damaged.last_completed_step_index = (
+        IncidentState.INVESTIGATING, {}, "1")
+    damaged.trigger_verdict_ids = ["vrd-breach-0"]
+    module._incidents["INC-1"] = damaged
+    await module.process_cycle()
+    assert damaged.state == IncidentState.FAILED
+    assert damaged.error.startswith("unrecoverable: ")
+    (other,) = [i for i in module._incidents.values() if i is not damaged]
+    assert other.state == IncidentState.AWAITING_APPROVAL
+
+
 async def test_an_agent_whose_answer_core_holds_is_not_called_failed():
     """Core holds investigation's verdict and cannot be read just now, while
     communication hangs: only communication gave no answer."""
