@@ -890,7 +890,10 @@ class RespondModule:
             logger.warning(
                 "respond_approval_unstamped", incident_id=context.id,
                 verdict_id=remediation_id, count=len(unstamped), approval_ids=unstamped,
-                remedy="approve again in the Bench, as an operator",
+                # The Bench always sends one id, which core already holds, so
+                # approving there again cannot work [opensrm-qsiy].
+                remedy="reject the proposal in the Bench and handle the incident by hand, "
+                       "or POST an approval under a new id as an operator",
             )
         return read
 
