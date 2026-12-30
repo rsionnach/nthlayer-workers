@@ -17,11 +17,13 @@ import httpx
 import pytest
 from structlog.testing import capture_logs
 
+from nthlayer_workers.measure.verdict_shape import slo_breach_verdict
 from nthlayer_workers.respond.config import RespondConfig
 from nthlayer_workers.respond.context_store import SQLiteContextStore
 from nthlayer_workers.respond.coordinator import HANDOVER_PENDING
 from nthlayer_workers.respond.types import AgentRole, IncidentContext, IncidentState
 from nthlayer_workers.respond.worker import CASE_PENDING, RespondModule
+from nthlayer_workers.respond.worker_helpers import open_from_breach
 from tests.respond.test_approval import _refused
 from tests.respond.test_takeover import SNAPSHOT, _answers, _incident, _SharedCore, _worker
 
@@ -278,8 +280,13 @@ async def test_a_takeover_after_an_unsaved_handover(answers_now):
     assert len(core.escalations_sent) == sent
 
 
-# What the respond CLI puts in an incident's metadata (respond/cli.py). The
-# worker's own incidents have no root causes or severity: the {} rows.
+# What the respond CLI puts in an incident's metadata (respond/cli.py). Of these
+# the worker writes only the severity, for an incident opened from a breach alone;
+# one opened from a snapshot has none of them: the {} rows.
+_FROM_A_BREACH = open_from_breach(slo_breach_verdict(
+    verdict_id="vrd-breach-1", service="fraud-detect", slo_name="reversal", slo_key="k",
+    severity="critical", judgment_type="reversal_rate", target=95.0, current_value=80.0,
+    evaluation_id=None), RespondConfig()).metadata
 _KNOWN = {"blast_radius": ["a", "b"], "severity": 1,
           "root_causes": [{"service": "payments", "type": "deploy"}, {"service": "z", "type": "y"}]}
 
@@ -287,6 +294,7 @@ _KNOWN = {"blast_radius": ["a", "b"], "severity": 1,
 @pytest.mark.parametrize(("role", "metadata", "summary"), [
     (TRIAGE, _KNOWN, "DEGRADED: SEV-1 — payments deploy, 2 services in blast radius"),
     (TRIAGE, {}, "DEGRADED: SEV-? — incident, 0 services in blast radius"),
+    (TRIAGE, _FROM_A_BREACH, "DEGRADED: SEV-critical — incident, 0 services in blast radius"),
     (INVESTIGATION, _KNOWN, "DEGRADED: Manual investigation required — "
                             "root cause from correlation: payments (deploy)"),
     (INVESTIGATION, {}, "DEGRADED: Manual investigation required — "
@@ -357,6 +365,45 @@ async def test_one_refused_incident_does_not_hold_back_the_others(drop):
     assert core.escalations_sent[1:] == [("INC-2", "triage"), ("INC-3", "triage"),
                                          ("INC-1", "triage")]
     assert [i for i, c in module._incidents.items() if HANDOVER_PENDING in c.metadata] == ["INC-1"]
+
+
+async def test_incidents_with_nothing_to_hand_over_are_passed_over():
+    """Most have nothing: they wait for approval, or ended well."""
+    core = _HandoverCore()
+    module = _worker(core, _answers("first"))
+    for incident_id in ("INC-1", "INC-2", "INC-3", "INC-4"):
+        module._incidents[incident_id] = _failed(incident_id)
+    for incident_id, state in (("INC-1", IncidentState.AWAITING_APPROVAL),
+                               ("INC-3", IncidentState.RESOLVED)):
+        module._incidents[incident_id].state = state
+        del module._incidents[incident_id].metadata[HANDOVER_PENDING]
+    await module._hand_over_failed_incidents()
+    assert core.escalations_sent == [("INC-2", "triage"), ("INC-4", "triage")]
+
+
+async def test_a_saved_handover_of_an_unknown_agent_holds_nothing_back():
+    """respond saves the names of its four agents; another is a damaged state."""
+    core = _HandoverCore()
+    module = _worker(core, _answers("first"))
+    module._incidents["INC-1"] = _failed("INC-1", **{HANDOVER_PENDING: ["nonsense"]})
+    module._incidents["INC-2"] = _failed("INC-2")
+    with capture_logs() as logs:
+        await module.process_cycle()
+        await module.process_cycle()
+    assert core.escalations_sent == [("INC-2", "triage")]
+    assert ("respond_handover_failed", "INC-1", "nonsense") in [
+        (e["event"], e.get("incident_id"), e.get("role")) for e in logs]
+
+
+async def test_an_incident_past_retention_is_handed_over_before_it_is_dropped():
+    """respond was down for longer than it keeps a failed incident."""
+    core = _HandoverCore()
+    module = _worker(core, _answers("first"))
+    module._incidents["INC-1"] = _failed("INC-1", updated_at="2026-01-01T00:00:00+00:00")
+    await module.process_cycle()
+    assert core.escalations_sent == [("INC-1", "triage")]
+    assert [v["subject"]["type"] for v in core.degraded()] == ["triage"]
+    assert module._incidents == {}
 
 
 async def test_a_late_case_opens_on_the_handover_of_a_triage_that_timed_out():
