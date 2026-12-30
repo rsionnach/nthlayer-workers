@@ -158,7 +158,9 @@ async def test_a_kept_promise_is_not_reported(promised, good):
     assert logs == []
 
 
-@pytest.mark.parametrize(("promised", "good"), [(0.999, 0.99896), (1.0, 0.999999)])
+@pytest.mark.parametrize(("promised", "good"), [
+    (0.999, 0.99896), (1.0, 0.999999), (1.0, 0.9999999),
+])
 async def test_a_promise_missed_by_little_is_reported(promised, good):
     world = _World([_manifest(promise={"availability": promised})],
                    {"payment-availability": [_budget(good, 99.95)]})
@@ -192,6 +194,17 @@ async def test_the_lowest_of_several_availability_slos_is_reported():
     assert [(d["slo"], d["observed"]) for d in sent["data"]["divergences"]] == [("checkout", 0.99)]
 
 
+@pytest.mark.parametrize(("good", "broken"), [(0.99, ["search"]), (1.0, [])])
+async def test_availability_slos_with_the_same_reading_are_judged(good, broken):
+    slos = [AVAILABILITY | {"name": name} for name in ("search", "checkout")]
+    world = _World([_manifest(slos=slos)], {
+        "search": [_budget(good, 99.95)], "checkout": [_budget(good, 99.95)]})
+    with capture_logs() as logs:
+        sent = await world.cycle()
+    assert [d["slo"] for e in sent for d in e["data"]["divergences"]] == broken
+    assert logs == []
+
+
 async def test_one_unreadable_slo_does_not_hide_another_that_breaks_the_promise():
     slos = [AVAILABILITY | {"name": "gone"}, AVAILABILITY]
     world = _World([_manifest(slos=slos)], {"payment-availability": [_budget(0.99, 99.95)]})
@@ -223,6 +236,14 @@ async def test_a_promise_that_cannot_be_judged_is_logged_and_not_reported(slos, 
     assert _not_judged(logs) == [("payments-v1", "availability", reason)]
 
 
+async def test_a_promise_of_zero_is_a_promise_too():
+    world = _World([_manifest(promise={"availability": 0})], {})
+    with capture_logs() as logs:
+        assert await world.cycle() == []
+    assert _not_judged(logs) == [
+        ("payments-v1", "availability", "payment-availability: no error budget series")]
+
+
 async def test_a_latency_promise_is_never_reported_broken():
     """Its SLO says which share was fast enough, not how long the slowest took,
     and core does not serve the bound: 0.99 is not 990ms."""
@@ -242,7 +263,7 @@ async def test_a_latency_promise_beside_a_broken_one_is_still_counted():
     assert (sent["data"]["total_promises"], sent["data"]["divergence_count"]) == (2, 1)
 
 
-@pytest.mark.parametrize("promised", [99.9, 1.001, "0.999", True, -0.1])
+@pytest.mark.parametrize("promised", [99.9, 1.001, "0.999", True, False, -0.1])
 async def test_a_promise_that_is_not_a_ratio_is_skipped_alone(promised):
     """Only an srm/v1 manifest can bring one: common refuses it in v2."""
     manifest = _manifest(promise={"availability": promised, "latency_p99": "500ms"})
