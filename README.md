@@ -48,7 +48,7 @@ asyncio session-window correlation, topology drift, contract divergence. Three s
 |---|---|---|
 | `correlate.session` | 10 s | `correlation_snapshot` assessments — windows close on 60 s gap, 15 m max, or `quality_breach` trigger; each carries the deploy and config changes from core's `GET /changes` in the 30 min before the first breach (60 s skew), ranked closest-before first, on the services and their manifest dependencies |
 | `correlate.topology` | 3600 s | `topology_drift` assessment (Tempo backend optional) |
-| `correlate.contract` | 3600 s | `contract_divergence` assessment per service whose observed SLI violates declared contract |
+| `correlate.contract` | 3600 s | `contract_divergence` assessment per contract whose availability promise the service's SLOs did not meet over their window (needs generate's error budget rules) |
 
 Snapshots include a non-blocking 5 s NL summary generated via Instructor (`structured_call`). Failures are logged and counted, never raised.
 

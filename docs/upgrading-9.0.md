@@ -83,3 +83,22 @@ There is nothing to do.
   (opensrm-9rij). respond keeps the newest 1000 triggers of pruned incidents, so
   a late snapshot that names an old breach and a new one opens an incident for
   the new one, and no longer reopens the old.
+
+### 9.1.2: contract promises
+
+`correlate.contract` compared promises with the wrong numbers (opensrm-rgab5).
+
+- **Availability** is now read as observe reads it: the good ratio over the
+  SLO's own window, from the error budget rules nthlayer-generate writes. Before,
+  the SLO's own query was run once, often a rate over five minutes, and reported
+  as 30 days. Without those rules loaded in Prometheus nothing is reported.
+- **Any availability SLO counts,** whatever its name. Before, only one named
+  exactly `availability` did, so expect a first report for a promise that was
+  broken all along.
+- **Latency promises are no longer reported.** An SLO's 99% was read as 990 ms, so
+  any promise shorter than that was reported as broken. They will be judged once
+  core serves the bound of a latency SLO.
+- **`contract_promise_not_judged`** in the log says which promise could not be
+  compared, and why.
+
+`contract_divergence` assessments stored before 9.1.2 are not reliable.
