@@ -211,6 +211,22 @@ async def test_an_slo_served_without_a_query_of_its_own_is_read(queries):
     assert sent["data"]["divergences"][0]["observed"] == 0.99
 
 
+@pytest.mark.parametrize("other", [
+    {"slo_type": "error_rate"}, {"slo_type": "latency"}, {"slo_type": "throughput"},
+    {"slo_type": "saturation"}, {"slo_type": ""}, {"judgment_type": "reversal_rate"},
+], ids=lambda o: next(iter(o.values())) or "no type")
+async def test_an_slo_of_another_kind_says_nothing_about_availability(other):
+    """opensrm's migration/api-full-v2.yaml has four kinds beside each other."""
+    slos = [AVAILABILITY | {"name": "other"} | other, AVAILABILITY]
+    world = _World([_manifest(slos=slos)], {
+        "other": [_budget(0.5, 99.95)], "payment-availability": [_budget(0.9999, 99.95)]})
+    with capture_logs() as logs:
+        assert await world.cycle() == []
+    assert logs == []
+    assert world.queries == [
+        'slo:error_budget_remaining:ratio{service="payment-api",slo="payment-availability"}']
+
+
 async def test_each_service_is_judged_on_its_own_slos():
     other = _manifest(name="search-api", slos=[AVAILABILITY | {"name": "search"}])
     for manifests in ([other, PAYMENT_API], [PAYMENT_API, other]):
@@ -297,6 +313,14 @@ async def test_a_latency_promise_is_never_reported_broken():
     assert _not_judged(logs) == [
         ("payments-v1", "latency_p99", "core does not serve a latency SLO's bound")]
     assert world.queries == []
+
+
+async def test_a_latency_promise_beside_a_kept_one_is_still_logged():
+    world = _World([_manifest(promise={"availability": 0.999, "latency_p99": "500ms"})],
+                   {"payment-availability": [_budget(0.9999, 99.95)]})
+    with capture_logs() as logs:
+        assert await world.cycle() == []
+    assert [(c, m) for c, m, _ in _not_judged(logs)] == [("payments-v1", "latency_p99")]
 
 
 async def test_a_latency_promise_beside_a_broken_one_is_still_counted():
