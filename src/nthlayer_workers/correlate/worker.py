@@ -660,9 +660,9 @@ class CorrelateContractModule:
             return
 
         for manifest in result.data:
-            service = manifest.get("name")
-            if not service or not manifest.get("contracts"):
+            if not manifest.get("contracts"):
                 continue
+            service = manifest["name"]
             try:
                 await self._check_service_contracts(service, manifest)
             except Exception:
@@ -672,8 +672,7 @@ class CorrelateContractModule:
         """Check all contracts for a single service."""
         readings: list[SLOResult] | None = None
         for contract in manifest["contracts"]:
-            name = contract.get("name", f"{service}-contract")
-            promise = contract.get("promise", {})
+            name, promise = contract["name"], contract["promise"]
             divergences: list[dict] = []
 
             promised = promise.get("availability")

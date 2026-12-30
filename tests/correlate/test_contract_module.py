@@ -8,10 +8,13 @@ ratio over the SLO's own window.
 from __future__ import annotations
 
 import copy
+import re
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from nthlayer_common.api_client import APIResult
+from nthlayer_common.cloudevents import wrap_assessment
 from nthlayer_common.providers.prometheus import PrometheusProviderError
 from structlog.testing import capture_logs
 
@@ -98,7 +101,8 @@ class _World:
         with patch("nthlayer_workers.observe.slo.collector.PrometheusProvider",
                    return_value=provider):
             await self.module.process_cycle()
-        return [call.args[0]["data"] for call in self.client.submit_assessment.await_args_list]
+        self.envelopes = [c.args[0] for c in self.client.submit_assessment.await_args_list]
+        return [e["data"] for e in self.envelopes]
 
 
 def test_it_is_a_worker_module():
@@ -117,9 +121,16 @@ async def test_a_broken_promise_is_reported_with_the_slo_and_its_window():
     slo = AVAILABILITY | {"window": "7d"}
     world = _World([_manifest(slos=[slo])],
                    {"payment-availability": [_budget(0.9985, 99.95)]})
-    (sent,) = await world.cycle()
+    before = datetime.now(UTC)
+    with capture_logs() as logs:
+        (sent,) = await world.cycle()
+    assert logs == []
     assert (sent["kind"], sent["service"]) == ("contract_divergence", "payment-api")
-    assert sent["id"].startswith("cdv-payment-api-")
+    assert re.fullmatch(r"cdv-payment-api-[0-9a-f]{8}", sent["id"])
+    assert before <= datetime.fromisoformat(sent["created_at"]) <= datetime.now(UTC)
+    (envelope,) = world.envelopes
+    assert envelope == wrap_assessment(sent, component="correlate") | {
+        k: envelope[k] for k in ("id", "time") if k in envelope}
     assert sent["data"] == {
         "contract_name": "payments-v1",
         "divergences": [{"metric": "availability", "promised": 0.999, "observed": 0.9985,
@@ -137,7 +148,9 @@ async def test_a_kept_promise_is_not_reported(good):
     """0.999 is exactly what was promised: working the ratio back from the
     budget must not lose its last digit to rounding."""
     world = _World([_manifest()], {"payment-availability": [_budget(good, 99.95)]})
-    assert await world.cycle() == []
+    with capture_logs() as logs:
+        assert await world.cycle() == []
+    assert logs == []
 
 
 async def test_a_total_outage_breaks_the_promise():
@@ -175,7 +188,9 @@ def _not_judged(logs) -> list[tuple]:
      "payment-availability: refused"),
     ([AVAILABILITY, AVAILABILITY | {"name": "ok"}], {"ok": [_budget(1.0, 99.95)]},
      "payment-availability: no error budget series"),
-], ids=["no slo", "other kinds", "no data", "prometheus down", "one of two"])
+    ([AVAILABILITY, AVAILABILITY | {"name": "b"}], {"b": PrometheusProviderError("refused")},
+     "payment-availability: no error budget series; b: refused"),
+], ids=["no slo", "other kinds", "no data", "prometheus down", "one of two", "two of two"])
 async def test_a_promise_that_cannot_be_judged_is_logged_and_not_reported(slos, budgets, reason):
     world = _World([_manifest(slos=slos)], budgets)
     with capture_logs() as logs:
@@ -202,7 +217,7 @@ async def test_a_latency_promise_beside_a_broken_one_is_still_counted():
     assert (sent["data"]["total_promises"], sent["data"]["divergence_count"]) == (2, 1)
 
 
-@pytest.mark.parametrize("promised", [99.9, "0.999", True, float("nan"), -0.1])
+@pytest.mark.parametrize("promised", [99.9, 1.001, "0.999", True, float("nan"), -0.1])
 async def test_a_promise_that_is_not_a_ratio_is_skipped_alone(promised):
     """common keeps a promise as written, and core serves it as kept."""
     manifest = _manifest(promise={"availability": promised})
@@ -226,11 +241,14 @@ async def test_every_contract_of_a_service_is_checked_on_one_reading():
     assert len(world.queries) == 1
 
 
-async def test_services_that_promise_nothing_are_not_read():
+async def test_services_that_promise_nothing_are_passed_over():
     world = _World([_manifest(contracts=[]), _manifest(promise={}),
-                    {k: v for k, v in PAYMENT_API.items() if k != "contracts"}], {})
-    assert await world.cycle() == []
-    assert world.queries == []
+                    {k: v for k, v in PAYMENT_API.items() if k != "contracts"}, PAYMENT_API],
+                   {"payment-availability": [_budget(0.99, 99.95)]})
+    with capture_logs() as logs:
+        assert len(await world.cycle()) == 1
+    assert logs == []
+    assert len(world.queries) == 1
 
 
 @pytest.mark.parametrize("bad", [{"slos": 5}, {"contracts": 5}, {"contracts": ["x"]}])
@@ -240,7 +258,8 @@ async def test_a_service_that_cannot_be_checked_does_not_stop_the_next(bad):
     with capture_logs() as logs:
         (sent,) = await world.cycle()
     assert sent["service"] == "payment-api"
-    assert [e["service"] for e in logs if e["event"] == "contract_check_failed"] == ["bad"]
+    assert [(e["service"], e["exc_info"]) for e in logs
+            if e["event"] == "contract_check_failed"] == [("bad", True)]
 
 
 async def test_a_core_that_does_not_answer_ends_the_cycle():
