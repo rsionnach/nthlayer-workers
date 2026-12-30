@@ -779,6 +779,19 @@ async def test_an_unreadable_chain_keeps_the_snapshot_pending_and_says_so():
     assert (event["snapshot_id"], event["log_level"]) == ("csn-fraud-1", "warning")
 
 
+async def test_every_snapshot_is_looked_at_in_one_cycle():
+    """Two are due; the ones between and before them are not."""
+    core = FakeCore()
+    for n, minutes_ago in enumerate((3, 40, 4, 50, 5), start=1):
+        _incident(core, snapshot_id=f"csn-{n}", triggers=(f"vrd-breach-{n}",),
+                  minutes_ago=minutes_ago, service=f"svc-{n}")
+    module = LearnRetrospectiveModule(client=core)
+    await module.process_cycle()
+    assert sorted(r["data"]["correlation_snapshot_id"] for r in core.retrospectives) == [
+        "csn-2", "csn-4"]
+    assert sorted((await module.get_state())["pending"]) == ["csn-1", "csn-3", "csn-5"]
+
+
 def _bad_snapshot(core, data, *, minutes_ago: float = 60) -> dict:
     """Core checks a snapshot's id, service, kind and created_at, and stores
     its data as it came (nthlayer-core ``post_assessment``)."""
@@ -802,6 +815,19 @@ async def test_a_snapshot_that_cannot_be_worked_does_not_stop_the_next(data):
     (event,) = [e for e in logs if e["event"] == "retrospective_failed"]
     assert (event["snapshot_id"], event["log_level"]) == ("csn-bad", "warning")
     assert isinstance(event["exc_info"], Exception)
+
+
+async def test_a_snapshot_with_no_readable_age_that_cannot_be_worked_is_given_up():
+    """Its age would never reach the limit. Core refuses a new one like this;
+    one restored from a saved position can hold it."""
+    core = FakeCore()
+    _incident(core, minutes_ago=30)
+    bad = {**_snapshot(snapshot_id="csn-bad"), "created_at": "yesterday", "data": "text"}
+    module = LearnRetrospectiveModule(client=core)
+    await module.restore_state({"pending": {"csn-bad": bad}})
+    await module.process_cycle()
+    assert "pending" not in await module.get_state()
+    assert [r["data"]["correlation_snapshot_id"] for r in core.retrospectives] == ["csn-fraud-1"]
 
 
 @pytest.mark.parametrize(("minutes_ago", "kept"), [(2 * 24 * 60 - 1, True), (2 * 24 * 60 + 1, False)])
