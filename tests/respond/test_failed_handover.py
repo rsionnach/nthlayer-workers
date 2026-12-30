@@ -1,0 +1,306 @@
+"""An incident that ends FAILED says so in core [opensrm-g8eaa].
+
+The Bench knows an agent failed only from its degraded verdict: ``judgment.tags``
+with ``degraded`` and ``subject.type`` naming the agent (nthlayer-bench
+``sre/verdict_fields.py`` ``is_degraded``, ``sre/brief.py``). A step that runs past
+``step_timeout_seconds``, or raises, is cut off before its agents write one, so
+respond writes it for them.
+"""
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+from datetime import UTC, datetime, timedelta
+
+import httpx
+import pytest
+from structlog.testing import capture_logs
+
+from nthlayer_workers.respond.coordinator import HANDOVER_PENDING
+from nthlayer_workers.respond.types import AgentRole, IncidentContext, IncidentState
+from nthlayer_workers.respond.worker import CASE_PENDING, RespondModule
+from tests.respond.test_approval import _refused
+from tests.respond.test_takeover import SNAPSHOT, _answers, _incident, _SharedCore, _worker
+
+STEP_TIMEOUT = 0.05
+TRIAGE, INVESTIGATION = AgentRole.TRIAGE, AgentRole.INVESTIGATION
+COMMUNICATION, REMEDIATION = AgentRole.COMMUNICATION, AgentRole.REMEDIATION
+
+
+class _HandoverCore(_SharedCore):
+    """A core that can refuse, or drop the connection on, the verdicts whose
+    judgment is ``escalate``: the degraded ones."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.refuse_from: set[str] = set()  # incident ids
+        self.drop_connection = False
+        self.escalations_sent: list[tuple[str, str]] = []
+
+    async def submit_verdict(self, envelope):
+        verdict = envelope["data"]
+        if verdict["judgment"]["action"] == "escalate":
+            incident = verdict["subject"]["ref"]
+            self.escalations_sent.append((incident, verdict["subject"]["type"]))
+            if self.drop_connection:
+                raise httpx.ReadError("connection dropped")
+            if incident in self.refuse_from or "*" in self.refuse_from:
+                return _refused(503, "unavailable")
+        return await super().submit_verdict(envelope)
+
+    def degraded(self) -> list[dict]:
+        """The verdicts the Bench reads as a failed agent's, oldest first."""
+        return [v for v in self.verdicts.values()
+                if "degraded" in (v["judgment"].get("tags") or [])]
+
+
+async def _never(*_args, **_kwargs):
+    await asyncio.sleep(60)
+
+
+def _slow(module: RespondModule, *roles: AgentRole) -> RespondModule:
+    module.config.step_timeout_seconds = STEP_TIMEOUT
+    for role in roles:
+        module._agents[role]._call_model_structured = _never
+    return module
+
+
+def _raising(module: RespondModule, role: AgentRole) -> RespondModule:
+    async def boom(_context):
+        raise RuntimeError("no such column")
+    module._agents[role].execute = boom
+    return module
+
+
+@pytest.mark.parametrize(("slow", "handed_over", "answered"), [
+    ([TRIAGE], ["triage"], []),
+    ([INVESTIGATION], ["investigation"], ["triage", "communication"]),
+    ([COMMUNICATION], ["communication"], ["triage", "investigation"]),
+    ([INVESTIGATION, COMMUNICATION], ["investigation", "communication"], ["triage"]),
+    ([REMEDIATION], ["remediation"], ["triage", "investigation", "communication"]),
+])
+async def test_a_step_that_ran_out_of_time_names_the_agents_that_did_not_finish(
+    slow, handed_over, answered,
+):
+    core = _HandoverCore()
+    module = _slow(_worker(core, _answers("first")), *slow)
+    await module.process_cycle()
+
+    incident = _incident(module)
+    assert incident.state == IncidentState.FAILED
+    assert incident.error.startswith("step_timeout: ")
+    degraded = core.degraded()
+    assert [v["subject"]["type"] for v in degraded] == handed_over
+    for verdict in degraded:
+        assert verdict["type"] == verdict["subject"]["type"]
+        assert verdict["service"] == "fraud-detect"
+        assert verdict["judgment"]["action"] == "escalate"
+        assert verdict["judgment"]["confidence"] == 0.0
+        assert verdict["judgment"]["tags"] == ["degraded", "human-takeover-required"]
+        assert incident.error in verdict["judgment"]["reasoning"]
+    others = [v["subject"]["type"] for v in core.verdicts.values() if v not in degraded]
+    assert sorted(others) == sorted(answered)
+    # One chain, each a child of the verdict before it, from the triggers.
+    assert incident.verdict_chain == list(core.verdicts)
+    parents = [v["parent_ids"] for v in core.verdicts.values()]
+    assert parents == [["csn-1", "vrd-breach-1"], *([v] for v in incident.verdict_chain[:-1])]
+    assert HANDOVER_PENDING not in incident.metadata
+
+
+@pytest.mark.parametrize(("role", "answered"), [
+    (TRIAGE, 0), (REMEDIATION, 3),
+])
+async def test_an_agent_that_raised_is_handed_over(role, answered):
+    core = _HandoverCore()
+    module = _raising(_worker(core, _answers("first")), role)
+    await module.process_cycle()
+
+    incident = _incident(module)
+    assert incident.state == IncidentState.FAILED
+    assert incident.error == "unrecoverable: no such column"
+    (verdict,) = core.degraded()
+    assert verdict["subject"]["type"] == role.value
+    assert "no such column" in verdict["judgment"]["reasoning"]
+    assert len(core.verdicts) == answered + 1
+
+
+async def test_an_error_that_escapes_the_coordinator_is_handed_over():
+    core = _HandoverCore()
+    module = _worker(core, _answers("first"))
+
+    async def escape(context):
+        context.last_completed_step_index = 0
+        raise RuntimeError("escaped")
+    module._ensure_coordinator().run = escape
+    await module.process_cycle()
+
+    incident = _incident(module)
+    assert (incident.state, incident.error) == (
+        IncidentState.FAILED, "unrecoverable: coordinator.run escape")
+    # Triage had finished; the next step's agents never answered.
+    assert [v["subject"]["type"] for v in core.degraded()] == ["investigation", "communication"]
+
+
+async def test_a_failure_after_the_last_step_names_no_agent():
+    core = _HandoverCore()
+    module = _worker(core, _answers("first"))
+
+    async def escape(context):
+        context.last_completed_step_index = 3
+        raise RuntimeError("escaped")
+    module._ensure_coordinator().run = escape
+    await module.process_cycle()
+    incident = _incident(module)
+    assert incident.state == IncidentState.FAILED
+    assert HANDOVER_PENDING not in incident.metadata
+    assert core.verdicts == {}
+
+
+async def test_an_agent_whose_answer_core_holds_is_not_called_failed():
+    """Core holds investigation's verdict and cannot be read just now, while
+    communication hangs: only communication gave no answer."""
+    core = _HandoverCore()
+    first = _slow(_worker(core, _answers("first")), COMMUNICATION)
+    await first.process_cycle()
+    held = {v["subject"]["type"]: v["id"] for v in core.verdicts.values()}
+    second = _slow(_worker(core, _answers("second")), COMMUNICATION)
+    core.unreadable = {held["investigation"]}
+    before = len(core.escalations_sent)
+    await second.process_cycle()
+    assert _incident(second).state == IncidentState.FAILED
+    assert [role for _, role in core.escalations_sent[before:]] == ["communication"]
+
+
+async def test_time_running_out_as_the_last_agent_ends_names_the_whole_step():
+    """The step did not complete, so somebody has to take over all the same."""
+    core = _HandoverCore()
+    module = _slow(_worker(core, _answers("first")))
+
+    async def ended_too_late(_context, role, unfinished):
+        unfinished.remove(role)
+        await _never()
+    module._ensure_coordinator()._run_serial_step = ended_too_late
+    await module.process_cycle()
+    assert [v["subject"]["type"] for v in core.degraded()] == ["triage"]
+
+
+@pytest.mark.parametrize("drop", [False, True], ids=["refused", "connection dropped"])
+async def test_a_handover_core_did_not_take_is_tried_again_next_cycle(drop):
+    core = _HandoverCore()
+    core.refuse_from = {"*"}
+    core.drop_connection = drop
+    module = _slow(_worker(core, _answers("first")), INVESTIGATION, COMMUNICATION)
+    await module.process_cycle()
+    incident = _incident(module)
+    assert incident.state == IncidentState.FAILED
+    assert core.degraded() == []
+    # One call a cycle while core takes nothing.
+    assert core.escalations_sent == [(incident.id, "investigation")]
+    assert incident.metadata[HANDOVER_PENDING] == ["investigation", "communication"]
+
+    # Through a restart, as the component state is what core keeps.
+    state = json.loads(json.dumps(await module.get_state()))
+    core.refuse_from, core.drop_connection = set(), False
+    restarted = _worker(core, _answers("second"))
+    await restarted.restore_state(state)
+    await restarted.process_cycle()
+    assert [v["subject"]["type"] for v in core.degraded()] == ["investigation", "communication"]
+    assert HANDOVER_PENDING not in _incident(restarted).metadata
+    sent = len(core.escalations_sent)
+    await restarted.process_cycle()
+    assert len(core.escalations_sent) == sent
+
+
+async def test_a_handover_taken_in_part_goes_on_from_the_rest():
+    core = _HandoverCore()
+    module = _slow(_worker(core, _answers("first")), INVESTIGATION, COMMUNICATION)
+    agent = module._agents[COMMUNICATION]
+    write = agent.hand_over
+
+    async def refused(_context, _reason):
+        return False
+    agent.hand_over = refused
+    await module.process_cycle()
+    assert _incident(module).metadata[HANDOVER_PENDING] == ["communication"]
+    agent.hand_over = write
+    await module.process_cycle()
+    assert [role for _, role in core.escalations_sent] == ["investigation", "communication"]
+    assert HANDOVER_PENDING not in _incident(module).metadata
+
+
+def _failed(incident_id: str, *, updated_at: str | None = None, **metadata) -> IncidentContext:
+    now = datetime.now(UTC).isoformat()
+    return IncidentContext(
+        id=incident_id, state=IncidentState.FAILED, created_at=now, updated_at=updated_at or now,
+        trigger_source="nthlayer-correlate", trigger_verdict_ids=["csn-1", "vrd-breach-1"],
+        topology={}, service="fraud-detect", error="step_timeout: triage exceeded 90.0s",
+        metadata={HANDOVER_PENDING: ["triage"], **metadata},
+    )
+
+
+async def test_one_refused_incident_does_not_hold_back_the_others():
+    core = _HandoverCore()
+    core.refuse_from = {"INC-1"}
+    module = _worker(core, _answers("first"))
+    for incident_id in ("INC-1", "INC-2", "INC-3"):
+        module._incidents[incident_id] = _failed(incident_id)
+    await module._hand_over_failed_incidents()
+    # A core that is down costs one call a cycle, not one per incident.
+    assert core.escalations_sent == [("INC-1", "triage")]
+    await module._hand_over_failed_incidents()
+    assert core.escalations_sent[1:] == [("INC-2", "triage"), ("INC-3", "triage"),
+                                         ("INC-1", "triage")]
+    assert [i for i, c in module._incidents.items() if HANDOVER_PENDING in c.metadata] == ["INC-1"]
+
+
+async def test_a_late_case_opens_on_the_handover_of_a_triage_that_timed_out():
+    """No breach verdict to anchor on (an infrastructure SLO) and no triage
+    verdict: the case opens on the one written in triage's place."""
+    core = _HandoverCore()
+    core.refuse_from = {"*"}
+    module = _slow(_worker(core, _answers("first")), TRIAGE)
+    bare = copy.deepcopy(SNAPSHOT)
+    bare["data"]["parent_ids"] = []
+    await module._open_incident_from_snapshot(bare)
+    await module._drive_active_incidents()
+    incident = _incident(module)
+    await module._hand_over_failed_incidents()
+    await module._create_pending_cases()
+    assert CASE_PENDING in incident.metadata
+    assert core.cases == {}
+
+    core.refuse_from = set()
+    await module._hand_over_failed_incidents()
+    await module._create_pending_cases()
+    (verdict,) = core.degraded()
+    (case,) = core.cases.values()
+    assert case["underlying_verdict"] == verdict["id"]
+    assert CASE_PENDING not in incident.metadata
+
+
+async def test_an_incident_is_kept_from_when_it_failed():
+    """Retention runs from the failure, not the opening, so a hand-over core
+    refused is tried again however long the incident had waited before."""
+    core = _HandoverCore()
+    core.refuse_from = {"*"}
+    module = _slow(_worker(core, _answers("first")), TRIAGE)
+    await module._open_incident_from_snapshot(SNAPSHOT)
+    incident = _incident(module)
+    incident.updated_at = (datetime.now(UTC) - timedelta(days=30)).isoformat()
+    await module._drive_active_incidents()
+    module._prune_terminal_incidents()
+    assert list(module._incidents) == [incident.id]
+
+
+async def test_a_handover_given_up_at_retention_is_logged():
+    module = _worker(_HandoverCore(), _answers("first"))
+    module._incidents["INC-1"] = _failed("INC-1", updated_at="2026-01-01T00:00:00+00:00")
+    settled = _failed("INC-2", updated_at="2026-01-01T00:00:00+00:00")
+    del settled.metadata[HANDOVER_PENDING]
+    module._incidents["INC-2"] = settled
+    with capture_logs() as logs:
+        module._prune_terminal_incidents()
+    assert module._incidents == {}
+    (event,) = [e for e in logs if e["event"] == "respond_handover_abandoned"]
+    assert (event["incident_id"], event["roles"]) == ("INC-1", ["triage"])

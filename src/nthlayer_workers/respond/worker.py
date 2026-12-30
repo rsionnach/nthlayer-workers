@@ -44,9 +44,10 @@ from nthlayer_workers.respond.context_store import (
     incident_context_from_dict,
     incident_context_to_dict,
 )
-from nthlayer_workers.respond.coordinator import Coordinator
+from nthlayer_workers.respond.coordinator import HANDOVER_PENDING, Coordinator, mark_failed
 from nthlayer_workers.respond.types import (
     TERMINAL_STATES,
+    AgentRole,
     IncidentContext,
     IncidentState,
 )
@@ -369,14 +370,15 @@ class RespondModule:
         await self._feed.wait({CORRELATION_SNAPSHOT, APPROVAL})
 
     async def process_cycle(self) -> None:
-        """One cycle: detect new triggers → drive active incidents → create
-        the cases that waited for a first verdict → settle approvals →
-        resolve the cases of incidents that have resolved.
+        """One cycle: detect new triggers → drive active incidents → hand over
+        those that failed → create the cases that waited for a first verdict →
+        settle approvals → resolve the cases of incidents that have resolved.
 
         State is persisted by the runner via get_state() after this returns.
         """
         await self._ingest_triggers()
         await self._drive_active_incidents()
+        await self._hand_over_failed_incidents()
         await self._create_pending_cases()
         await self._settle_approvals()
         await self._resolve_cases_of_resolved_incidents()
@@ -391,11 +393,8 @@ class RespondModule:
         if self._coordinator is not None:
             return self._coordinator
 
-        if self._agents is None:
-            self._agents = self._build_agents()
-
         self._coordinator = Coordinator(
-            agents=self._agents,
+            agents=self._ensure_agents(),
             context_store=_NoopContextStore(),
             verdict_store=None,  # worker mode: agents submit via CoreAPIClient
             config=self.config,
@@ -403,6 +402,11 @@ class RespondModule:
             escalation_runner=None,     # P3-E.5
         )
         return self._coordinator
+
+    def _ensure_agents(self) -> dict:
+        if self._agents is None:
+            self._agents = self._build_agents()
+        return self._agents
 
     def _build_agents(self) -> dict:
         """Construct the agent stack with worker-mode (client-based) plumbing."""
@@ -413,7 +417,6 @@ class RespondModule:
         from nthlayer_workers.respond.agents.investigation import InvestigationAgent
         from nthlayer_workers.respond.agents.remediation import RemediationAgent
         from nthlayer_workers.respond.agents.triage import TriageAgent
-        from nthlayer_workers.respond.types import AgentRole
 
         agent_config = {
             "root_cause_threshold": self.config.root_cause_threshold,
@@ -488,9 +491,53 @@ class RespondModule:
                 # FAILED. This catch is for unexpected escapes (e.g. errors
                 # during coordinator construction). Mark FAILED so the
                 # incident doesn't get retried indefinitely.
-                context.state = IncidentState.FAILED
-                context.error = "unrecoverable: coordinator.run escape"
+                mark_failed(context, "unrecoverable: coordinator.run escape")
                 self._incidents[incident_id] = context
+
+    async def _hand_over_failed_incidents(self) -> None:
+        """Say in core which agents of each FAILED incident did not finish
+        [opensrm-g8eaa].
+
+        An agent that fails writes a degraded verdict, by which the Bench names
+        it and asks a person to take over. One cut off by the step timeout, or
+        by an error, wrote none, and the Bench would wait for it for ever. So
+        its degraded verdict is written here, from what the coordinator left in
+        ``metadata[HANDOVER_PENDING]``.
+
+        What core does not take is tried again next cycle, for as long as the
+        incident is kept: a core that is slow or down may be what failed the
+        step. The sweep stops there, since the next call would wait as long,
+        and that incident goes last, so that a verdict core refuses every time
+        does not hold back the other incidents.
+        """
+        for incident_id, context in list(self._incidents.items()):
+            if HANDOVER_PENDING not in context.metadata:
+                continue
+            if not await self._hand_over(context):
+                self._incidents[incident_id] = self._incidents.pop(incident_id)
+                return
+
+    async def _hand_over(self, context: IncidentContext) -> bool:
+        """Write the degraded verdict of each agent still pending. False at the
+        first that core did not take."""
+        pending = context.metadata[HANDOVER_PENDING]
+        while pending:
+            role = pending[0]
+            try:
+                agent = self._ensure_agents()[AgentRole(role)]
+                stored = await agent.hand_over(context, str(context.error))
+            except Exception:  # noqa: BLE001 - the client can raise a transport error
+                logger.exception("respond_handover_failed", incident_id=context.id, role=role)
+                return False
+            if not stored:
+                return False
+            pending.pop(0)
+            logger.warning(
+                "respond_agent_handed_over",
+                incident_id=context.id, role=role, reason=context.error,
+            )
+        del context.metadata[HANDOVER_PENDING]
+        return True
 
     # ------------------------------------------------------------------ #
     # Trigger ingestion                                                     #
@@ -752,17 +799,16 @@ class RespondModule:
         case itself, so it is logged and given up, and never holds the
         incidents behind it.
 
-        An incident that ended with no verdict at all has nothing to anchor
-        on: logged, and given up. That happens when core refused every write,
-        or when a step timeout (``step_timeout_seconds``) cancelled triage
-        before it wrote its degraded verdict.
+        A failed incident whose hand-over is pending waits for that verdict. One
+        that ended with no verdict at all has nothing to anchor on: logged, and
+        given up. That happens when core refused every write.
         """
         for context in list(self._incidents.values()):
             pending: _PendingCase | None = context.metadata.get(CASE_PENDING)
             if not pending:
                 continue
             if not context.verdict_chain:
-                if context.state in TERMINAL_STATES:
+                if context.state in TERMINAL_STATES and HANDOVER_PENDING not in context.metadata:
                     logger.warning(
                         "respond_case_create_abandoned_no_verdict",
                         incident_id=context.id,
@@ -1393,6 +1439,12 @@ class RespondModule:
         self._pruned_triggers = self._triggers_once_pruned(due)
         for incident_id, context in due.items():
             del self._incidents[incident_id]
+            if HANDOVER_PENDING in context.metadata:
+                # Core never took it: the Bench still waits for these agents.
+                logger.warning(
+                    "respond_handover_abandoned", incident_id=incident_id,
+                    roles=context.metadata[HANDOVER_PENDING],
+                )
             if (
                 context.state == IncidentState.RESOLVED
                 and not context.metadata.get(CASE_RESOLUTION)

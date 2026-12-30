@@ -128,7 +128,7 @@ async def test_emit_verdict_chains_parent(stub_agent, verdict_store, triggered_c
 
 
 async def test_degraded_verdict(stub_agent, verdict_store, triggered_context):
-    v = await stub_agent._degraded_verdict(triggered_context, "model timeout")
+    v, _ = await stub_agent._degraded_verdict(triggered_context, "model timeout")
     assert v.judgment.action == "escalate"
     assert v.judgment.confidence == 0.0
     assert "degraded" in v.judgment.tags

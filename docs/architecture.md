@@ -933,6 +933,9 @@ inverts cutoff semantics). YAML key path `workers.respond.*`.
   (idempotent under worker polling — resumption is P3-E.3).
 - Per-step `asyncio.wait_for(step_timeout_seconds)` →
   `IncidentState.FAILED` on timeout.
+- `mark_failed` is the one way to FAILED. It leaves the agents that did not
+  finish in `metadata["handover_pending"]`, for the worker to hand over
+  [opensrm-g8eaa].
 - `context.error` format convention `"<reason>: <details>"` (e.g.
   `"step_timeout: triage exceeded 90s"`,
   `"unrecoverable: <exc>"`).
@@ -981,7 +984,15 @@ consistent with core lineage, avoids dangling `parent_ids`).
 
 `worker.py` — P3-E.1 implemented. `RespondModule(WorkerModule)`:
 `process_cycle()` = `_ingest_triggers` → `_drive_active_incidents` →
-`_settle_approvals` → `_resolve_cases_of_resolved_incidents`.
+`_hand_over_failed_incidents` → `_create_pending_cases` →
+`_settle_approvals` → `_resolve_cases_of_resolved_incidents` →
+`_prune_terminal_incidents`.
+`_hand_over_failed_incidents` (opensrm-g8eaa) writes, for each agent in
+`metadata["handover_pending"]`, the degraded verdict it was cut off before
+writing (`AgentBase.hand_over`), since the Bench knows a failed agent only by
+that. It stops at the first one core does not take, tries again next cycle, and
+puts that incident last. It runs before `_create_pending_cases`, so a case
+without a breach verdict can anchor on it.
 `_settle_approvals` (opensrm-zcup) reads, for each AWAITING_APPROVAL
 incident, the decision under its remediation verdict (`approval.py`
 `read_decision`: `derived.reversed` → reject, an `approval` child with
