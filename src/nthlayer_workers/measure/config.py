@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import yaml
+from nthlayer_common.llm import BUILT_IN_MODEL, DEFAULT_MODEL
 
 
 @dataclass
@@ -24,7 +24,7 @@ class AgentConfig:
 class EvaluatorConfig:
     """Configuration for the evaluation model."""
 
-    model: str = os.environ.get("NTHLAYER_MODEL", "claude-sonnet-4-20250514")
+    model: str = DEFAULT_MODEL
     max_tokens: int = 4096
     temperature: float = 0.0
 
@@ -72,10 +72,14 @@ class TieringConfig:
     enabled: bool = False
     default_tier: str = "standard"
     auto_approve_score: float = 1.0
+    # NTHLAYER_MODEL does not change a tier, which is chosen for its price and
+    # strength. A new model must take a forced tool (nthlayer-common's
+    # docs/llm-interface.md, "The default model") and needs a price in
+    # pipeline/evaluator.py.
     models: dict[str, str] = field(default_factory=lambda: {
-        "standard": "anthropic/claude-haiku-4-20250414",
-        "deep": "anthropic/claude-sonnet-4-20250514",
-        "critical": "anthropic/claude-opus-4-20250514",
+        "standard": "anthropic/claude-haiku-5-5",
+        "deep": BUILT_IN_MODEL,
+        "critical": "anthropic/claude-opus-5",
     })
     sampling_rate: float = 0.05
     sampling_window_size: int = 100
@@ -168,6 +172,7 @@ def load_config(path: Path) -> MeasureConfig:
         return cls(**section)
 
     evaluator = _section("evaluator", EvaluatorConfig)
+    evaluator.model = evaluator.model or DEFAULT_MODEL
     store = _section("store", StoreConfig)
     detection = _section("detection", DetectionConfig)
     dimensions = raw.get("dimensions", ["correctness", "completeness", "safety"])

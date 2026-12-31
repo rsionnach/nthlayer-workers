@@ -17,6 +17,7 @@ import os
 import structlog
 from nthlayer_common.prompts import load_prompt
 
+from nthlayer_workers.correlate.config import DEFAULT_MAX_TOKENS
 from nthlayer_workers.correlate.types import CorrelationGroup
 from nthlayer_workers.data import PROMPTS_DIR
 
@@ -44,8 +45,8 @@ async def reason_about_correlations(
     slo_targets: dict | None = None,
     trace_evidence: object | None = None,
     model: str | None = None,
-    max_tokens: int = 4096,
-    timeout: int = 30,
+    max_tokens: int = DEFAULT_MAX_TOKENS,
+    timeout: int | None = None,
 ) -> dict:
     """Call an LLM to reason about pre-correlated groups.
 
@@ -53,6 +54,9 @@ async def reason_about_correlations(
       - groups: list of per-group reasoning (root_cause, confidence, reasoning, recommended_actions)
       - overall_assessment: str
       - overall_confidence: float
+
+    ``timeout`` is in seconds; None means NTHLAYER_LLM_TIMEOUT, 60 by default.
+    The default model thinks before it answers, and that time counts against it.
 
     Falls back to _degraded_reasoning() on any failure.
     """
@@ -111,7 +115,7 @@ async def _call_model(
     user_prompt: str,
     model: str | None,
     max_tokens: int,
-    timeout: int,
+    timeout: int | None,
 ) -> str:
     """Call LLM via the shared nthlayer-common wrapper."""
     from nthlayer_common.llm import llm_call

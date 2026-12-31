@@ -667,9 +667,12 @@ QualityScore`. `ModelEvaluator(model, max_tokens=4096, timeout=30.0)`:
 via `asyncio.to_thread` + `asyncio.wait_for(timeout+5s)`,
 `max_retries=3`. `DimensionScore(score [0-1], reasoning="")` +
 `EvaluationResult(dimensions, confidence=0.0)` Pydantic models for
-Instructor. `_compute_cost`: `_MODEL_PRICING` lookup dict
-(sonnet-4: 3.0/15.0, haiku-4: 0.80/4.0, opus-4: 15.0/75.0 per M
-tokens), None for unknown models. `_to_quality_score`: empty reasoning
+Instructor. `_compute_cost`: `_MODEL_PRICING` lookup dict, with or
+without the `anthropic/` prefix, None when the price is not known (an
+unlisted model, or a Haiku 5.5 prompt over 100,000 tokens). The
+default model is `nthlayer_common.llm.DEFAULT_MODEL`; the tier models are
+in `measure/config.py` [opensrm-s6f4m].
+`_to_quality_score`: empty reasoning
 strings excluded from `QualityScore.reasoning` dict. Prompt path:
 `PROMPTS_DIR / "evaluator.yaml"` (`nthlayer_workers/data.py`).
 
@@ -866,7 +869,8 @@ from `config.verdict_store_path`, opensrm-saun.1.2.1 removes
 `correlation_snapshot` ASSESSMENT to `SQLiteAssessmentStore` sharing
 verdict store db file; `--reasoning` / `--no-reasoning` mutually
 exclusive group (default reasoning=True); `--model` flag for
-reasoning model override; `--trace-backend choices=["tempo"]` +
+reasoning model override; `--max-tokens` (default 16000) for its reply
+cap, thinking included; `--trace-backend choices=["tempo"]` +
 `--tempo-endpoint` + `--trace-detail choices=["summary","full"]`;
 when `--trace-backend=tempo`, instantiates
 `TempoTraceBackend(endpoint, use_service_graphs=True)`;

@@ -128,7 +128,23 @@ workers:
     expiry_threshold_days: 7
 ```
 
-LLM models are resolved via `NTHLAYER_MODEL` (default `anthropic/claude-sonnet-4-20250514`).
+`nthlayer-workers serve` asks the model in `NTHLAYER_MODEL`, by default the one
+nthlayer-common names (`nthlayer_common.BUILT_IN_MODEL`, now
+`anthropic/claude-sonnet-5`). `nthlayer.yaml` has no key for it. The commands
+run by hand start from the same default, and each can name another:
+
+| Command (`python -m ...`) | File, given with `--config` | Key |
+|---|---|---|
+| `nthlayer_workers.respond` | `respond.yaml` | `agents.model` |
+| `nthlayer_workers.measure` | `measure.yaml` | `evaluator.model` |
+| `nthlayer_workers.correlate.cli serve` and `replay` | no default | `model.model` |
+
+`respond respond --model` wins over the file. `correlate correlate` reads no
+file, only `--model` and `--max-tokens` (default 16,000; lower it for a model
+with a small context window, or set `model.max_tokens` for `serve` and
+`replay`). `NTHLAYER_LLM_TIMEOUT` (seconds, default 60) limits
+each attempt at correlate's reasoning call, so one that is retried can take
+longer.
 
 ## Container image
 

@@ -85,7 +85,9 @@ dependencies = [
     # untyped metrics).
     # 6.7.0 (opensrm-iibu): iter_events(records=True) and its cursor_ahead
     # error, which the change-feed reader (change_feed.py) is built on.
-    "nthlayer-common[otel]>=6.7.0,<7.0.0",
+    # 6.7.1 (opensrm-s6f4m): BUILT_IN_MODEL, and llm_call reading the text of
+    # a model that thinks. 6.7.0's default model is retired.
+    "nthlayer-common[otel]>=6.7.1,<7.0.0",
     "httpx>=0.27",
     "pyyaml>=6.0",
     "structlog>=24.1.0",
