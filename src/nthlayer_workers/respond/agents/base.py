@@ -9,8 +9,11 @@ import re
 from abc import ABC, abstractmethod
 from typing import Any
 
+import httpx
 import structlog
+from nthlayer_common.api_client import APIResult
 from nthlayer_common.llm_structured import structured_call_with_usage
+from nthlayer_common.metrics import errors_total
 from nthlayer_common.telemetry import emit_llm_event
 from nthlayer_common.verdicts import Verdict, from_dict, to_dict
 from nthlayer_common.verdicts import create as verdict_create
@@ -305,8 +308,12 @@ class AgentBase(ABC):
         StoredVerdictUnreadable when core cannot be read: the step waits. Any
         other error, such as a verdict with no result, makes ``execute`` write
         a degraded verdict, so a person takes over."""
-        read = await self._client.get_verdict(verdict_id)
+        try:
+            read = await self._client.get_verdict(verdict_id)
+        except httpx.HTTPError as exc:  # as in submit_verdict_to_core
+            read = APIResult(ok=False, status_code=0, error=repr(exc))
         if not read.ok:
+            errors_total.labels(component="respond", error_type="verdict_read").inc()
             raise StoredVerdictUnreadable(f"{verdict_id}: {read.status_code} {read.error}")
         try:
             stored = read.data["metadata"]["custom"]["result"]
