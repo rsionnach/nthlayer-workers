@@ -1504,7 +1504,7 @@ opensrm-jmy.6.
     `leased`, because an older core answers `open` with an empty list. On
     such a core a case that changes hands between the two reads can still be
     missed (opensrm-si0p1). A failed read, an answer that is no list, or a
-    full page of that service's open cases, is "cannot tell".
+    full page (1000) of that service's open cases, is "cannot tell".
   - `retrospective_closure(...)` decides: `max_age` once the snapshot
     is `--retrospective-max-age-hours` old (default 24), whatever the
     incident's state; `quiet` once no open case anchors on the chain

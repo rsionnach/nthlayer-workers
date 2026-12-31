@@ -459,15 +459,18 @@ async def test_no_cases_is_no_open_case():
 async def test_a_full_page_of_open_cases_cannot_rule_one_out(state, knows_open):
     core = FakeCore()
     core.knows_open = knows_open
-    for n in range(100):
+    for n in range(999):
         core.put_case(f"case-{n}", f"vrd-other-{n}", state)
 
+    assert await has_open_case(core, _ANCHORS, "fraud-detect") is False
+
+    core.put_case("case-999", "vrd-other-999", state)
     assert await has_open_case(core, _ANCHORS, "fraud-detect") is None
 
 
 async def test_a_full_page_that_holds_the_anchoring_case_is_an_open_case():
     core = FakeCore()
-    for n in range(99):
+    for n in range(999):
         core.put_case(f"case-{n}", f"vrd-other-{n}", "pending")
     core.put_case("case-mine", "vrd-breach-1", "pending")
 
@@ -475,10 +478,10 @@ async def test_a_full_page_that_holds_the_anchoring_case_is_an_open_case():
 
 
 async def test_other_services_open_cases_do_not_fill_the_page():
-    """A fleet with a hundred open cases elsewhere: this service's page is
-    its own, so the answer is still known."""
+    """A fleet with a full page of open cases elsewhere: this service's page
+    is its own, so the answer is still known."""
     core = FakeCore()
-    for n in range(150):
+    for n in range(1000):
         core.put_case(f"case-{n}", f"vrd-other-{n}", "pending", service=f"svc-{n}")
 
     assert await has_open_case(core, _ANCHORS, "fraud-detect") is False

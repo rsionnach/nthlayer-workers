@@ -135,9 +135,9 @@ def _outcome_in_effect_id(verdict: dict) -> str | None:
 # LearnOutcomeModule — continuous verdict outcome resolution
 # ---------------------------------------------------------------------------
 
-# The most verdicts core returns for one query (nthlayer-core server.py
-# LIMIT_CAP). Asked for more, core answers with this many; it is also the size
-# of a page this sweep reads [opensrm-6imd].
+# The most rows core returns for one query (nthlayer-core server.py LIMIT_CAP).
+# Asked for more, core answers with this many; it is also the size of a page
+# of verdicts [opensrm-6imd] or of cases that learn reads.
 _PAGE_LIMIT = 1000
 # A page cut part way through an instant ends this far before it. Core compares
 # created_at as text, as its producer wrote it, and a stamp like 13:00:00.5+00:00
@@ -674,7 +674,6 @@ _OUTCOME_RESOLUTION = "outcome_resolution"
 # stays: a case whose lease is released or expires between those two reads is
 # in neither [opensrm-si0p1].
 _OPEN_CASE_FILTERS = ("open", "pending", "leased")
-_CASE_PAGE_LIMIT = 100
 
 
 
@@ -801,7 +800,7 @@ async def has_open_case(
     of the fleet's.
     """
     for state in _OPEN_CASE_FILTERS:
-        result = await client.get_cases(state=state, service=service, limit=_CASE_PAGE_LIMIT)
+        result = await client.get_cases(state=state, service=service, limit=_PAGE_LIMIT)
         if not result.ok:
             return None
         if not isinstance(result.data, list):
@@ -816,7 +815,7 @@ async def has_open_case(
         for case in result.data:
             if isinstance(case, dict) and case.get("underlying_verdict") in anchor_ids:
                 return True
-        if len(result.data) >= _CASE_PAGE_LIMIT:
+        if len(result.data) >= _PAGE_LIMIT:
             return None
     return False
 

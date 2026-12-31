@@ -179,7 +179,7 @@ class FakeCore(NoFeed):
                 or (state == "open" and self.knows_open and c["state"] != "resolved"))
             and (service is None or c["service"] == service)
         ]
-        return ok(cases[:limit])
+        return ok(cases[:min(limit, 1000)])  # core's LIMIT_CAP
 
     async def get_manifests(self):
         return ok(list(self.manifests))

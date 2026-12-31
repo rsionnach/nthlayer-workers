@@ -136,6 +136,8 @@ core too, but the first gap below stays.
   expired between the two was in neither, and the incident's one retrospective
   could be written while its case was open. It now asks for `state=open` first.
   When that finds nothing it still reads the two states, because an older core
-  answers `open` with an empty list.
+  answers `open` with an empty list. learn now reads up to 1,000 cases at a time, not
+  100. A full page still leaves the retrospective waiting, because the
+  incident's case may be beyond it.
 - **An answer about cases that is not a list** leaves the retrospective waiting,
   and learn logs `open_cases_unreadable`. Before, it counted as no open case.
