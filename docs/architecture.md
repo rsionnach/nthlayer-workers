@@ -1001,6 +1001,8 @@ client's retries on a core that never answers outlast the step. Next cycle
 on from the answer in it, without the model. A `REFUSED` verdict is dropped and
 the agent writes its degraded one; if that is refused too, `VerdictRefused` fails
 the incident and it is handed over.
+The drive stops at an incident that waits, and that incident goes last, so a core
+that hangs costs one step timeout a cycle, not one for each incident.
 Rejected: going on and sending the verdict late. It would then stand after later
 ones in `verdict_chain`, whose last entry `_settle_approval` takes for the
 proposal.

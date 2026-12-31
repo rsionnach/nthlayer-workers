@@ -698,12 +698,11 @@ class AgentBase(ABC):
         ``execute`` does. Only a worker with a client keeps a verdict, and it
         has no local store: the decision record and the Slack notification that
         need one have no place here."""
-        sent = await self._send(context, verdict)
-        if verdict.judgment.action == "escalate":  # degraded: no answer to go on from
-            self._require_in_core(verdict, sent)
-            return context
         try:
+            sent = await self._send(context, verdict)
             self._require_in_core(verdict, sent)
+            if verdict.judgment.action == "escalate":  # degraded: no answer to go on from
+                return context
             if sent is Submission.ALREADY_STORED:
                 result = await self._stored_result(verdict.id)
             else:

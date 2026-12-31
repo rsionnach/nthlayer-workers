@@ -17,6 +17,7 @@ from nthlayer_common.metrics import errors_total
 from structlog.testing import capture_logs
 
 from nthlayer_workers.respond.coordinator import HANDOVER_PENDING
+from nthlayer_workers.respond.safe_actions.registry import SafeAction, SafeActionRegistry
 from nthlayer_workers.respond.types import AgentRole, IncidentState
 from nthlayer_workers.respond.verdict_submission import STEP_VERDICTS, VerdictRefused
 from tests.respond.test_approval import _refused
@@ -534,25 +535,134 @@ async def test_a_damaged_kept_verdict_does_not_make_a_slow_agent_wait_for_core()
     assert _incident(module).state == IncidentState.FAILED
 
 
-async def test_an_incident_that_waits_does_not_hold_back_another():
-    core = _DroppingCore()
-    core.answers[("triage", "flag")] = _refused(503, "unavailable")
-    module = _worker(core, _answers("first"))
-    await module.process_cycle()
-    waiting = _incident(module)
-    core.answers = {}
-    real = core.submit_verdict
+def _breach(n: int) -> dict:
+    return {"id": f"vrd-breach-9{n}", "created_at": "2026-12-27T13:00:00+00:00",
+            "type": "quality_breach", "service": f"search-{n}",
+            "subject": {"type": "agent_output", "service": f"search-{n}", "summary": "b"},
+            "metadata": {"custom": {}}}
 
-    async def only_the_first(envelope):
-        if envelope["data"]["subject"]["ref"] == waiting.id:
+
+@pytest.mark.parametrize("reason", ["refused", "hangs"])
+async def test_an_incident_that_waits_goes_last_and_ends_the_drive(reason):
+    """One wait a cycle, however many incidents there are, and one that core
+    never takes does not hold back the others."""
+    core = _DroppingCore()
+    module = _impatient(_worker(core, _answers("first")))
+    ids = [await module._open_incident_from_breach(_breach(n)) for n in range(3)]
+    real, tried = core.submit_verdict, []
+
+    async def not_from_the_first(envelope):
+        incident = envelope["data"]["subject"]["ref"]
+        tried.append(incident)
+        if incident == ids[0]:
+            if reason == "hangs":
+                await asyncio.sleep(0.6)
             return _refused(503, "unavailable")
         return await real(envelope)
-    core.submit_verdict = only_the_first
-    other = await module._open_incident_from_breach(
-        {"id": "vrd-breach-9", "created_at": "2026-12-27T13:00:00+00:00",
-         "type": "quality_breach", "service": "search",
-         "subject": {"type": "agent_output", "service": "search", "summary": "b"},
-         "metadata": {"custom": {}}})
+    core.submit_verdict = not_from_the_first
+    await module._drive_active_incidents()
+    assert tried == [ids[0]]
+    assert list(module._incidents) == [ids[1], ids[2], ids[0]]
+    await module._drive_active_incidents()
+    assert [module._incidents[i].state for i in ids] == [
+        IncidentState.TRIAGING, IncidentState.AWAITING_APPROVAL, IncidentState.AWAITING_APPROVAL]
+
+
+async def test_an_incident_that_failed_does_not_end_the_drive():
+    core = _DroppingCore()
+    module = _slow(_worker(core, _answers("first")), TRIAGE)
+    for n in range(3):
+        await module._open_incident_from_breach(_breach(n))
+    await module._drive_active_incidents()
+    assert {i.state for i in module._incidents.values()} == {IncidentState.FAILED}
+
+
+@pytest.mark.parametrize("answer", [_refused(503, "unavailable"), HANGS], ids=["503", "hangs"])
+async def test_the_last_communication_waits_too_and_adds_its_updates_once(answer):
+    answers = _answers("first")
+    answers[REMEDIATION].update(
+        proposed_action=None, target=None, requires_human_approval=False)
+    core = _DroppingCore()
+    module = _impatient(_worker(core, answers))
+    real = core.submit_verdict
+
+    async def once_remediation_is_in(envelope):
+        if ("remediation", "flag") in core.held() and not core.back:
+            core.answers[("communication", "flag")] = answer
+        return await real(envelope)
+    core.back = False
+    core.submit_verdict = once_remediation_is_in
+    for _ in range(2):
+        await module.process_cycle()
+        incident = _incident(module)
+        assert incident.last_completed_step_index == 2
+        assert incident.state not in {IncidentState.RESOLVED, IncidentState.FAILED}
+        assert len(incident.communication.updates_sent) == 2
+    core.back, core.answers = True, {}
     await module.process_cycle()
-    assert module._incidents[other].state == IncidentState.AWAITING_APPROVAL
-    assert waiting.state == IncidentState.TRIAGING
+    incident = _incident(module)
+    assert incident.state == IncidentState.RESOLVED
+    assert len(incident.communication.updates_sent) == 4
+    assert len(core.verdicts) == len(incident.verdict_chain) == 5
+    assert _calls(module, COMMUNICATION) == 2
+
+
+@pytest.mark.parametrize("kept_first", [False, True])
+async def test_an_action_slower_than_its_step_is_run_once(kept_first):
+    """The time is the action's, not core's, so the step fails."""
+    ran = []
+
+    async def handler(target, _context, **_kwargs):
+        ran.append(target)
+        await asyncio.sleep(0.6)
+        return {"success": True}
+    registry = SafeActionRegistry()
+    registry.register(SafeAction(
+        name="restart_canary", description="d", target_type="service",
+        requires_approval=False, cooldown_seconds=0, handler=handler))
+    answers = _answers("first", action="restart_canary")
+    answers[REMEDIATION]["requires_human_approval"] = False
+    core = _DroppingCore()
+    module = _impatient(_worker(core, answers))
+    module._agents[REMEDIATION]._registry = registry
+    if kept_first:
+        core.answers[("remediation", "flag")] = _refused(503, "unavailable")
+        await module.process_cycle()
+        assert ran == []
+        core.answers = {}
+    for _ in range(3):
+        await module.process_cycle()
+    assert len(ran) == 1
+    assert _incident(module).state == IncidentState.FAILED
+
+
+@pytest.mark.parametrize("role", ROLES)
+async def test_an_unexpected_error_as_a_kept_verdict_is_sent_leaves_the_step_to_a_person(role):
+    core = _DroppingCore()
+    core.answers[(role.value, "flag")] = _refused(503, "unavailable")
+    module = _worker(core, _answers("first"))
+    await module.process_cycle()
+    core.answers[(role.value, "flag")] = RuntimeError("unexpected")
+    await module.process_cycle()
+    assert (role.value, "escalate") in core.held()
+    assert getattr(_incident(module), role.value) is None
+
+
+@pytest.mark.parametrize("damaged", [None, "text", [], 5], ids=str)
+async def test_kept_verdicts_saved_as_no_mapping_are_asked_for_again(damaged):
+    core = _DroppingCore()
+    core.answers[("investigation", "flag")] = _refused(503, "unavailable")
+    first = _worker(core, _answers("first"))
+    await first.process_cycle()
+    state = json.loads(json.dumps(await first.get_state()))
+    (saved,) = state["incidents"].values()
+    saved["metadata"][STEP_VERDICTS] = damaged
+    core.answers = {}
+    second = _worker(core, _answers("first"))
+    with capture_logs() as logs:
+        await second.restore_state(state)
+    assert [e["incident_id"] for e in logs if e["event"] == "respond_step_verdicts_unreadable"] == [
+        saved["id"]]
+    await second.process_cycle()
+    assert _incident(second).state == IncidentState.AWAITING_APPROVAL
+    assert sorted(core.held()) == sorted((r.value, "flag") for r in ROLES)
