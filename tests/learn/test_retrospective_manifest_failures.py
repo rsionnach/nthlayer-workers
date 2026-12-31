@@ -189,6 +189,7 @@ class TestCliSurfacesParseFailures:
         _cmd_retrospective(
             argparse.Namespace(
                 db=str(db_path),
+                core_url=None,
                 incident_verdict=incident_id,
                 specs_dir=specs_dir,
                 decision_store=None,
@@ -209,7 +210,9 @@ class TestCliSurfacesParseFailures:
 
         self._run_cli(db, incident_id, str(specs))
 
-        assert "Manifest parse failures" not in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "Manifest parse failures" not in out
+        assert "\n  Blast radius: " in out
 
 
 class TestCountCountsOnlyManifests:

@@ -483,7 +483,10 @@ def _add_dependency_recommendations(
             ),
             field="spec.dependencies[+]",
             current_value=None,
-            proposed_value={"name": svc, "type": "unknown"},
+            # v2 names a dependency by entity ref and has no ``type`` key
+            # (AUTHORING 7.5). The incident does not say what kind of thing
+            # this is, so it is proposed as a service.
+            proposed_value={"service": f"component:default/{svc}"},
             confidence=_ADD_DEPENDENCY_CONFIDENCE,
         ))
     return recs

@@ -6,7 +6,15 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+import structlog
 from nthlayer_common.manifest import SuffixCollision
+
+
+def log_to_stderr() -> None:
+    """Send structlog's lines to stderr; its default is stdout, where they would
+    land in the JSON or YAML a command prints. The stream is looked up for each
+    line, so it is the current ``sys.stderr``."""
+    structlog.configure(logger_factory=lambda *_args: structlog.PrintLogger(sys.stderr))
 
 
 def warn_parse_failures(parse_failures: int, specs_dir: str | Path) -> None:

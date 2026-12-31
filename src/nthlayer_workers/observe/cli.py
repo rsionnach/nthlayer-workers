@@ -1,4 +1,9 @@
-"""CLI entry point for nthlayer-observe."""
+"""The observe commands: ``python -m nthlayer_workers.observe``.
+
+They work on local SQLite files and Prometheus, never on core. ``serve`` and
+``nthlayer-workers gate`` took over several of them (``REPLACED_BY``); those
+still work, and say what replaced them [opensrm-dhd5, opensrm-8e06].
+"""
 
 from __future__ import annotations
 
@@ -13,10 +18,25 @@ from nthlayer_common.errors import main_with_error_handling
 from nthlayer_common.telemetry import init_telemetry
 
 from nthlayer_workers import TELEMETRY_SERVICE_NAME
-from nthlayer_workers.cli_output import warn_parse_failures, warn_suffix_collisions
+from nthlayer_workers.cli_output import (
+    log_to_stderr,
+    warn_parse_failures,
+    warn_suffix_collisions,
+)
 
 _log = logging.getLogger(__name__)
 
+# What does a command's job against core. Nothing does for `dependencies`:
+# serve records how many services a failure would reach, not which.
+REPLACED_BY = {
+    "collect": "`nthlayer-workers serve` (observe.collect)",
+    "drift": "`nthlayer-workers serve` (observe.drift)",
+    "blast-radius": "`nthlayer-workers serve` (observe.topology)",
+    "portfolio": "`nthlayer-workers serve` (observe.collect)",
+    "check-deploy": "`nthlayer-workers gate`, which exits 0 on a warning where this exits 1",
+}
+# Commands that answer from the local store, which serve does not write.
+_READS_STORE = ("portfolio", "scorecard", "check-deploy", "explain")
 
 
 def _add_decision_store_args(parser: argparse.ArgumentParser) -> None:
@@ -610,10 +630,20 @@ def _cmd_verify_records(args: argparse.Namespace) -> int:
     return 2
 
 
+def _print_notes(args: argparse.Namespace) -> None:
+    """Say on stderr what replaced the command, and what its store is not."""
+    if args.command in REPLACED_BY:
+        print(f"note: {args.command} is replaced by {REPLACED_BY[args.command]}", file=sys.stderr)
+    if args.command in _READS_STORE:
+        print(f"note: reading {args.store}, a file serve does not write", file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="nthlayer-observe",
+        prog="python -m nthlayer_workers.observe",
         description="Deterministic runtime infrastructure — reads live system state, produces structured assessments.",
+        epilog="These commands do not use core. Replaced, and kept for scripts that call them: "
+        + "; ".join(f"{command} by {new}" for command, new in REPLACED_BY.items()) + ".",
     )
     subparsers = parser.add_subparsers(dest="command")
     subparsers.required = True
@@ -748,6 +778,8 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     init_telemetry(TELEMETRY_SERVICE_NAME)
+    log_to_stderr()
+    _print_notes(args)
 
     dispatch = {
         "collect": _cmd_collect,

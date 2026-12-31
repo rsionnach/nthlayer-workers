@@ -38,7 +38,7 @@ _PENDING = "pending"
 # an outcome_resolution verdict with no ``outcome`` key (POST
 # /verdicts/{id}/outcome), so it would otherwise read as pending and an expiry
 # would resolve the resolution [opensrm-eel4].
-_RESOLUTION_RECORD_TYPES = frozenset({"outcome_resolution"})
+RESOLUTION_RECORD_TYPES = frozenset({"outcome_resolution"})
 
 
 def _raw_outcome_status(verdict: dict) -> Any:
@@ -90,7 +90,7 @@ def _override_signal_id(verdict_id: str) -> str:
     return f"cal-override-{verdict_id}"
 
 
-def _outcome_status(verdict: dict) -> Any:
+def outcome_status(verdict: dict) -> Any:
     """The verdict's outcome status, with a missing one read as pending.
 
     This is how core reads it (``Store.update_verdict_outcome`` coalesces an
@@ -331,9 +331,9 @@ class LearnOutcomeModule:
                     stopped_at = verdict
                     break
                 continue
-            if verdict.get("type") in _RESOLUTION_RECORD_TYPES:
+            if verdict.get("type") in RESOLUTION_RECORD_TYPES:
                 continue
-            if _outcome_status(verdict) != _PENDING:
+            if outcome_status(verdict) != _PENDING:
                 if _is_reversed(verdict):
                     step = await self._guarded_override_signal(
                         verdict_id, verdict=verdict, signalled=signalled
@@ -500,7 +500,7 @@ class LearnOutcomeModule:
         if any(isinstance(d, dict) and _names_as_outcome_of(d, verdict_id) for d in found):
             return _Lineage.RESOLVED, None
 
-        overridden = next((d for d in found if _outcome_status(d) == "overridden"), None)
+        overridden = next((d for d in found if outcome_status(d) == "overridden"), None)
         if overridden is not None:
             return _Lineage.SIGNAL, {
                 "outcome_status": "overridden",

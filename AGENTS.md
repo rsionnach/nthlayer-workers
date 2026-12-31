@@ -52,12 +52,16 @@ nthlayer-workers gate \
   --core-url http://localhost:8000 [--max-evidence-age 180] [--allow-missing-evidence]
 # Exit codes: 0=APPROVED/WARNING, 1=could not evaluate, 2=BLOCKED.
 
-# Per-module CLIs still exist for the legacy paths:
-nthlayer-observe --help
-nthlayer-measure --help
-nthlayer-correlate --help
-nthlayer-respond --help
-nthlayer-learn --help
+# How verdicts and incidents turned out, read from core:
+nthlayer-learn accuracy --producer <system> --core-url http://localhost:8000
+nthlayer-learn retrospective --incident-verdict <id> --core-url http://localhost:8000
+nthlayer-learn recommendations --incident <id>
+
+# The older per-module commands have no console script:
+python -m nthlayer_workers.observe --help
+python -m nthlayer_workers.measure --help
+python -m nthlayer_workers.correlate.cli --help
+python -m nthlayer_workers.respond --help
 ```
 
 Ecosystem testing conventions: [../nthlayer/docs/testing.md](../nthlayer/docs/testing.md).

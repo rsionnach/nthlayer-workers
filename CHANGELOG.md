@@ -6,6 +6,21 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [9.2.0](https://github.com/rsionnach/nthlayer-workers/compare/v9.1.3...v9.2.0) (2026-12-31)
+
+
+### Features
+
+* nthlayer-learn answers from core (opensrm-8e06) ([6cc97ee](https://github.com/rsionnach/nthlayer-workers/commit/6cc97ee8983e9885f05eddbef8d76a862d5cd176))
+
+
+### Bug Fixes
+
+* a recommended dependency loads on a v2 manifest (opensrm-tct0) ([aedcfd7](https://github.com/rsionnach/nthlayer-workers/commit/aedcfd750e38f9b02215c15afc2eed35a4d8c980))
+* do not write v1-only fields to a v2 manifest (opensrm-setfk) ([eb0996a](https://github.com/rsionnach/nthlayer-workers/commit/eb0996a98397e42bd0c04c6e03259eb3841e7632))
+* drift advice names a command that exists (opensrm-dhd5) ([6172fb8](https://github.com/rsionnach/nthlayer-workers/commit/6172fb88e495a0f5fc17b2b6acfc43f61b926574))
+* the observe commands say what replaced them (opensrm-dhd5) ([a8140e8](https://github.com/rsionnach/nthlayer-workers/commit/a8140e8dbca87b8e1e32bb0664505556a68aa764))
+
 ## [9.1.3](https://github.com/rsionnach/nthlayer-workers/compare/v9.1.2...v9.1.3) (2026-12-31)
 
 

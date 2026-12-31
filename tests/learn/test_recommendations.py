@@ -403,7 +403,7 @@ class TestAddDependencyRecommendation:
         rec = adds[0]
         assert rec.service == "svc-A"
         assert rec.field == "spec.dependencies[+]"
-        assert rec.proposed_value == {"name": "svc-Y", "type": "unknown"}
+        assert rec.proposed_value == {"service": "component:default/svc-Y"}
         assert rec.current_value is None
         assert rec.confidence == 0.5
 
@@ -426,8 +426,8 @@ class TestAddDependencyRecommendation:
         result = analyze_incident(retro, "INC-ADD-4")
         adds = [r for r in result.recommendations if r.type == "add_dependency"]
         assert len(adds) == 3
-        proposed_names = sorted(r.proposed_value["name"] for r in adds)
-        assert proposed_names == ["X", "Y", "Z"]
+        proposed_names = sorted(r.proposed_value["service"] for r in adds)
+        assert proposed_names == [f"component:default/{n}" for n in "XYZ"]
         # Each rec should carry a distinct id so the operator-facing artefact
         # doesn't collapse them into a single line.
         assert len({r.id for r in adds}) == 3
@@ -443,7 +443,7 @@ class TestAddDependencyRecommendation:
         result = analyze_incident(retro, "INC-ADD-5")
         adds = [r for r in result.recommendations if r.type == "add_dependency"]
         assert len(adds) == 1
-        assert adds[0].proposed_value["name"] == "svc-Y"
+        assert adds[0].proposed_value["service"] == "component:default/svc-Y"
 
     def test_missing_trigger_service_yields_no_recs(self):
         """No trigger_service AND empty blast_radius → no recs (nothing to anchor on)."""
@@ -468,8 +468,8 @@ class TestAddDependencyRecommendation:
         result = analyze_incident(retro, "INC-ADD-7")
         adds = [r for r in result.recommendations if r.type == "add_dependency"]
         # All blast minus trigger → svc-B + svc-C
-        names = sorted(r.proposed_value["name"] for r in adds)
-        assert names == ["svc-B", "svc-C"]
+        names = sorted(r.proposed_value["service"] for r in adds)
+        assert names == ["component:default/svc-B", "component:default/svc-C"]
 
     def test_rec_rationale_mentions_incident_id_and_services(self):
         retro = self._retro_for_add_dependency(
@@ -515,7 +515,7 @@ class TestAddDependencyRecommendation:
         )
         recs = _add_dependency_recommendations(incident_custom, "INC-DUP")
         assert len(recs) == 1
-        assert recs[0].proposed_value == {"name": "svc-Y", "type": "unknown"}
+        assert recs[0].proposed_value == {"service": "component:default/svc-Y"}
 
     def test_analyze_incident_aggregates_add_dependency_with_others(self):
         """A retrospective that drives BOTH tighten_slo and add_dependency
