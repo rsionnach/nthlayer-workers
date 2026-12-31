@@ -147,3 +147,19 @@ There is nothing to do.
 - **`python -m nthlayer_workers.observe` says what replaced each command**
   (opensrm-dhd5), on stderr. No command or exit code changed.
 - **Logs of both go to stderr**, so stdout holds only what the command prints.
+
+### 9.2.1: an open case is not missed
+
+**Upgrade core to 5.8.0 or later to get it.** These workers run with an older
+core too, but the first gap below stays.
+
+- **learn asks core for open cases in one read** (opensrm-si0p1). It read the
+  pending cases and then the leased ones, so a case whose lease was released or
+  expired between the two was in neither, and the incident's one retrospective
+  could be written while its case was open. It now asks for `state=open` first.
+  When that finds nothing it still reads the two states, because an older core
+  answers `open` with an empty list. learn now reads up to 1,000 cases at a
+  time, not 100. A full page still leaves the retrospective waiting, because the
+  incident's case may be beyond it.
+- **An answer about cases that is not a list** leaves the retrospective waiting,
+  and learn logs `open_cases_unreadable`. Before, it counted as no open case.

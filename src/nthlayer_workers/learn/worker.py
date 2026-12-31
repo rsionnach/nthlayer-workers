@@ -135,9 +135,9 @@ def _outcome_in_effect_id(verdict: dict) -> str | None:
 # LearnOutcomeModule — continuous verdict outcome resolution
 # ---------------------------------------------------------------------------
 
-# The most verdicts core returns for one query (nthlayer-core server.py
-# LIMIT_CAP). Asked for more, core answers with this many; it is also the size
-# of a page this sweep reads [opensrm-6imd].
+# The most rows core returns for one query (nthlayer-core server.py LIMIT_CAP).
+# Asked for more, core answers with this many; it is also the size of a page
+# of verdicts [opensrm-6imd] or of cases that learn reads.
 _PAGE_LIMIT = 1000
 # A page cut part way through an instant ends this far before it. Core compares
 # created_at as text, as its producer wrote it, and a stamp like 13:00:00.5+00:00
@@ -667,10 +667,13 @@ class LearnOutcomeModule:
 # The verdict type core gives the child it creates when an outcome is
 # resolved (POST /verdicts/{id}/outcome): id ``out-<id>``, parent_ids [<id>].
 _OUTCOME_RESOLUTION = "outcome_resolution"
-# The two of core's case states that are not "resolved". Cases are asked
-# for by state, so a resolved one is never among those returned.
-_OPEN_CASE_STATES = ("pending", "leased")
-_CASE_PAGE_LIMIT = 100
+# The ``state`` filters core is asked for, in turn, to find an open case.
+# ``open`` (core 5.8.0) is every case not resolved, in one read. An older core
+# answers it with an empty list, which cannot be told from a true one, so
+# ``pending`` and ``leased`` are always read after it. On such a core one gap
+# stays: a case whose lease is released or expires between those two reads is
+# in neither [opensrm-si0p1].
+_OPEN_CASE_FILTERS = ("open", "pending", "leased")
 
 
 
@@ -790,20 +793,29 @@ async def has_open_case(
     """Whether core holds an unresolved case for *service* whose underlying
     verdict is one of *anchor_ids*; None when that cannot be told.
 
-    It cannot be told when a read fails, or when a page of the service's
-    open cases comes back full, since the anchoring case may be beyond it.
+    It cannot be told when a read fails or answers with no list, or when a
+    page of the service's open cases comes back full, since the anchoring
+    case may be beyond it.
     Reading one service's cases keeps that page from filling with the rest
     of the fleet's.
     """
-    for state in _OPEN_CASE_STATES:
-        result = await client.get_cases(state=state, service=service, limit=_CASE_PAGE_LIMIT)
+    for state in _OPEN_CASE_FILTERS:
+        result = await client.get_cases(state=state, service=service, limit=_PAGE_LIMIT)
         if not result.ok:
             return None
-        cases = result.data if isinstance(result.data, list) else []
-        for case in cases:
+        if not isinstance(result.data, list):
+            # The client logs a failed request; to it this one succeeded.
+            logger.warning(
+                "open_cases_unreadable",
+                service=service,
+                state=state,
+                status_code=result.status_code,
+            )
+            return None
+        for case in result.data:
             if isinstance(case, dict) and case.get("underlying_verdict") in anchor_ids:
                 return True
-        if len(cases) >= _CASE_PAGE_LIMIT:
+        if len(result.data) >= _PAGE_LIMIT:
             return None
     return False
 

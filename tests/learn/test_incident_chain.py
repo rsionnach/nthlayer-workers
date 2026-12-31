@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 import structlog
+from nthlayer_common.api_client import APIResult
 
 from nthlayer_workers.learn.worker import (
     CLOSED_BY_MAX_AGE,
@@ -26,7 +27,7 @@ from nthlayer_workers.learn.worker import (
 )
 from nthlayer_workers.respond.config import RespondConfig
 from nthlayer_workers.respond.worker_helpers import open_from_snapshot
-from tests.learn.core_fake import FakeCore, failed
+from tests.learn.core_fake import FakeCore, failed, ok
 
 NOW = datetime.now(UTC)
 
@@ -358,61 +359,197 @@ async def test_newest_created_at_is_the_last_decision_not_an_outcome():
 _ANCHORS = frozenset({"vrd-breach-1", "vrd-x"})
 
 
+@pytest.mark.parametrize("knows_open", [True, False], ids=["core-5.8", "older-core"])
 @pytest.mark.parametrize(
     ("state", "underlying", "expected"),
     [
         ("pending", "vrd-breach-1", True),
         ("leased", "vrd-breach-1", True),
+        ("pending", "vrd-x", True),
         # Not among the cases core returns for an open state.
         ("resolved", "vrd-breach-1", False),
         ("pending", "vrd-someone-elses", False),
     ],
 )
-async def test_an_unresolved_case_on_the_chain_is_an_open_case(state, underlying, expected):
+async def test_an_unresolved_case_on_the_chain_is_an_open_case(
+    state, underlying, expected, knows_open
+):
     core = FakeCore()
+    core.knows_open = knows_open
     core.put_case("case-INC-1", underlying, state)
 
     assert await has_open_case(core, _ANCHORS, "fraud-detect") is expected
+
+
+@pytest.mark.parametrize(("before", "after"), [("leased", "pending"), ("pending", "leased")])
+async def test_a_case_that_changes_hands_after_the_first_request_is_still_open(before, after):
+    """As when a lease is released, expires or is taken between two reads.
+    Answering False here writes the incident's one retrospective while its
+    case is open [opensrm-si0p1]."""
+    core = FakeCore()
+    core.put_case("case-INC-1", "vrd-breach-1", before)
+    real, asked = core.get_cases, []
+
+    async def get_cases(**filters):
+        asked.append(filters["state"])
+        result = await real(**filters)
+        core.cases["case-INC-1"]["state"] = after
+        return result
+
+    core.get_cases = get_cases
+
+    assert await has_open_case(core, _ANCHORS, "fraud-detect") is True
+    assert asked == ["open"]
+
+
+async def test_a_case_in_a_state_learn_does_not_know_is_open():
+    """Core counts every state but resolved as open."""
+    core = FakeCore()
+    core.put_case("case-INC-1", "vrd-breach-1", "escalated")
+
+    assert await has_open_case(core, _ANCHORS, "fraud-detect") is True
+
+
+@pytest.mark.parametrize("body", [None, []])
+@pytest.mark.parametrize("failing", ["open", "pending", "leased"])
+async def test_a_failed_case_read_cannot_rule_one_out(failing, body):
+    """Whichever read fails, and whatever it carries. The client logs it."""
+    core = FakeCore()
+    real = core.get_cases
+
+    async def get_cases(**filters):
+        if filters["state"] != failing:
+            return await real(**filters)
+        return APIResult(ok=False, status_code=503, data=body)
+
+    core.get_cases = get_cases
+
+    with structlog.testing.capture_logs() as logs:
+        assert await has_open_case(core, _ANCHORS, "fraud-detect") is None
+    assert logs == []
+
+
+@pytest.mark.parametrize(("service", "status", "body"), [
+    ("fraud-detect", 200, None),
+    ("fraud-detect", 200, {}),
+    ("fraud-detect", 200, {"error": "x"}),
+    ("payment-api", 200, "[]"),
+    # The client takes any 2xx as an answer; this one has no body.
+    ("payment-api", 204, None),
+])
+@pytest.mark.parametrize("state", ["open", "pending", "leased"])
+async def test_an_answer_that_is_not_a_list_cannot_rule_one_out(state, service, status, body):
+    """The retrospective waits on it, for as long as a day, so it is logged."""
+    core = FakeCore()
+    real = core.get_cases
+
+    async def get_cases(**filters):
+        if filters["state"] != state:
+            return await real(**filters)
+        return APIResult(ok=True, status_code=status, data=body)
+
+    core.get_cases = get_cases
+
+    with structlog.testing.capture_logs() as logs:
+        assert await has_open_case(core, _ANCHORS, service) is None
+    assert logs == [{
+        "event": "open_cases_unreadable", "log_level": "warning",
+        "service": service, "state": state, "status_code": status,
+    }]
 
 
 async def test_no_cases_is_no_open_case():
     assert await has_open_case(FakeCore(), _ANCHORS, "fraud-detect") is False
 
 
-async def test_a_failed_case_read_cannot_rule_one_out():
+@pytest.mark.parametrize("service", ["fraud-detect", "payment-api"])
+@pytest.mark.parametrize("others", [0, 1])
+async def test_every_filter_is_read_in_turn_before_the_answer_is_no(service, others):
+    """Even after ``open`` found other cases. Pending comes before leased, so
+    that an older core still shows a case leased between the two."""
     core = FakeCore()
-    core.fail.add("get_cases")
+    for n in range(others):
+        core.put_case(f"case-{n}", f"vrd-other-{n}", "pending", service=service)
+    real, asked = core.get_cases, []
 
+    async def get_cases(**filters):
+        asked.append((filters["state"], filters["service"]))
+        return await real(**filters)
+
+    core.get_cases = get_cases
+
+    assert await has_open_case(core, _ANCHORS, service) is False
+    assert asked == [("open", service), ("pending", service), ("leased", service)]
+
+
+@pytest.mark.parametrize("state", ["pending", "leased"])
+@pytest.mark.parametrize("knows_open", [True, False], ids=["core-5.8", "older-core"])
+async def test_a_full_page_of_open_cases_cannot_rule_one_out(state, knows_open):
+    core = FakeCore()
+    core.knows_open = knows_open
+    for n in range(999):
+        core.put_case(f"case-{n}", f"vrd-other-{n}", state)
+
+    assert await has_open_case(core, _ANCHORS, "fraud-detect") is False
+
+    core.put_case("case-999", "vrd-other-999", state)
     assert await has_open_case(core, _ANCHORS, "fraud-detect") is None
 
 
-async def test_a_full_page_of_open_cases_cannot_rule_one_out():
+@pytest.mark.parametrize(("held", "expected"), [(499, False), (500, None)])
+async def test_pending_and_leased_cases_fill_one_page_together(held, expected):
     core = FakeCore()
-    for n in range(100):
-        core.put_case(f"case-{n}", f"vrd-other-{n}", "pending")
+    for n in range(500):
+        core.put_case(f"waiting-{n}", f"vrd-other-{n}", "pending")
+    for n in range(held):
+        core.put_case(f"held-{n}", f"vrd-another-{n}", "leased")
 
-    assert await has_open_case(core, _ANCHORS, "fraud-detect") is None
+    assert await has_open_case(core, _ANCHORS, "fraud-detect") is expected
 
 
 async def test_a_full_page_that_holds_the_anchoring_case_is_an_open_case():
+    """Found by the first read, though it is the last of the page."""
     core = FakeCore()
-    for n in range(99):
+    for n in range(999):
         core.put_case(f"case-{n}", f"vrd-other-{n}", "pending")
     core.put_case("case-mine", "vrd-breach-1", "pending")
+    real, asked = core.get_cases, []
+
+    async def get_cases(**filters):
+        asked.append(filters["state"])
+        return await real(**filters)
+
+    core.get_cases = get_cases
+
+    assert await has_open_case(core, _ANCHORS, "fraud-detect") is True
+    assert asked == ["open"]
+
+
+async def test_a_row_that_is_not_a_case_does_not_hide_the_one_after_it():
+    core = FakeCore()
+
+    async def get_cases(**_filters):
+        return ok(["case-0", None, 7, {}, {"underlying_verdict": "vrd-breach-1"}])
+
+    core.get_cases = get_cases
 
     assert await has_open_case(core, _ANCHORS, "fraud-detect") is True
 
 
-async def test_other_services_open_cases_do_not_fill_the_page():
-    """A fleet with a hundred open cases elsewhere: this service's page is
-    its own, so the answer is still known."""
+@pytest.mark.parametrize("state", ["pending", "leased"])
+@pytest.mark.parametrize("knows_open", [True, False], ids=["core-5.8", "older-core"])
+async def test_other_services_open_cases_are_not_this_ones(state, knows_open):
+    """A fleet with a full page of open cases elsewhere, one of them on the
+    chain: this service's page is its own, so the answer is still known."""
     core = FakeCore()
-    for n in range(150):
-        core.put_case(f"case-{n}", f"vrd-other-{n}", "pending", service=f"svc-{n}")
+    core.knows_open = knows_open
+    core.put_case("case-elsewhere", "vrd-breach-1", state, service="payment-api")
+    for n in range(1000):
+        core.put_case(f"case-{n}", f"vrd-other-{n}", state, service=f"svc-{n}")
 
     assert await has_open_case(core, _ANCHORS, "fraud-detect") is False
 
-    core.put_case("case-mine", "vrd-breach-1", "pending", service="fraud-detect")
+    core.put_case("case-mine", "vrd-breach-1", state, service="fraud-detect")
     assert await has_open_case(core, _ANCHORS, "fraud-detect") is True
 
 
