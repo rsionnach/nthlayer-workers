@@ -33,7 +33,7 @@ from nthlayer_workers.learn.worker import (
     LearnOutcomeModule,
     LearnRetrospectiveModule,
     _build_chain_timeline,
-    _outcome_status,
+    outcome_status,
 )
 from nthlayer_workers.measure.worker import MeasureModule
 from tests.learn.core_fake import core_read
@@ -191,11 +191,11 @@ _NO_STATUS_SHAPES = [case.values[0] for case in _NO_STATUS]
 class TestOutcomeStatusReader:
     @pytest.mark.parametrize("extra", _NO_STATUS)
     def test_missing_status_reads_as_pending(self, extra):
-        assert _outcome_status({"id": "v", **extra}) == "pending"
+        assert outcome_status({"id": "v", **extra}) == "pending"
 
     @pytest.mark.parametrize("status", ["pending", "confirmed", "overridden", "partial", "expired"])
     def test_written_status_is_returned(self, status):
-        assert _outcome_status({"id": "v", "outcome": {"status": status}}) == status
+        assert outcome_status({"id": "v", "outcome": {"status": status}}) == status
 
     @pytest.mark.parametrize("extra", _NO_STATUS)
     async def test_missing_status_enters_resolution(self, extra):

@@ -11,7 +11,7 @@ class TestCLI:
             main(["--help"])
         assert exc_info.value.code == 0
         captured = capsys.readouterr()
-        assert "nthlayer-observe" in captured.out
+        assert "nthlayer_workers.observe" in captured.out
         assert "collect" in captured.out
 
     def test_no_args_exits_error(self):
