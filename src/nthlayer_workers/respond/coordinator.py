@@ -26,7 +26,6 @@ from nthlayer_workers.respond.types import (
 from nthlayer_workers.respond.verdict_submission import (
     STEP_VERDICTS,
     StepMustWait,
-    StoredVerdictUnreadable,
     VerdictRefused,
 )
 
@@ -446,13 +445,8 @@ class Coordinator:
         self, context: IncidentContext, role: AgentRole, unfinished: list[AgentRole]
     ) -> None:
         """Run one agent, and take it off ``unfinished`` once core holds its
-        verdict, normal or degraded. For one that raised it does not, but
-        for StoredVerdictUnreadable."""
-        try:
-            await self._agents[role].execute(context)
-        except StoredVerdictUnreadable:
-            unfinished.remove(role)  # core holds its verdict
-            raise
+        verdict, normal or degraded, and the agent has gone on from it."""
+        await self._agents[role].execute(context)
         unfinished.remove(role)
 
     async def _run_serial_step(
