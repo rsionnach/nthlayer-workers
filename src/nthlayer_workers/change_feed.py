@@ -473,8 +473,11 @@ class ChangeFeed:
         else:
             result = await _ask(lambda: self._client.get_assessments(
                 kind=record_type.name, limit=limit))
-        if not result.ok or not isinstance(result.data, list | None):
+        if not result.ok:
             return None, result
+        if not isinstance(result.data, list | None):
+            # A proxy's page, say.
+            return None, APIResult(ok=False, status_code=result.status_code, error="not_a_list")
         return [record for record in result.data or [] if isinstance(record, dict)], result
 
     def _take(self, record_type: RecordType | None, record: Any, seq: int | None,
@@ -519,7 +522,8 @@ class ChangeFeed:
             self._log.info("feed_list_recovered", type=str(record_type), was=known.list_error)
         else:
             self._log.warning("feed_list_failed", type=str(record_type),
-                              status_code=failed.status_code, error=failed.error)
+                              status_code=failed.status_code, error=failed.error,
+                              detail=failed.detail)
         known.list_error = error
 
 

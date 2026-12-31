@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta, timezone
 
 import httpx
 import pytest
-from nthlayer_common.api_client import CoreAPIClient, CoreAPIError
+from nthlayer_common.api_client import APIResult, CoreAPIClient, CoreAPIError
 from structlog.testing import capture_logs
 
 from nthlayer_workers import change_feed
@@ -1558,7 +1558,8 @@ async def test_each_event_whole(core, clock, monkeypatch):
     assert seen == {
         "feed_not_served": {"status_code": 404, "error": "http_404", "detail": None, **warning},
         "feed_list_failed": {
-            "type": breach, "status_code": 500, "error": "Internal Server Error", **warning},
+            "type": breach, "status_code": 500, "error": "Internal Server Error",
+            "detail": None, **warning},
         "feed_list_shortened": {"type": breach, "limit": FIRST_LIST_LIMIT, **warning},
         "feed_list_recovered": {"type": breach, "was": "500 Internal Server Error", **info},
         "feed_followed": {"after": 1, **info},
@@ -1572,6 +1573,37 @@ async def test_each_event_whole(core, clock, monkeypatch):
         "feed_cursor_given_up": {"after": 7, **warning},
         "feed_cursor_ahead": {"after": 7, "last_seq": 0, **warning},
     }
+
+
+@pytest.mark.parametrize("answer, said, was", [
+    # What the client makes of a core that is down.
+    (APIResult(ok=False, status_code=0, error="connection_failed", detail={"message": "refused"}),
+     {"status_code": 0, "error": "connection_failed", "detail": {"message": "refused"}},
+     "0 connection_failed"),
+    # What it makes of a 200 with JSON that core does not send, from a proxy.
+    (APIResult(ok=True, status_code=200, data={"status": "ok"}),
+     {"status_code": 200, "error": "not_a_list", "detail": None}, "200 not_a_list"),
+])
+async def test_a_failed_list_says_what_came_instead(core, clock, answer, said, was):
+    client = core.client()
+    lists = client.get_verdicts
+    feed = ChangeFeed(client, TYPES, module="respond")
+
+    async def instead(**kwargs):
+        return answer
+
+    client.get_verdicts = instead
+    with capture_logs() as logs:
+        await _ids(feed)
+        client.get_verdicts = lists
+        clock.now += RESYNC_SECONDS
+        await _ids(feed)
+    failed, recovered = ([e for e in logs if e["event"] == name]
+                         for name in ("feed_list_failed", "feed_list_recovered"))
+    about = {"type": str(QUALITY_BREACH), "module": "respond"}
+    assert failed == [{"event": "feed_list_failed", "log_level": "warning", **about, **said}]
+    assert recovered == [
+        {"event": "feed_list_recovered", "log_level": "info", **about, "was": was}]
 
 
 async def test_a_cursor_ahead_that_cannot_be_confirmed_is_kept(core):
