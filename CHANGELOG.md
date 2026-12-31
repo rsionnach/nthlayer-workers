@@ -6,6 +6,15 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [9.1.3](https://github.com/rsionnach/nthlayer-workers/compare/v9.1.2...v9.1.3) (2026-12-31)
+
+
+### Bug Fixes
+
+* an incident waits for a core that never answers (opensrm-nn18m) ([5496e50](https://github.com/rsionnach/nthlayer-workers/commit/5496e505d9aff76388fb231112c0e1e5e3c23abb))
+* one bad snapshot no longer stops retrospectives (opensrm-gvuvo) ([f2e639c](https://github.com/rsionnach/nthlayer-workers/commit/f2e639c07f0f8015f75e8baccd460339d9426902))
+* respond keeps a verdict core did not take (opensrm-nn18m) ([754dbd4](https://github.com/rsionnach/nthlayer-workers/commit/754dbd44ef038f30922301802f93a2cff17fabc8))
+
 ## [9.1.2](https://github.com/rsionnach/nthlayer-workers/compare/v9.1.1...v9.1.2) (2026-12-30)
 
 
