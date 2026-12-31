@@ -6,6 +6,7 @@ import json
 from unittest.mock import patch
 
 import pytest
+from nthlayer_common.llm import LLMResponse
 
 from nthlayer_workers.correlate.reasoning import (
     _build_system_prompt,
@@ -270,6 +271,17 @@ class TestReasonAboutCorrelations:
         assert result["overall_confidence"] == 0.87
         assert len(result["groups"]) == 1
         assert result["groups"][0]["root_cause"] is not None
+
+    @pytest.mark.asyncio
+    async def test_the_time_limit_is_the_operators_unless_the_caller_sets_one(self):
+        # None is llm_call's "use NTHLAYER_LLM_TIMEOUT".
+        reply = LLMResponse(text=MOCK_MODEL_RESPONSE, model="m", provider="p")
+        with patch("nthlayer_common.llm.llm_call", return_value=reply) as call:
+            result = await reason_about_correlations([_make_group()], SAMPLE_DEP_GRAPH)
+            await reason_about_correlations([_make_group()], SAMPLE_DEP_GRAPH, timeout=5)
+        assert result["degraded"] is False
+        assert [c.kwargs["timeout"] for c in call.call_args_list] == [None, 5]
+        assert call.call_args.kwargs["max_tokens"] == 4096
 
     @pytest.mark.asyncio
     async def test_empty_groups_returns_degraded(self):
