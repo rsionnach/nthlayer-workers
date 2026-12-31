@@ -392,8 +392,8 @@ class DriftAnalyzer:
         if pattern == DriftPattern.STEP_CHANGE_DOWN:
             return (
                 "Investigate immediate cause of step change. Check recent deployments, "
-                "configuration changes, or dependency issues. Run `nthlayer-observe verify` "
-                "to check metric coverage."
+                "configuration changes, or dependency issues. Run "
+                "`python -m nthlayer_workers.observe verify` to check metric coverage."
             )
 
         if pattern == DriftPattern.VOLATILE:
@@ -412,6 +412,8 @@ class DriftAnalyzer:
                 "High confidence in trend - proactive investigation recommended."
             )
 
-        recommendations.append("Run `nthlayer-observe verify` to check metric coverage.")
+        recommendations.append(
+            "Run `python -m nthlayer_workers.observe verify` to check metric coverage."
+        )
 
         return " ".join(recommendations)

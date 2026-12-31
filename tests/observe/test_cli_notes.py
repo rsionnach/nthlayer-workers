@@ -8,6 +8,8 @@ import structlog
 
 from nthlayer_workers.cli import SERVE_MODULES
 from nthlayer_workers.observe import cli
+from nthlayer_workers.observe.drift.analyzer import DriftAnalyzer
+from nthlayer_workers.observe.drift.models import DriftMetrics, DriftPattern, DriftSeverity
 
 SERVICE = ("--service", "svc")
 PROMETHEUS = ("--prometheus-url", "http://127.0.0.1:9")
@@ -65,6 +67,16 @@ def test_usage_shows_a_command_that_exists(capsys):
     text = "".join(out.split())  # argparse wraps, inside words with a hyphen too
     assert all(f"{command}by{new}".replace(" ", "") in text
                for command, new in cli.REPLACED_BY.items())
+
+
+@pytest.mark.parametrize("pattern", [DriftPattern.STEP_CHANGE_DOWN, DriftPattern.GRADUAL_DECLINE])
+def test_drift_recommends_a_command_that_exists(pattern):
+    metrics = DriftMetrics(
+        slope_per_day=-0.001, slope_per_week=-0.007, r_squared=0.9, current_budget=0.5,
+        budget_at_window_start=0.7, variance=0.0, data_points=100)
+    advice = DriftAnalyzer(prometheus_url="http://127.0.0.1:9")._generate_recommendation(
+        pattern, DriftSeverity.CRITICAL, metrics)
+    assert "Run `python -m nthlayer_workers.observe verify` to check metric coverage." in advice
 
 
 def test_json_output_holds_no_log_lines(capsys, monkeypatch):
