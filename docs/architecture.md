@@ -1305,7 +1305,10 @@ retrospective, since learn stores no SLO evaluations or classified root causes
 in one [opensrm-8e06]. Logs go to stderr (`cli_output.log_to_stderr`), so stdout
 holds only what the command prints. On a v2 manifest, `--apply-to` skips a
 recommendation for `spec.slos` or `spec.deployment`, which v2 does not have,
-and says what to do instead. Imports re-pointed to
+and says what to do instead; it also skips a dependency common's v2 parser
+would not load, whether the plan holds it or the manifest already does. A plan
+made from core is named by the incident's snapshot, so its recommendation ids
+and PR branch are the same whichever id was asked for. Imports re-pointed to
 `nthlayer_common.verdicts.{serialise, sqlite_store, store}` (was
 `nthlayer_learn.*`; silently broken until opensrm-jmy.2 RM.7 fallout
 fix).

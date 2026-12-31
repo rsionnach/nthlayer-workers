@@ -175,26 +175,67 @@ def test_a_dependency_is_written_in_the_manifests_own_shape(api_version, propose
     assert dependency_in_manifest_shape({"apiVersion": api_version}, rec).proposed_value == written
 
 
+# What common's v2 parser says of each (parser/v2.py _parse_dependencies).
+NOT_V2 = [
+    ({"name": "svc", "type": "database"}, "Dependency missing 'service' field"),
+    ({"name": "svc"}, "Dependency missing 'service' field"),
+    ({"service": "svc"}, "Invalid Backstage entity reference: 'svc'"),
+    ({"service": "component:default/svc", "type": "unknown"}, "v2 has no 'type' key"),
+    ({"service": "component:default/svc", "expected_availability": "high"}, "expected_availability"),
+    ("svc", "it is not a mapping: 'svc'"),
+]
+
+
+@pytest.mark.parametrize("entry, why", NOT_V2)
+def test_an_entry_that_would_stop_the_manifest_loading_is_not_written(tmp_path, entry, why):
+    """A plan can be edited, by hand or with --interactive's m key."""
+    path = _specs(tmp_path)
+    plan = _plan("svc")
+    plan = replace(plan, recommendations=[replace(plan.recommendations[0], proposed_value=entry)])
+    result = apply_recommendations(plan, tmp_path)
+    [skipped] = result.skipped
+    assert (result.applied, result.exit_code) == ([], 2)
+    assert skipped.outcome is OutcomeKind.TARGET_PATH_MISSING
+    assert skipped.detail.startswith("v2 does not load the dependency: ")
+    assert why in skipped.detail
+    assert path.read_text() == V2
+
+
 @pytest.mark.parametrize("entry", [
-    {"name": "svc", "type": "database"},
-    {"name": "svc"},
-    {"name": "svc", "type": "unknown", "fallback": {"type": "cache"}},
+    {"service": "resource:shop/svc"},
+    {"service": "component:svc", "expected_availability": 0.99, "fallback": {"type": "cache"}},
 ])
-def test_a_v1_entry_learn_did_not_write_is_not_guessed_at(entry):
-    """v2 has no key for a type, so the entity's kind would be a guess."""
-    rec = replace(_plan("svc").recommendations[0], proposed_value=entry)
-    reason = reason_not_in_v2({"apiVersion": "opensrm.nthlayer.io/v2"}, rec)
-    assert reason == ("the dependency is in the v1 shape: write it by hand as "
-                      "`service: <kind>:<namespace>/<name>`, with the keys v2 defines")
+def test_an_edited_entry_that_loads_is_written_as_it_is(tmp_path, entry):
+    path = _specs(tmp_path)
+    plan = _plan("svc")
+    plan = replace(plan, recommendations=[replace(plan.recommendations[0], proposed_value=entry)])
+    assert apply_recommendations(plan, tmp_path).exit_code == 0
+    assert _dependencies(path) == ["svc"]
+    assert yaml.safe_load(path.read_text())["spec"]["dependencies"] == [entry]
+
+
+def test_an_entry_an_older_learn_left_in_a_v2_manifest_is_reported(tmp_path):
+    """It stops the manifest loading, so "already applied" would hide it."""
+    path = tmp_path / "payments-api.yaml"
+    broken = V2 + "  dependencies:\n    - service: component:ledger\n    - {name: svc, type: unknown}\n"
+    path.write_text(broken)
+    result = apply_recommendations(_plan("svc"), tmp_path)
+    [skipped] = result.skipped
+    assert (skipped.outcome, result.exit_code) == (OutcomeKind.TARGET_PATH_MISSING, 2)
+    assert skipped.detail == ("the manifest already has this dependency, and does not load: "
+                              "Dependency missing 'service' field")
+    assert path.read_text() == broken
+
+
+def test_another_broken_entry_does_not_stop_a_dependency(tmp_path):
+    path = tmp_path / "payments-api.yaml"
+    path.write_text(V2 + "  dependencies:\n    - {name: other, type: unknown}\n")
+    assert apply_recommendations(_plan("svc"), tmp_path).exit_code == 0
+
+
+def test_a_v1_manifest_takes_an_entry_v2_would_not():
+    rec = replace(_plan("svc").recommendations[0], proposed_value={"name": "svc", "type": "database"})
     assert reason_not_in_v2({"apiVersion": "srm/v1"}, rec) is None
-    other = replace(rec, type="add_deploy_gate")
-    assert reason_not_in_v2({"apiVersion": "opensrm.nthlayer.io/v2"}, other) is None
-
-
-@pytest.mark.parametrize("entry", [V1_ENTRY, V2_REF, {"service": "resource:shop/svc", "name": "svc"}, "svc"])
-def test_an_entry_v2_can_hold_or_learn_wrote_is_not_refused(entry):
-    rec = replace(_plan("svc").recommendations[0], proposed_value=entry)
-    assert reason_not_in_v2({"apiVersion": "opensrm.nthlayer.io/v2"}, rec) is None
 
 
 def test_only_a_dependency_is_reshaped():

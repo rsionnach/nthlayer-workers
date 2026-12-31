@@ -11,6 +11,7 @@ import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from nthlayer_common.telemetry import init_telemetry
 from nthlayer_common.verdicts.serialise import to_dict
@@ -70,10 +71,24 @@ def _parse_window(window: str) -> timedelta:
     return timedelta(seconds=value * _DURATION_UNITS[unit])
 
 
+def _core_url(value: str) -> str:
+    """An address the client can use. An empty one, as from an unset shell
+    variable, must not read as "not given": the command would answer from the
+    file instead."""
+    try:
+        url = urlsplit(value)
+        valid = url.scheme in ("http", "https") and bool(url.hostname) and url.port != 0
+    except ValueError:  # a port over 65535, or half an IPv6 address
+        valid = False
+    if not valid:
+        raise argparse.ArgumentTypeError(f"{value!r} is not an address like {DEFAULT_CORE_URL}")
+    return value
+
+
 def _add_source_args(parser: argparse.ArgumentParser) -> None:
     """Where a command reads verdicts from: core, or a SQLite file."""
     source = parser.add_mutually_exclusive_group()
-    source.add_argument("--core-url", default=None,
+    source.add_argument("--core-url", type=_core_url, default=None,
                         help="Read from the core at this URL, where serve writes")
     source.add_argument("--db", default=None,
                         help=f"Read this SQLite file instead (default: {DEFAULT_DB}). "
@@ -111,7 +126,7 @@ def _ask_core(core_url: str, question: Callable[[CoreAPIClient], Awaitable[Any]]
         return asyncio.run(ask())
     except CoreReadError as exc:
         raise SystemExit(f"error: {exc} (core: {core_url})") from None
-    except (httpx.HTTPError, httpx.InvalidURL) as exc:  # e.g. a URL with no http://
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
         raise SystemExit(f"error: could not read core at {core_url}: {exc}") from None
 
 
@@ -317,7 +332,7 @@ def _add_recommendations_subcommand(subparsers) -> None:
     input_group.add_argument("--from", dest="from_path",
                               help="Read a saved plan.yaml as input")
 
-    p.add_argument("--core-url", default=None,
+    p.add_argument("--core-url", type=_core_url, default=None,
                     help=f"Core to read --incident from (default: {DEFAULT_CORE_URL})")
 
     # Outputs (orthogonal, optional). With none, the plan is printed.
@@ -496,8 +511,12 @@ def _build_plan_from_incident(incident_id: str, core_url: str) -> SpecRecommenda
     """The plan for the retrospective learn wrote for the incident."""
     from nthlayer_workers.learn.core_reads import plan_input
 
-    found = plan_input(_find_retrospective(core_url, incident_id))
-    plan = analyze_incident(found, incident_id)
+    retrospective = _find_retrospective(core_url, incident_id)
+    found = plan_input(retrospective)
+    snapshot_id = retrospective["id"].removeprefix("retro-")
+    # Named by its snapshot, so one incident gives one plan, with one set of
+    # recommendation ids and one PR branch, whichever of its ids was asked for.
+    plan = analyze_incident(found, snapshot_id)
     if not plan.recommendations:
         print(f"note: {incident_id} gives no recommendations", file=sys.stderr)
     elif "declared_dependencies_by_service" not in found["incident_custom"]:

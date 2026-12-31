@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml as pyyaml  # lightweight read for the discovery walk only
+from nthlayer_common.manifest.parser.v2 import OpenSRMV2ParseError, parse_opensrm_v2
 
 from nthlayer_workers.learn._yaml import (
     LIST_APPEND_SIGIL,
@@ -172,9 +173,10 @@ def apply_recommendations(
         if manifest_path not in doc_cache:
             doc_cache[manifest_path] = yaml.load(manifest_path.read_text())
         doc = doc_cache[manifest_path]
+        rec = dependency_in_manifest_shape(doc, rec)
         reason = reason_not_in_v2(doc, rec)
         if reason is not None:
-            # The path is missing from the format, not only from this file.
+            # Reported as a missing path: v2 has no place for what the plan holds.
             result.skipped.append(RecOutcome(
                 id=rec.id,
                 service=rec.service,
@@ -183,7 +185,6 @@ def apply_recommendations(
                 detail=reason,
             ))
             continue
-        rec = dependency_in_manifest_shape(doc, rec)
 
         # Classify. The ``[+]`` sigil on rec.field is part of the
         # recommendation semantics (list-append); it is not part of the
@@ -264,19 +265,40 @@ _NOT_IN_V2 = {
 
 
 def reason_not_in_v2(doc: Any, rec: Recommendation) -> str | None:
-    """Why ``rec`` cannot be written to ``doc``, or None when it can be tried.
-    ``doc`` is v2, and ``rec`` has a field v2 does not define, or a dependency
-    in the v1 shape that says more than learn ever wrote there."""
+    """Why ``rec`` cannot go into ``doc``, a v2 manifest, or None when it can
+    be tried: v2 has no such field, or would not load a dependency in it."""
     if not isinstance(doc, dict) or doc.get("apiVersion") != _V2:
         return None
-    entry = rec.proposed_value
-    if (rec.type == "add_dependency" and isinstance(entry, dict)
-            and "name" in entry and "service" not in entry and entry != _v1_entry(entry["name"])):
-        return (
-            "the dependency is in the v1 shape: write it by hand as "
-            "`service: <kind>:<namespace>/<name>`, with the keys v2 defines"
-        )
-    return _NOT_IN_V2.get(".".join((rec.field or "").split(".")[:2]))
+    no_field = _NOT_IN_V2.get(".".join((rec.field or "").split(".")[:2]))
+    if no_field is not None or rec.type != "add_dependency":
+        return no_field
+    refused = _dependency_error(rec.proposed_value)
+    if refused is not None:
+        return f"v2 does not load the dependency: {refused}"
+    declared = resolve_path(doc, "spec.dependencies")
+    for entry in declared if isinstance(declared, list) else []:
+        # E.g. one learn itself wrote in the v1 shape, before opensrm-tct0.
+        if entry_name(entry) == entry_name(rec.proposed_value):
+            refused = _dependency_error(entry)
+            if refused is not None:
+                return f"the manifest already has this dependency, and does not load: {refused}"
+    return None
+
+
+def _dependency_error(entry: Any) -> str | None:
+    """What stops a v2 manifest that declares ``entry`` from loading."""
+    if not isinstance(entry, dict):
+        return f"it is not a mapping: {entry!r}"
+    try:
+        parse_opensrm_v2({
+            "apiVersion": _V2, "kind": "ServiceManifest", "metadata": {"name": "any"},
+            "spec": {"owner": {"group": "group:default/any"},
+                     "service": {"name": "any", "type": "api"},
+                     "dependencies": [entry]},
+        })
+    except (OpenSRMV2ParseError, ValueError) as exc:
+        return str(exc)
+    return None
 
 
 def _v1_entry(name: Any) -> dict[str, Any]:

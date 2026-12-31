@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import socket
+import threading
 from datetime import UTC, datetime, timedelta
+from functools import partial
 
 import pytest
 import structlog
@@ -17,7 +20,7 @@ from nthlayer_common.verdicts.core import create, resolve
 from nthlayer_common.verdicts.sqlite_store import SQLiteVerdictStore
 
 from nthlayer_workers.learn import core_reads
-from nthlayer_workers.learn.cli import main
+from nthlayer_workers.learn.cli import _core_url, main
 from nthlayer_workers.learn.worker import LearnRetrospectiveModule
 from nthlayer_workers.respond.config import RespondConfig
 from nthlayer_workers.respond.worker import _case_id
@@ -174,14 +177,16 @@ def test_every_page_is_read_once(capsys, core, monkeypatch, held, same_instant):
     assert listed(capsys, core, "--limit", "0") == [f"v{i}" for i in reversed(range(held))]
 
 
-def test_more_verdicts_in_one_instant_than_a_page_is_an_error(capsys, core, monkeypatch):
+@pytest.mark.parametrize("held", [3, 4])
+def test_a_page_of_verdicts_in_one_instant_is_an_error(capsys, core, monkeypatch, held):
+    """Three could be all of them, but core's answer would be the same for more."""
     monkeypatch.setattr(core_reads, "PAGE_LIMIT", 3)
-    for i in range(4):
+    for i in range(held):
         verdict(core, f"v{i}", 60)
     code, out, err = run(capsys, "accuracy", "--producer", "nthlayer-respond", "--core-url", core.url)
     assert (code, out) == (1, "")
-    assert err == (f"error: more than 3 verdicts share the time {at(60)}: "
-                   f"core cannot serve the ones before them (core: {core.url})")
+    assert err == (f"error: 3 or more verdicts share the time {at(60)}: "
+                   f"core cannot serve any others there, or older ones (core: {core.url})")
 
 
 # -- accuracy ----------------------------------------------------------------
@@ -390,15 +395,35 @@ def test_options_for_building_one_do_not_apply_to_core(capsys, core, flag):
 
 
 def test_the_plan_for_an_incident_is_printed(capsys, core):
-    incident_id = incident(core)
-    code, out, err = run(capsys, "recommendations", "--incident", incident_id, "--core-url", core.url)
+    incident(core)
+    code, out, err = run(capsys, "recommendations", "--incident", "snap-1", "--core-url", core.url)
     assert (code, err) == (0, "")
     plan = yaml.safe_load(out)
-    assert plan["metadata"]["incident"] == incident_id
+    assert plan["metadata"]["incident"] == "snap-1"
     # ledger is declared, and fraud-detect is the service itself.
     assert [(r["service"], r["type"], r["proposed_value"])
             for r in plan["recommendations"]] == [
         ("fraud-detect", "add_dependency", {"service": "component:default/payments"})]
+
+
+def test_an_incident_has_one_plan_whichever_id_is_asked_for(capsys, core):
+    """--include picks by recommendation id, and --pr's branch has the incident's."""
+    incident_id = incident(core)
+    refs = ["snap-1", "retro-snap-1", "breach-1", incident_id, f"case-{incident_id}"]
+    plans = [yaml.safe_load(run(capsys, "recommendations", "--incident", ref,
+                                "--core-url", core.url)[1]) for ref in refs]
+    for plan in plans:
+        plan["metadata"].pop("generated_at", None)
+    assert plans == [plans[0]] * len(refs)
+
+
+def test_an_incident_whose_service_has_a_slash_says_why_it_cannot_be_read(capsys, core):
+    """Correlate puts the service in the snapshot's id as it is, and common's
+    client sends no request for such an id."""
+    incident_id = incident(core, sid="csn-team/pay-1", written=False)
+    assert shown(capsys, core, incident_id) == (
+        1, "", "error: retro-csn-team/pay-1 cannot be read: core has no address for an id with "
+        f"a '/', which this one has from its service's name (core: {core.url})")
 
 
 def test_a_plan_written_to_a_file_is_not_printed_too(capsys, core, tmp_path):
@@ -442,7 +467,7 @@ def test_an_incident_that_gives_none_says_so(capsys, core, blast):
 def test_an_incident_is_read_from_the_local_core_by_default(monkeypatch):
     asked = []
     monkeypatch.setattr("nthlayer_workers.learn.cli._find_retrospective",
-                        lambda url, ref: asked.append((url, ref)) or {"data": {}})
+                        lambda url, ref: asked.append((url, ref)) or {"id": "retro-s", "data": {}})
     main(["recommendations", "--incident", "INC-1"])
     assert asked == [("http://localhost:8000", "INC-1")]
 
@@ -481,16 +506,58 @@ def test_a_core_that_does_not_answer_is_an_error(capsys, core, path, argv, what,
 
 
 def test_a_core_that_is_not_there_is_an_error(capsys, monkeypatch):
-    monkeypatch.setattr(CoreAPIClient, "max_retries", 0)
-    monkeypatch.setattr(CoreAPIClient, "initial_backoff", 0.0)
+    monkeypatch.setattr("nthlayer_common.api_client.CoreAPIClient", partial(CoreAPIClient, max_retries=0))
     url = "http://127.0.0.1:9"
     assert run(capsys, "list", "--core-url", url)[2] == (
         f"error: could not read verdicts from core: connection_failed (core: {url})")
 
 
-@pytest.mark.parametrize("url", ["localhost:8000", "core", "http://[::1"])
-def test_an_address_that_is_no_url_is_an_error(capsys, url):
+@pytest.mark.parametrize("argv", [
+    ("list",), ("accuracy", "--producer", "p"), ("retrospective", "--incident-verdict", "v"),
+    ("recommendations", "--incident", "v")])
+@pytest.mark.parametrize("url", [
+    "", " ", "localhost:8000", "core", "ftp://core", "http://", "http://[::1",
+    "http://core:99999", "http://core:0", "http://core:port"])
+def test_an_address_that_is_no_url_is_refused(capsys, monkeypatch, tmp_path, argv, url):
+    """An empty one too, as from an unset variable: no command falls back to
+    the file, or to the local core."""
+    monkeypatch.chdir(tmp_path)
+    code, out, err = run(capsys, *argv, "--core-url", url)
+    assert (code, out) == (2, "")
+    assert err.endswith(
+        f"error: argument --core-url: {url!r} is not an address like http://localhost:8000\n")
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("url", ["https://core", "http://10.0.0.1:8000/nthlayer/", "http://[::1]:8000"])
+def test_an_address_is_used_as_given(url):
+    assert _core_url(url) == url
+
+
+def test_an_address_only_the_client_refuses_is_an_error(capsys):
+    url = "http://core/\x7f"
     code, out, err = run(capsys, "list", "--core-url", url)
+    assert (code, out) == (1, "")
+    assert err.startswith(f"error: could not read core at {url}: ")
+
+
+def test_an_address_that_does_not_speak_http_is_an_error(capsys):
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        def greet() -> None:
+            while True:
+                try:
+                    peer, _ = server.accept()
+                except OSError:
+                    return
+                with peer:
+                    peer.recv(65536)
+                    peer.sendall(b"SSH-2.0-OpenSSH_9.9\r\n")
+        thread = threading.Thread(target=greet, daemon=True)
+        thread.start()
+        url = f"http://127.0.0.1:{server.getsockname()[1]}"
+        code, out, err = run(capsys, "list", "--core-url", url)
+        server.shutdown(socket.SHUT_RDWR)
+        thread.join()
     assert (code, out) == (1, "")
     assert err.startswith(f"error: could not read core at {url}: ")
 

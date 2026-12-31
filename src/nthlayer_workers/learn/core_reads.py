@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Any
 
-from nthlayer_common.api_client import APIResult, CoreAPIClient
+from nthlayer_common.api_client import INVALID_ASSESSMENT_ID, APIResult, CoreAPIClient
 from nthlayer_common.verdicts.models import AccuracyReport
 
 from nthlayer_workers.learn.worker import (
@@ -94,8 +94,8 @@ async def read_verdicts(
         before = page[-1]["created_at"]
         if not new:
             raise CoreReadError(
-                f"more than {PAGE_LIMIT} verdicts share the time {before}: "
-                "core cannot serve the ones before them"
+                f"{PAGE_LIMIT} or more verdicts share the time {before}: "
+                "core cannot serve any others there, or older ones"
             )
         previous = {v["id"] for v in page}
 
@@ -201,6 +201,11 @@ async def _snapshots_naming(client: CoreAPIClient, *, ids: list[str], breach: st
 
 async def _assessment(client: CoreAPIClient, assessment_id: str) -> dict | None:
     result = await client.get_assessment(assessment_id)
+    if result.error == INVALID_ASSESSMENT_ID:
+        raise CoreReadError(
+            f"{assessment_id} cannot be read: core has no address for an id with a '/', "
+            "which this one has from its service's name"
+        )
     if result.status_code == 404 and result.error != "not_found":
         raise CoreReadError("this core cannot serve one assessment: it needs 5.7.0 or later")
     return _record(result, "the retrospective")
