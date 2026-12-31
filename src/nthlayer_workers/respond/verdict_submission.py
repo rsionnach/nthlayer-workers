@@ -2,8 +2,8 @@
 
 Wraps a Verdict dataclass in a CloudEvents v1.0 envelope and submits it to
 core via CoreAPIClient. A submission failure is logged, metered and returned,
-never raised. The agent then keeps the verdict with its incident, which waits
-until core has it [opensrm-nn18m].
+never raised. An agent's verdict that core could not take stays with its
+incident, which waits until core has it [opensrm-nn18m].
 """
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from enum import Enum
 
 import httpx
 import structlog
-from nthlayer_common.api_client import CoreAPIClient
+from nthlayer_common.api_client import APIResult, CoreAPIClient
 from nthlayer_common.cloudevents import wrap_verdict
 from nthlayer_common.metrics import errors_total
 from nthlayer_common.verdicts import Verdict, to_dict
@@ -88,10 +88,7 @@ async def submit_verdict_to_core(
     try:
         result = await client.submit_verdict(envelope)
     except httpx.HTTPError as exc:  # the client answers for some, not a dropped connection
-        logger.warning("respond_verdict_submit_failed", verdict_id=verdict.id,
-                       status_code=None, error=repr(exc))
-        errors_total.labels(component="respond", error_type="verdict_submit").inc()
-        return Submission.FAILED
+        result = APIResult(ok=False, status_code=0, error=repr(exc))
     if result.error == "duplicate":
         logger.warning("respond_verdict_already_stored", verdict_id=verdict.id)
         return Submission.ALREADY_STORED
@@ -101,6 +98,7 @@ async def submit_verdict_to_core(
             verdict_id=verdict.id,
             status_code=result.status_code,
             error=result.error,
+            detail=result.detail,
         )
         errors_total.labels(component="respond", error_type="verdict_submit").inc()
         return Submission.REFUSED if result.status_code in _REFUSALS else Submission.FAILED

@@ -12,6 +12,7 @@ import json
 
 import httpx
 import pytest
+from nthlayer_common.api_client import APIResult
 from nthlayer_common.metrics import errors_total
 from structlog.testing import capture_logs
 
@@ -31,6 +32,11 @@ WAITING_IN = {TRIAGE: IncidentState.TRIAGING, INVESTIGATION: IncidentState.INVES
               REMEDIATION: IncidentState.REMEDIATING}
 
 
+# Core takes the connection and never answers. The client gives up only after
+# its retries, later than a step may take (nthlayer-common ``_request``).
+HANGS = object()
+
+
 class _DroppingCore(_SharedCore):
     """A core that gives ``answers[(agent, action)]`` to that verdict, for as
     long as it is set: a refusal, or an exception the client raises."""
@@ -45,6 +51,9 @@ class _DroppingCore(_SharedCore):
         key = (verdict["subject"]["type"], verdict["judgment"]["action"])
         self.sent.append((*key, verdict["id"]))
         answer = self.answers.get(key)
+        if answer is HANGS:
+            await asyncio.sleep(0.6)
+            return _refused(0, "connection_failed")
         if isinstance(answer, Exception):
             raise answer
         return answer or await super().submit_verdict(envelope)
@@ -222,12 +231,15 @@ async def test_what_follows_an_answer_follows_a_kept_one_too():
 @pytest.mark.parametrize("status", [400, 413, 422])
 async def test_a_verdict_core_refuses_becomes_a_degraded_one(role, status):
     core = _DroppingCore()
-    core.answers[(role.value, "flag")] = _refused(status, "verdict_invalid")
+    core.answers[(role.value, "flag")] = APIResult(
+        ok=False, status_code=status, error="verdict_invalid", detail={"field": "x"})
     module = _worker(core, _answers("first"))
     counted = _submit_errors()
     with capture_logs() as logs:
         await module.process_cycle()
     assert _submit_errors() == counted + 1
+    (refused,) = [e for e in logs if e["event"] == "respond_verdict_submit_failed"]
+    assert refused["detail"] == {"field": "x"}
     (failed,) = [e for e in logs if e["event"] == "agent_execute_failed"]
     assert failed["role"] == role.value
     assert isinstance(failed["exc_info"], VerdictRefused)
@@ -412,13 +424,87 @@ async def test_a_kept_verdict_another_worker_stored_is_read_back():
     assert len([1 for role, _ in core.held() if role == "triage"]) == 1
 
 
+def _impatient(module):
+    module.config.step_timeout_seconds = 0.2
+    return module
+
+
+@pytest.mark.parametrize("action", ["flag", "escalate"])
+@pytest.mark.parametrize("role", ROLES)
+async def test_a_core_that_never_answers_is_waited_for(role, action):
+    """The step runs out of time on core, not on an agent."""
+    core = _DroppingCore()
+    core.answers[(role.value, action)] = HANGS
+    module = _impatient(_worker(core, _answers("first")))
+    if action == "escalate":
+        _failing(module, role)
+    for _ in range(2):
+        with capture_logs() as logs:
+            await module.process_cycle()
+        incident = _incident(module)
+        assert (incident.state, incident.error) == (WAITING_IN[role], None)
+        assert HANDOVER_PENDING not in incident.metadata
+        assert list(incident.metadata[UNSENT_VERDICTS]) == [role.value]
+        (waits,) = [e for e in logs if e["event"] == "step_waits_for_core"]
+        assert (waits["incident"], waits["reason"]) == (incident.id, "TimeoutError")
+    core.answers = {}
+    await module.process_cycle()
+    assert _calls(module, role) == 1
+    assert core.held().count((role.value, action)) == 1
+    assert UNSENT_VERDICTS not in _incident(module).metadata
+    updates = _incident(module).communication
+    assert updates is None or len(updates.updates_sent) in (0, 2)
+
+
+async def test_a_step_waits_for_core_while_one_kept_verdict_of_two_hangs():
+    core = _DroppingCore()
+    for role in ("investigation", "communication"):
+        core.answers[(role, "flag")] = HANGS
+    module = _impatient(_worker(core, _answers("first")))
+    await module.process_cycle()
+    assert set(_incident(module).metadata[UNSENT_VERDICTS]) == {"investigation", "communication"}
+    del core.answers[("investigation", "flag")]
+    await module.process_cycle()
+    assert _incident(module).state == IncidentState.INVESTIGATING
+    assert list(_incident(module).metadata[UNSENT_VERDICTS]) == ["communication"]
+
+
+@pytest.mark.parametrize("role", [INVESTIGATION, COMMUNICATION])
+async def test_an_agent_out_of_time_after_the_other_s_kept_verdict_is_taken_fails(role):
+    """Core has answered: it is the agent that took too long."""
+    other = COMMUNICATION if role is INVESTIGATION else INVESTIGATION
+    core = _DroppingCore()
+    core.answers[(role.value, "flag")] = _refused(503, "unavailable")
+    module = _worker(core, _answers("first"))
+    await module.process_cycle()
+    _impatient(_slow(module, other))
+    core.answers = {}
+    await module.process_cycle()
+    incident = _incident(module)
+    assert (incident.state, incident.error) == (
+        IncidentState.FAILED, "step_timeout: investigation+communication exceeded 0.2s")
+    assert core.held()[-2:] == [(role.value, "flag"), (other.value, "escalate")]
+
+
+async def test_a_damaged_kept_verdict_does_not_make_a_slow_agent_wait_for_core():
+    core = _DroppingCore()
+    core.answers[("triage", "flag")] = _refused(503, "unavailable")
+    module = _worker(core, _answers("first"))
+    await module.process_cycle()
+    core.answers = {}
+    _incident(module).metadata[UNSENT_VERDICTS]["triage"] = "text"
+    _slow(module, TRIAGE)
+    await module.process_cycle()
+    assert _incident(module).state == IncidentState.FAILED
+
+
 async def test_an_incident_that_waits_does_not_hold_back_another():
     core = _DroppingCore()
     core.answers[("triage", "flag")] = _refused(503, "unavailable")
     module = _worker(core, _answers("first"))
     await module.process_cycle()
     waiting = _incident(module)
-    core.answers = {("triage", "flag"): None}
+    core.answers = {}
     real = core.submit_verdict
 
     async def only_the_first(envelope):

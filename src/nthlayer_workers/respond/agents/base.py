@@ -266,12 +266,24 @@ class AgentBase(ABC):
 
     async def _send(self, context: IncidentContext, verdict: Verdict) -> Submission:
         """Submit to core, and add to the chain what core holds: a verdict it
-        does not hold must not become the next one's parent."""
+        does not hold must not become the next one's parent. The verdict is kept
+        until core has taken or refused it, and from before it is sent, as the
+        step timeout may end the wait for core's answer."""
+        context.metadata.setdefault(UNSENT_VERDICTS, {})[self.role.value] = to_dict(verdict)
         sent = await submit_verdict_to_core(
             self._client, verdict, deployment_id=self._deployment_id)
+        if sent is not Submission.FAILED:
+            self._forget_unsent(context)
+        # In the chain already when a step runs again.
         if sent.in_core and verdict.id not in context.verdict_chain:
-            context.verdict_chain.append(verdict.id)  # there already when a step runs again
+            context.verdict_chain.append(verdict.id)
         return sent
+
+    def _forget_unsent(self, context: IncidentContext) -> None:
+        unsent = context.metadata[UNSENT_VERDICTS]
+        del unsent[self.role.value]
+        if not unsent:
+            del context.metadata[UNSENT_VERDICTS]
 
     def _unsent_verdict(self, context: IncidentContext) -> Verdict | None:
         """This agent's verdict that core has not taken yet, if there is one."""
@@ -283,20 +295,14 @@ class AgentBase(ABC):
         except Exception:  # noqa: BLE001 - restored damaged: the agent answers again
             log.warning("unsent_verdict_unreadable", role=self.role.value,
                         incident=context.id, exc_info=True)
+            self._forget_unsent(context)
             return None
 
-    def _require_in_core(
-        self, context: IncidentContext, verdict: Verdict, sent: Submission
-    ) -> None:
-        """Go on only from a verdict core holds. One it could not take is kept,
-        for the step to send again; one it refuses is dropped."""
-        unsent = context.metadata.setdefault(UNSENT_VERDICTS, {})
+    @staticmethod
+    def _require_in_core(verdict: Verdict, sent: Submission) -> None:
+        """Go on only from a verdict core holds."""
         if sent is Submission.FAILED:
-            unsent[self.role.value] = to_dict(verdict)
             raise VerdictNotStored(verdict.id)
-        unsent.pop(self.role.value, None)
-        if not unsent:
-            del context.metadata[UNSENT_VERDICTS]
         if sent is Submission.REFUSED:
             raise VerdictRefused(f"core refused verdict {verdict.id}")
 
@@ -496,13 +502,9 @@ class AgentBase(ABC):
         False when core did not take it."""
         unsent = self._unsent_verdict(context)
         if unsent is not None:
-            try:
-                self._require_in_core(context, unsent, await self._send(context, unsent))
-                return True
-            except VerdictNotStored:
-                return False
-            except VerdictRefused:
-                pass
+            sent = await self._send(context, unsent)
+            if sent is not Submission.REFUSED:
+                return sent.in_core
         _, sent = await self._degraded_verdict(context, reason)
         return sent.in_core
 
@@ -678,7 +680,7 @@ class AgentBase(ABC):
                 reasoning=getattr(result, "reasoning", ""),
                 metadata={"custom": {**custom, "result": dataclasses.asdict(result)}},
             )
-            self._require_in_core(context, verdict, sent)
+            self._require_in_core(verdict, sent)
             if sent is Submission.ALREADY_STORED:
                 result = await self._stored_result(verdict.id)
             context = self._apply_result(context, result)
@@ -695,16 +697,19 @@ class AgentBase(ABC):
     async def _degrade(self, context: IncidentContext, exc: Exception) -> None:
         """Leave the step to a person."""
         log.warning("agent_execute_failed", role=self.role.value, error=str(exc), exc_info=exc)
-        self._require_in_core(context, *await self._degraded_verdict(context, str(exc)))
+        self._require_in_core(*await self._degraded_verdict(context, str(exc)))
 
     async def _resend(self, context: IncidentContext, verdict: Verdict) -> IncidentContext:
-        """Send again the verdict core has not taken yet, and go on from it."""
+        """Send again the verdict core has not taken yet, and go on from it as
+        ``execute`` does. Only a worker with a client keeps a verdict, and it
+        has no local store: the decision record and the Slack notification that
+        need one have no place here."""
         sent = await self._send(context, verdict)
         if verdict.judgment.action == "escalate":  # degraded: no answer to go on from
-            self._require_in_core(context, verdict, sent)
+            self._require_in_core(verdict, sent)
             return context
         try:
-            self._require_in_core(context, verdict, sent)
+            self._require_in_core(verdict, sent)
             if sent is Submission.ALREADY_STORED:
                 result = await self._stored_result(verdict.id)
             else:

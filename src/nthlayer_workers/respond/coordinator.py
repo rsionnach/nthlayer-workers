@@ -19,6 +19,7 @@ from nthlayer_workers.respond.safe_actions.registry import run_failure
 from nthlayer_workers.respond.types import (
     TERMINAL_STATES,
     AgentRole,
+    CommunicationResult,
     IncidentContext,
     IncidentState,
 )
@@ -367,6 +368,7 @@ class Coordinator:
             # that has to run again must start from the ones it had.
             communication_before = copy.deepcopy(context.communication)
             unfinished = list(step_roles)  # _run_agent takes off each that ends
+            resending = set(context.metadata.get(UNSENT_VERDICTS, {}))
             try:
                 if len(step_roles) == 1:
                     coro = self._run_serial_step(context, step_roles[0], unfinished)
@@ -377,15 +379,19 @@ class Coordinator:
                 else:
                     await coro
             except StepMustWait as exc:
-                logger.warning("step_waits_for_core", incident=context.id,
-                               reason=type(exc).__name__, error=str(exc))
-                context.communication = communication_before
-                return context
+                return self._wait_for_core(context, communication_before, exc)
             except VerdictRefused as exc:
                 mark_failed(context, f"verdict_refused: {exc}", unfinished)
                 self._context_store.save(context)
                 return context
-            except TimeoutError:
+            except TimeoutError as exc:
+                # Out of time on core, not on an agent, when every agent still
+                # running had its answer: those sent again run before the others.
+                unsent = context.metadata.get(UNSENT_VERDICTS, {})
+                if resending & set(unsent) or (
+                    unfinished and all(role.value in unsent for role in unfinished)
+                ):
+                    return self._wait_for_core(context, communication_before, exc)
                 step_label = (
                     step_roles[0].value
                     if len(step_roles) == 1
@@ -429,11 +435,22 @@ class Coordinator:
 
         return context
 
+    @staticmethod
+    def _wait_for_core(
+        context: IncidentContext, communication: CommunicationResult | None, exc: Exception
+    ) -> IncidentContext:
+        """Leave the incident at the step, to run again next cycle."""
+        logger.warning("step_waits_for_core", incident=context.id,
+                       reason=type(exc).__name__, error=str(exc))
+        context.communication = communication
+        return context
+
     async def _run_agent(
         self, context: IncidentContext, role: AgentRole, unfinished: list[AgentRole]
     ) -> None:
         """Run one agent, and take it off ``unfinished`` once core holds its
-        verdict, normal or degraded. For one that raised it does not."""
+        verdict, normal or degraded. For one that raised it does not, but
+        for StoredVerdictUnreadable."""
         try:
             await self._agents[role].execute(context)
         except StoredVerdictUnreadable:
@@ -452,13 +469,14 @@ class Coordinator:
     async def _run_parallel_step(
         self, context: IncidentContext, roles: list[AgentRole], unfinished: list[AgentRole]
     ) -> None:
-        """Run multiple agents in parallel via asyncio.gather.
+        """Run the step's agents in parallel: first those with a verdict core has
+        not taken, then, once it has, the others.
 
         Each agent writes to a different field on context, so no data race.
         Investigation failure is critical; communication failure is non-blocking.
         """
-        # First those with a verdict core has not taken: while it still does
-        # not, the others wait too, rather than ask the model every cycle.
+        # While core still does not take it the others wait too, rather than ask
+        # the model every cycle.
         unsent = [r for r in roles if r.value in context.metadata.get(UNSENT_VERDICTS, {})]
         results: dict[AgentRole, BaseException | None] = {}
         for group in (unsent, [r for r in roles if r not in unsent]):
