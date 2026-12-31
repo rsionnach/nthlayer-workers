@@ -100,6 +100,9 @@ class FakeCore(NoFeed):
 
     # False stands for a core before 4.2.0, which returned rows as stored.
     derives = True
+    # False stands for a core before 5.8.0, which has no ``state=open`` and
+    # answers it, like any state no case has, with an empty list.
+    knows_open = True
 
     def __init__(self) -> None:
         self.verdicts: dict[str, dict] = {}
@@ -172,7 +175,8 @@ class FakeCore(NoFeed):
             return failed()
         cases = [
             c for c in self.cases.values()
-            if (state is None or c["state"] == state)
+            if (state is None or c["state"] == state
+                or (state == "open" and self.knows_open and c["state"] != "resolved"))
             and (service is None or c["service"] == service)
         ]
         return ok(cases[:limit])

@@ -26,7 +26,7 @@ from nthlayer_workers.learn.worker import (
 )
 from nthlayer_workers.respond.config import RespondConfig
 from nthlayer_workers.respond.worker_helpers import open_from_snapshot
-from tests.learn.core_fake import FakeCore, failed
+from tests.learn.core_fake import FakeCore, failed, ok
 
 NOW = datetime.now(UTC)
 
@@ -358,6 +358,7 @@ async def test_newest_created_at_is_the_last_decision_not_an_outcome():
 _ANCHORS = frozenset({"vrd-breach-1", "vrd-x"})
 
 
+@pytest.mark.parametrize("knows_open", [True, False], ids=["core-5.8", "older-core"])
 @pytest.mark.parametrize(
     ("state", "underlying", "expected"),
     [
@@ -368,11 +369,78 @@ _ANCHORS = frozenset({"vrd-breach-1", "vrd-x"})
         ("pending", "vrd-someone-elses", False),
     ],
 )
-async def test_an_unresolved_case_on_the_chain_is_an_open_case(state, underlying, expected):
+async def test_an_unresolved_case_on_the_chain_is_an_open_case(
+    state, underlying, expected, knows_open
+):
     core = FakeCore()
+    core.knows_open = knows_open
     core.put_case("case-INC-1", underlying, state)
 
     assert await has_open_case(core, _ANCHORS, "fraud-detect") is expected
+
+
+class _ChangingCore(FakeCore):
+    """A core whose one case changes state after the nth cases request, as a
+    lease taken, released or expired between two of them does."""
+
+    def __init__(self, before: str, after: str, nth: int) -> None:
+        super().__init__()
+        self.put_case("case-INC-1", "vrd-breach-1", before)
+        self.after, self.nth, self.requests = after, nth, 0
+
+    async def get_cases(self, **filters):
+        result = await super().get_cases(**filters)
+        self.requests += 1
+        if self.requests == self.nth:
+            self.cases["case-INC-1"]["state"] = self.after
+        return result
+
+
+@pytest.mark.parametrize("nth", [1, 2, 3])
+@pytest.mark.parametrize(("before", "after"), [("leased", "pending"), ("pending", "leased")])
+async def test_a_case_that_changes_hands_between_requests_is_still_open(before, after, nth):
+    """Answering False here writes the incident's one retrospective while its
+    case is open [opensrm-si0p1]."""
+    core = _ChangingCore(before, after, nth)
+
+    assert await has_open_case(core, _ANCHORS, "fraud-detect") is True
+
+
+async def test_a_case_in_a_state_learn_does_not_know_is_open():
+    """Core counts every state but resolved as open."""
+    core = FakeCore()
+    core.put_case("case-INC-1", "vrd-breach-1", "escalated")
+
+    assert await has_open_case(core, _ANCHORS, "fraud-detect") is True
+
+
+@pytest.mark.parametrize("failing", [1, 2, 3])
+async def test_any_failed_case_read_cannot_rule_one_out(failing):
+    core = FakeCore()
+    real, asked = core.get_cases, []
+
+    async def get_cases(**filters):
+        asked.append(filters)
+        if len(asked) == failing:
+            core.fail.add("get_cases")
+        return await real(**filters)
+
+    core.get_cases = get_cases
+
+    assert await has_open_case(core, _ANCHORS, "fraud-detect") is None
+    assert len(asked) == failing
+
+
+@pytest.mark.parametrize("body", [None, {}, {"error": "x"}, "[]"])
+async def test_an_answer_that_is_not_a_list_cannot_rule_one_out(body):
+    core = FakeCore()
+
+    async def get_cases(**_filters):
+        return ok(body)
+
+    core.get_cases = get_cases
+
+    assert await has_open_case(core, _ANCHORS, "fraud-detect") is None
 
 
 async def test_no_cases_is_no_open_case():

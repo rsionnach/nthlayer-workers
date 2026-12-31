@@ -125,3 +125,14 @@ There is nothing to do.
 - **One snapshot that cannot be worked no longer stops the others**
   (opensrm-gvuvo). learn logs `retrospective_failed` for it, tries again each
   cycle, and gives it up at twice the maximum age.
+
+### 9.1.4: an open case is not missed
+
+- **learn asks core for open cases in one read** (opensrm-si0p1). It read the
+  pending cases and then the leased ones, so a case whose lease was released or
+  expired between the two was in neither, and the incident's one retrospective
+  could be written while its case was open. It now asks for `state=open`, which
+  needs nthlayer-core 5.8.0. An older core has no such filter: learn then reads
+  the two states as before, and that gap stays.
+- **An answer about cases that is not a list** leaves the retrospective waiting.
+  Before, it counted as no open case.
