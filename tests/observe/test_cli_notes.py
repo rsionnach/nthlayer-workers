@@ -24,6 +24,7 @@ COMMANDS = {
     "explain": (),
     "verify-records": ("--decision-store", "records.db"),
 }
+assert len(COMMANDS) == 11
 REPLACED = {
     "collect": "observe.collect", "drift": "observe.drift",
     "dependencies": "observe.topology", "blast-radius": "observe.topology",
