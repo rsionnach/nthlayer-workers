@@ -6,6 +6,7 @@ nthlayer-common's parser.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -106,3 +107,44 @@ def test_a_v1_manifest_gets_the_entry_it_got_before(tmp_path):
         assert apply_recommendations(_plan("svc-new"), tmp_path).exit_code == 0
     assert yaml.safe_load(path.read_text())["spec"]["dependencies"] == [
         {"name": "svc-new", "type": "unknown"}]
+
+
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("field, current, proposed, names", [
+    ("spec.slos.reversal_rate.target", 98.5, 95.25, "spec.judgment_slo"),
+    ("spec.deployment.gates.judgment", None, {"enabled": True}, "nthlayer-workers gate"),
+])
+def test_a_field_v2_does_not_define_is_not_written(tmp_path, field, current, proposed, names, force):
+    """OpenSRM v2 has neither block (spec/v2/examples/migration/api-full-v2.yaml):
+    a gate written there was reported as applied, and nothing read it."""
+    path = _specs(tmp_path)
+    before = path.read_text()
+    plan = _plan("svc-new")
+    plan.recommendations[0] = replace(
+        plan.recommendations[0], type="any", field=field, current_value=current, proposed_value=proposed)
+    result = apply_recommendations(plan, tmp_path, force=force)
+    assert (result.applied, result.modified_files, result.exit_code) == ([], [], 2)
+    [skipped] = result.skipped
+    assert skipped.outcome == OutcomeKind.TARGET_PATH_MISSING
+    assert names in skipped.detail
+    assert path.read_text() == before
+
+
+def test_the_recommendations_after_a_refused_one_are_applied(tmp_path):
+    path = _specs(tmp_path)
+    plan = _plan("svc-a", "svc-b")
+    plan.recommendations[0] = replace(plan.recommendations[0], field="spec.deployment.gates.judgment")
+    result = apply_recommendations(plan, tmp_path)
+    assert result.exit_code == 1
+    assert _dependencies(path) == ["svc-b"]
+
+
+def test_a_v1_manifest_still_takes_a_deploy_gate(tmp_path):
+    path = tmp_path / "payments-api.yaml"
+    path.write_text("apiVersion: srm/v1\nkind: ServiceReliabilityManifest\n"
+                    "metadata:\n  name: payments-api\nspec: {}\n")
+    plan = _plan("svc-new")
+    plan.recommendations[0] = replace(
+        plan.recommendations[0], field="spec.deployment.gates.judgment", proposed_value={"enabled": True})
+    assert apply_recommendations(plan, tmp_path).exit_code == 0
+    assert yaml.safe_load(path.read_text())["spec"]["deployment"]["gates"]["judgment"] == {"enabled": True}

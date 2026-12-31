@@ -25,6 +25,7 @@ from nthlayer_workers.learn._yaml import (
     classify_outcome,
     for_manifest,
     get_yaml_round_trip,
+    refusal,
     resolve_path,
 )
 from nthlayer_workers.learn.recommendations import (
@@ -171,6 +172,16 @@ def apply_recommendations(
         if manifest_path not in doc_cache:
             doc_cache[manifest_path] = yaml.load(manifest_path.read_text())
         doc = doc_cache[manifest_path]
+        reason = refusal(doc, rec)
+        if reason is not None:
+            result.skipped.append(RecOutcome(
+                id=rec.id,
+                service=rec.service,
+                field=rec.field,
+                outcome=OutcomeKind.TARGET_PATH_MISSING,
+                detail=reason,
+            ))
+            continue
         rec = for_manifest(doc, rec)
 
         # Classify. The ``[+]`` sigil on rec.field is part of the

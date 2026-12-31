@@ -26,6 +26,8 @@ PATH_MISSING = object()
 # implements the append convention.
 LIST_APPEND_SIGIL = "[+]"
 
+_V2 = "opensrm.nthlayer.io/v2"
+
 
 def get_yaml_round_trip() -> YAML:
     """Factory for a YAML() configured for comment-preserving round-trip.
@@ -296,6 +298,27 @@ def _list_contains_proposed(manifest_list: list, proposed: Any) -> bool:
     return any(item == proposed for item in manifest_list)
 
 
+# Where the recommendations for v1 manifests write, and what v2 has instead.
+_NOT_IN_V2 = {
+    "spec.slos": (
+        "a v2 manifest has no spec.slos: change the target by hand, "
+        "in spec.slo or spec.judgment_slo"
+    ),
+    "spec.deployment": (
+        "a v2 manifest has no spec.deployment, and nothing would read a gate "
+        "written there: run `nthlayer-workers gate` before a deploy instead"
+    ),
+}
+
+
+def refusal(doc: Any, rec: Recommendation) -> str | None:
+    """Why ``rec`` cannot be written to ``doc``, or None when it can be tried:
+    its field is one v2 does not define, and ``doc`` is v2."""
+    if not isinstance(doc, dict) or doc.get("apiVersion") != _V2:
+        return None
+    return _NOT_IN_V2.get(".".join((rec.field or "").split(".")[:2]))
+
+
 def for_manifest(doc: Any, rec: Recommendation) -> Recommendation:
     """``rec`` with a dependency entry in the shape ``doc``'s format has: v2
     takes ``service: <entity ref>``, v1 ``name`` and ``type``. A plan can hold
@@ -305,7 +328,7 @@ def for_manifest(doc: Any, rec: Recommendation) -> Recommendation:
     if rec.type != "add_dependency" or name is None or not isinstance(doc, dict):
         return rec
     api_version = doc.get("apiVersion")
-    if api_version == "opensrm.nthlayer.io/v2" and "service" not in rec.proposed_value:
+    if api_version == _V2 and "service" not in rec.proposed_value:
         return replace(rec, proposed_value={"service": f"component:default/{name}"})
     if api_version == "srm/v1" and "name" not in rec.proposed_value:
         return replace(rec, proposed_value={"name": name, "type": "unknown"})
