@@ -35,7 +35,7 @@ REPLACED_BY = {
     "portfolio": "`nthlayer-workers serve` (observe.collect)",
     "check-deploy": "`nthlayer-workers gate`, which exits 0 on a warning where this exits 1",
 }
-# Commands that only read the local store, which serve does not write.
+# Commands that answer from the local store, which serve does not write.
 _READS_STORE = ("portfolio", "scorecard", "check-deploy", "explain")
 
 

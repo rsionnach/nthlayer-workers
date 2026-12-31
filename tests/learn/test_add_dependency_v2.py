@@ -13,8 +13,11 @@ import pytest
 import yaml
 from nthlayer_common.manifest import load_manifest
 
-from nthlayer_workers.learn._apply import apply_recommendations
-from nthlayer_workers.learn._yaml import for_manifest, refusal
+from nthlayer_workers.learn._apply import (
+    apply_recommendations,
+    dependency_in_manifest_shape,
+    reason_not_in_v2,
+)
 from nthlayer_workers.learn.recommendations import (
     OutcomeKind,
     SpecRecommendation,
@@ -166,21 +169,21 @@ V2_REF, V1_ENTRY = {"service": "component:default/svc"}, {"name": "svc", "type":
 ])
 def test_a_dependency_is_written_in_the_manifests_own_shape(api_version, proposed, written):
     rec = replace(_plan("svc").recommendations[0], proposed_value=proposed)
-    assert for_manifest({"apiVersion": api_version}, rec).proposed_value == written
+    assert dependency_in_manifest_shape({"apiVersion": api_version}, rec).proposed_value == written
 
 
 def test_only_a_dependency_is_reshaped():
     rec = replace(_plan("svc").recommendations[0], type="add_deploy_gate", proposed_value=V1_ENTRY)
-    assert for_manifest({"apiVersion": "opensrm.nthlayer.io/v2"}, rec) is rec
+    assert dependency_in_manifest_shape({"apiVersion": "opensrm.nthlayer.io/v2"}, rec) is rec
 
 
 @pytest.mark.parametrize("doc", [None, [], "text"])
 def test_a_file_that_is_no_mapping_is_left_to_the_apply_step(doc):
     rec = _plan("svc").recommendations[0]
-    assert refusal(doc, rec) is None
-    assert for_manifest(doc, rec) is rec
+    assert reason_not_in_v2(doc, rec) is None
+    assert dependency_in_manifest_shape(doc, rec) is rec
 
 
 def test_a_recommendation_with_no_field_is_not_refused():
     rec = replace(_plan("svc").recommendations[0], field=None)
-    assert refusal({"apiVersion": "opensrm.nthlayer.io/v2"}, rec) is None
+    assert reason_not_in_v2({"apiVersion": "opensrm.nthlayer.io/v2"}, rec) is None

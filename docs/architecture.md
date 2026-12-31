@@ -11,9 +11,10 @@ in `CLAUDE.md` are canonical for runtime invariants — this file is the
 src/nthlayer_workers/
   __init__.py       # Package marker: "Tier 2 background computation modules"
   cli.py            # nthlayer-workers serve  + gate subcommand
-  cli_output.py     # warn_parse_failures(), warn_suffix_collisions() —
-                    #   operator-facing stderr shared by the observe and
-                    #   measure CLIs [opensrm-fxln, opensrm-j9wq]
+  cli_output.py     # warn_parse_failures(), warn_suffix_collisions(),
+                    #   log_to_stderr(): operator-facing stderr shared by the
+                    #   observe, measure and learn CLIs [opensrm-fxln,
+                    #   opensrm-j9wq, opensrm-8e06]
   data.py           # PACKAGE_DIR / PROMPTS_DIR / REGISTRY_DIR: where the
                     #   package-data files live [opensrm-tpxk]
   change_feed.py    # ChangeFeed: new records from core, each once (see below)
@@ -1602,6 +1603,7 @@ tests/
                                  # major (EXPECTED_MAJORS)
   observe/
     test_observe_worker.py       # All three modules + helpers
+    test_cli_notes.py            # opensrm-dhd5: what replaced each command
     test_gate_adapter.py
     test_slo_collector.py
     test_store.py
@@ -1652,6 +1654,9 @@ tests/
                                  # LearnRetrospectiveModule
     test_outcome_absent_key.py   # opensrm-eel4: real measure verdicts
                                  # (no outcome key) through learn
+    test_cli_core.py             # opensrm-8e06: the learn commands over a
+                                 #   real HTTP fake of core (http_core.py)
+    test_add_dependency_v2.py    # opensrm-tct0: what --apply-to writes to v2
     test_recommendations.py      # 22 tests, opensrm-jmy.2
     test_retrospective_financial.py  # 10 tests, opensrm-jmy.1
 ```

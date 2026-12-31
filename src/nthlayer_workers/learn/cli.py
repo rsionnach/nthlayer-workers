@@ -1,4 +1,4 @@
-"""Verdict CLI — query verdict stores from the command line."""
+"""``nthlayer-learn``: how verdicts and incidents turned out, from core or a file."""
 
 from __future__ import annotations
 
@@ -44,6 +44,8 @@ if TYPE_CHECKING:
 
 DEFAULT_CORE_URL = "http://localhost:8000"
 DEFAULT_DB = "verdicts.db"
+# What find_retrospective takes.
+INCIDENT_IDS = "ID of the incident, its case, snapshot, retrospective or a breach in it"
 
 _DURATION_RE = re.compile(r"^(\d+)(s|m|h|d|w)$")
 
@@ -108,7 +110,7 @@ def _ask_core(core_url: str, question: Callable[[CoreAPIClient], Awaitable[Any]]
     try:
         return asyncio.run(ask())
     except CoreReadError as exc:
-        raise SystemExit(f"error: {exc}") from None
+        raise SystemExit(f"error: {exc} (core: {core_url})") from None
     except (httpx.HTTPError, httpx.InvalidURL) as exc:  # e.g. a URL with no http://
         raise SystemExit(f"error: could not read core at {core_url}: {exc}") from None
 
@@ -311,8 +313,7 @@ def _add_recommendations_subcommand(subparsers) -> None:
 
     # Input source (mutually exclusive, one required)
     input_group = p.add_mutually_exclusive_group(required=True)
-    input_group.add_argument("--incident", help="Incident, case, snapshot or breach verdict ID; "
-                                  "reads the incident's retrospective from core")
+    input_group.add_argument("--incident", help=f"{INCIDENT_IDS}; reads its retrospective from core")
     input_group.add_argument("--from", dest="from_path",
                               help="Read a saved plan.yaml as input")
 
@@ -680,7 +681,7 @@ def main(argv: list[str] | None = None) -> None:
     # retrospective
     retro = sub.add_parser("retrospective", help="Show an incident's retrospective")
     retro.add_argument("--incident-verdict", required=True,
-                       help="Incident verdict ID; with --core-url also an incident, case or snapshot ID")
+                       help=f"Incident verdict ID; with --core-url, the {INCIDENT_IDS}")
     retro.add_argument("--specs-dir", default=None, help="Directory of OpenSRM spec YAMLs (for financial impact)")
     _add_source_args(retro)
     retro.add_argument("--decision-store", default=None, help="Path to decision record SQLite DB for content-addressed records")

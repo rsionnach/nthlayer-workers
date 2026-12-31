@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 import structlog
 import yaml
+from nthlayer_common.api_client import CoreAPIClient
 from nthlayer_common.verdicts.core import create, resolve
 from nthlayer_common.verdicts.sqlite_store import SQLiteVerdictStore
 
@@ -80,6 +81,8 @@ def incident(core: HttpCore, *, sid: str = "snap-1", breaches: tuple[str, ...] =
 
 
 def run(capsys, *argv: str) -> tuple[int, str, str]:
+    """The command's exit code, stdout and stderr; the message it exits with,
+    which Python would print to stderr, stands alone in stderr's place."""
     capsys.readouterr()  # what the setup logged
     try:
         main(list(argv))
@@ -178,7 +181,7 @@ def test_more_verdicts_in_one_instant_than_a_page_is_an_error(capsys, core, monk
     code, out, err = run(capsys, "accuracy", "--producer", "nthlayer-respond", "--core-url", core.url)
     assert (code, out) == (1, "")
     assert err == (f"error: more than 3 verdicts share the time {at(60)}: "
-                   "core cannot serve the ones before them")
+                   f"core cannot serve the ones before them (core: {core.url})")
 
 
 # -- accuracy ----------------------------------------------------------------
@@ -333,7 +336,8 @@ def test_an_incident_still_open_says_so(capsys, core, ref):
     incident_id = incident(core, written=False)
     ref = incident_id if ref == "incident" else ref
     assert shown(capsys, core, ref) == (
-        1, "", f"error: {ref} has no retrospective yet: learn writes it once the incident has gone quiet")
+        1, "", f"error: {ref} has no retrospective yet: learn writes it once the incident "
+        f"has gone quiet (core: {core.url})")
 
 
 @pytest.mark.parametrize("seed", ["case", "verdict"])
@@ -344,13 +348,13 @@ def test_an_incident_no_snapshot_names_says_so(capsys, core, seed):
         verdict(core, "X", vtype="quality_breach")
     assert shown(capsys, core, "X") == (
         1, "", "error: none of core's newest 1000 correlation snapshots names X, "
-        "so its retrospective cannot be found")
+        f"so its retrospective cannot be found (core: {core.url})")
 
 
 def test_an_id_core_does_not_know_says_so(capsys, core):
     incident(core)
     assert shown(capsys, core, "INC-NOPE") == (
-        1, "", "error: core holds no incident, case, snapshot or verdict INC-NOPE")
+        1, "", f"error: core holds no incident, case, snapshot or verdict INC-NOPE (core: {core.url})")
 
 
 @pytest.mark.parametrize("ref", ["", ".", "..", "a/b", "a?b", "a b"])
@@ -464,7 +468,15 @@ def test_a_core_that_does_not_answer_is_an_error(capsys, core, path, argv, what,
     incident(core)
     core.answers[path] = answer
     code, out, err = run(capsys, *argv, "--core-url", core.url)
-    assert (code, out, err) == (1, "", f"error: could not read {what} from core: {why}")
+    assert (code, out, err) == (1, "", f"error: could not read {what} from core: {why} (core: {core.url})")
+
+
+def test_a_core_that_is_not_there_is_an_error(capsys, monkeypatch):
+    monkeypatch.setattr(CoreAPIClient, "max_retries", 0)
+    monkeypatch.setattr(CoreAPIClient, "initial_backoff", 0.0)
+    url = "http://127.0.0.1:9"
+    assert run(capsys, "list", "--core-url", url)[2] == (
+        f"error: could not read verdicts from core: connection_failed (core: {url})")
 
 
 @pytest.mark.parametrize("url", ["localhost:8000", "core", "http://[::1"])

@@ -13,8 +13,8 @@ from nthlayer_common.api_client import APIResult, CoreAPIClient
 from nthlayer_common.verdicts.models import AccuracyReport
 
 from nthlayer_workers.learn.worker import (
-    _RESOLUTION_RECORD_TYPES,
-    _outcome_status,
+    RESOLUTION_RECORD_TYPES,
+    outcome_status,
     retrospective_id,
 )
 
@@ -29,10 +29,8 @@ class CoreReadError(Exception):
 def _data(result: APIResult, what: str, shape: type) -> Any:
     """The body of an answer that must be a ``shape``."""
     if not result.ok:
-        raise CoreReadError(
-            f"could not read {what} from core: {result.error} "
-            f"(status {result.status_code})"
-        )
+        status = f" (status {result.status_code})" if result.status_code else ""  # 0: no answer
+        raise CoreReadError(f"could not read {what} from core: {result.error}{status}")
     if not isinstance(result.data, shape):
         raise CoreReadError(f"could not read {what} from core: unexpected answer")
     return result.data
@@ -56,11 +54,6 @@ def confidence(verdict: dict) -> float | None:
     judgment = verdict.get("judgment")
     value = judgment.get("confidence") if isinstance(judgment, dict) else None
     return None if isinstance(value, bool) or not isinstance(value, int | float) else value
-
-
-def outcome_status(verdict: dict) -> Any:
-    """The status of the outcome in effect; ``pending`` when there is none."""
-    return _outcome_status(verdict)
 
 
 async def read_verdicts(
@@ -89,7 +82,7 @@ async def read_verdicts(
         # of the instant the one before it ended in.
         new = [v for v in page if v["id"] not in previous]
         for verdict in new:
-            if verdict_type is None and verdict.get("type") in _RESOLUTION_RECORD_TYPES:
+            if verdict_type is None and verdict.get("type") in RESOLUTION_RECORD_TYPES:
                 continue
             if producer is not None and producer_system(verdict) != producer:
                 continue
@@ -157,26 +150,11 @@ async def find_retrospective(client: CoreAPIClient, ref: str) -> dict:
         if found is not None and found.get("kind") == "retrospective":
             return found
 
-    # Respond files an incident's case as case-<incident id>, anchored on the
-    # first breach, or on its own first verdict when the snapshot had none.
-    anchor = ref
-    known = False
-    for case_id in (ref, f"case-{ref}"):
-        case = _record(await client.get_case(case_id), "the case")
-        if case is not None:
-            anchor, known = case["underlying_verdict"], True
-            break
+    case_anchor = await _case_anchor(client, ref)
+    anchor = ref if case_anchor is None else case_anchor
     verdict = _record(await client.get_verdict(anchor), "the incident's verdict")
-    # Respond's first verdict names the snapshot; a breach is named by it.
-    parents = (verdict or {}).get("parent_ids") or []
-
-    snapshots = _data(
-        await client.get_assessments(kind="correlation_snapshot", limit=PAGE_LIMIT),
-        "correlation snapshots", list)
-    matches = [
-        s for s in snapshots
-        if s["id"] in (ref, *parents) or anchor in ((s.get("data") or {}).get("parent_ids") or [])
-    ]
+    matches = await _snapshots_naming(
+        client, ids={ref, *((verdict or {}).get("parent_ids") or [])}, breach=anchor)
     for snapshot in matches:
         found = await _assessment(client, retrospective_id(snapshot))
         if found is not None:
@@ -185,12 +163,36 @@ async def find_retrospective(client: CoreAPIClient, ref: str) -> dict:
         raise CoreReadError(
             f"{ref} has no retrospective yet: learn writes it once the incident has gone quiet"
         )
-    if known or verdict is not None:
+    if case_anchor is not None or verdict is not None:
         raise CoreReadError(
             f"none of core's newest {PAGE_LIMIT} correlation snapshots names {ref}, "
             "so its retrospective cannot be found"
         )
     raise CoreReadError(f"core holds no incident, case, snapshot or verdict {ref}")
+
+
+async def _case_anchor(client: CoreAPIClient, ref: str) -> str | None:
+    """The verdict the case of ``ref`` is about, or None when core holds no
+    such case. Respond files an incident's case as ``case-<incident id>``, on
+    the first breach, or on its own first verdict when the snapshot had none."""
+    for case_id in (ref, f"case-{ref}"):
+        case = _record(await client.get_case(case_id), "the case")
+        if case is not None:
+            return case["underlying_verdict"]
+    return None
+
+
+async def _snapshots_naming(client: CoreAPIClient, *, ids: set[str], breach: str) -> list[dict]:
+    """The correlation snapshots, newest first, that are one of ``ids`` or were
+    raised by ``breach``. A breach is named by its snapshot; respond's first
+    verdict names the snapshot in its own ``parent_ids``, hence ``ids``."""
+    snapshots = _data(
+        await client.get_assessments(kind="correlation_snapshot", limit=PAGE_LIMIT),
+        "correlation snapshots", list)
+    return [
+        s for s in snapshots
+        if s["id"] in ids or breach in ((s.get("data") or {}).get("parent_ids") or [])
+    ]
 
 
 async def _assessment(client: CoreAPIClient, assessment_id: str) -> dict | None:

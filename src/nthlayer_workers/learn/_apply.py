@@ -12,7 +12,7 @@ Hidden directories excluded from the walk.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from io import StringIO
 from pathlib import Path
 from typing import Any
@@ -23,13 +23,13 @@ from nthlayer_workers.learn._yaml import (
     LIST_APPEND_SIGIL,
     apply_at_path,
     classify_outcome,
-    for_manifest,
+    entry_name,
     get_yaml_round_trip,
-    refusal,
     resolve_path,
 )
 from nthlayer_workers.learn.recommendations import (
     OutcomeKind,
+    Recommendation,
     SpecRecommendation,
 )
 
@@ -172,8 +172,9 @@ def apply_recommendations(
         if manifest_path not in doc_cache:
             doc_cache[manifest_path] = yaml.load(manifest_path.read_text())
         doc = doc_cache[manifest_path]
-        reason = refusal(doc, rec)
+        reason = reason_not_in_v2(doc, rec)
         if reason is not None:
+            # The path is missing from the format, not only from this file.
             result.skipped.append(RecOutcome(
                 id=rec.id,
                 service=rec.service,
@@ -182,7 +183,7 @@ def apply_recommendations(
                 detail=reason,
             ))
             continue
-        rec = for_manifest(doc, rec)
+        rec = dependency_in_manifest_shape(doc, rec)
 
         # Classify. The ``[+]`` sigil on rec.field is part of the
         # recommendation semantics (list-append); it is not part of the
@@ -245,6 +246,46 @@ def apply_recommendations(
         result.modified_files.append(path)
 
     return result
+
+
+_V2 = "opensrm.nthlayer.io/v2"
+
+# Where the recommendations for v1 manifests write, and what v2 has instead.
+_NOT_IN_V2 = {
+    "spec.slos": (
+        "a v2 manifest has no spec.slos: change the target by hand, "
+        "in spec.slo or spec.judgment_slo"
+    ),
+    "spec.deployment": (
+        "a v2 manifest has no spec.deployment, and nothing would read a gate "
+        "written there: run `nthlayer-workers gate` before a deploy instead"
+    ),
+}
+
+
+def reason_not_in_v2(doc: Any, rec: Recommendation) -> str | None:
+    """Why ``rec`` cannot be written to ``doc``, or None when it can be tried:
+    its field is one v2 does not define, and ``doc`` is v2."""
+    if not isinstance(doc, dict) or doc.get("apiVersion") != _V2:
+        return None
+    return _NOT_IN_V2.get(".".join((rec.field or "").split(".")[:2]))
+
+
+def dependency_in_manifest_shape(doc: Any, rec: Recommendation) -> Recommendation:
+    """``rec`` with a dependency entry in the shape ``doc``'s format has: v2
+    takes ``service: <entity ref>``, v1 ``name`` and ``type``. A plan can hold
+    either: one saved before opensrm-tct0 has the v1 shape. Any other
+    recommendation, and a file that names neither format, gets what the plan
+    says."""
+    name = entry_name(rec.proposed_value)
+    if rec.type != "add_dependency" or name is None or not isinstance(doc, dict):
+        return rec
+    api_version = doc.get("apiVersion")
+    if api_version == _V2 and "service" not in rec.proposed_value:
+        return replace(rec, proposed_value={"service": f"component:default/{name}"})
+    if api_version == "srm/v1" and "name" not in rec.proposed_value:
+        return replace(rec, proposed_value={"name": name, "type": "unknown"})
+    return rec
 
 
 def format_summary(result: ApplyResult) -> str:
