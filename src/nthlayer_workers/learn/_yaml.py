@@ -269,17 +269,14 @@ def _normalize_for_compare(value: Any) -> Any:
 
 
 def entry_name(item: Any) -> Any:
-    """The name of a keyed list entry: its ``name``, or the name in the entity
-    ref a v2 dependency has under ``service`` (``kind:namespace/name`` or
-    ``kind:name``). None when it has neither."""
+    """The name of a keyed list entry: the name in the entity ref a v2
+    dependency has under ``service`` (``kind:namespace/name`` or
+    ``kind:name``), or else its ``name``. None when it has neither."""
     if not isinstance(item, dict):
         return None
-    if "name" in item:
-        return item["name"]
     ref = item.get("service")
-    if not isinstance(ref, str):
-        return None
-    return ref.partition(":")[2].rpartition("/")[2].strip() or None
+    in_ref = ref.partition(":")[2].rpartition("/")[2].strip() if isinstance(ref, str) else ""
+    return in_ref or item.get("name")
 
 
 def _list_contains_proposed(manifest_list: list, proposed: Any) -> bool:

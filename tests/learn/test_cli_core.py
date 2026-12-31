@@ -365,6 +365,12 @@ def test_an_incident_no_snapshot_names_says_so(capsys, core, seed):
         f"so its retrospective cannot be found (core: {core.url})")
 
 
+def test_an_assessment_of_another_kind_is_no_incident(capsys, core):
+    core.assessments.append({"id": "asm-1", "kind": "slo_state", "created_at": at(1), "service": "s"})
+    assert shown(capsys, core, "asm-1")[2] == (
+        f"error: core holds no incident, case, snapshot or verdict asm-1 (core: {core.url})")
+
+
 def test_an_id_core_does_not_know_says_so(capsys, core):
     incident(core)
     assert shown(capsys, core, "INC-NOPE") == (

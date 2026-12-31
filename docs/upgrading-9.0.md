@@ -125,3 +125,25 @@ There is nothing to do.
 - **One snapshot that cannot be worked no longer stops the others**
   (opensrm-gvuvo). learn logs `retrospective_failed` for it, tries again each
   cycle, and gives it up at twice the maximum age.
+
+## 9.2: the learn commands read core
+
+- **`nthlayer-learn accuracy`, `list` and `retrospective` take `--core-url`**
+  (opensrm-8e06) and then answer from core, where `serve` writes. Without it they
+  read a SQLite file as before, and now say on stderr that `serve` does not write
+  it. `retrospective --core-url` shows the retrospective learn stored, and takes
+  the id of the incident, its case, its snapshot, a breach in it or the
+  retrospective itself.
+- **`nthlayer-learn recommendations --incident <id>` works.** It reads the stored
+  retrospective from core and prints the plan, or writes it with `--output`. Only
+  `add_dependency` can come of it. The plan is named by the incident's snapshot.
+  This and `retrospective --core-url` need nthlayer-core 5.7.0 or later.
+- **On a v2 manifest, `--apply-to` writes only what v2 loads** (opensrm-tct0). A
+  dependency goes in as `service: component:default/<name>`; before, it went in as
+  `name` and `type`, and the manifest no longer loaded. Such an entry left by an
+  older release is now reported: replace it by hand. Recommendations for
+  `spec.slos` and `spec.deployment`, which v2 does not have, are skipped with the
+  reason.
+- **`python -m nthlayer_workers.observe` says what replaced each command**
+  (opensrm-dhd5), on stderr. No command or exit code changed.
+- **Logs of both go to stderr**, so stdout holds only what the command prints.

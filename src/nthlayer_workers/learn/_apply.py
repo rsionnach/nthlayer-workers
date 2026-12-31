@@ -286,7 +286,7 @@ def reason_not_in_v2(doc: Any, rec: Recommendation) -> str | None:
 
 
 def _dependency_error(entry: Any) -> str | None:
-    """What stops a v2 manifest that declares ``entry`` from loading."""
+    """What stops a v2 manifest that declares ``entry`` from loading it."""
     if not isinstance(entry, dict):
         return f"it is not a mapping: {entry!r}"
     try:
@@ -296,8 +296,10 @@ def _dependency_error(entry: Any) -> str | None:
                      "service": {"name": "any", "type": "api"},
                      "dependencies": [entry]},
         })
-    except (OpenSRMV2ParseError, ValueError) as exc:
+    except OpenSRMV2ParseError as exc:
         return str(exc)
+    if entry["service"].count("/") > 1:  # common takes what follows the last one
+        return f"an entity ref holds one '/', and {entry['service']!r} would load under another name"
     return None
 
 

@@ -72,6 +72,7 @@ def test_an_applied_dependency_loads(tmp_path, existing):
 @pytest.mark.parametrize("declared", [
     "service: component:default/svc-new", "service: component:svc-new",
     "service: component:shop/svc-new", "service: resource:default/svc-new",
+    "{service: component:default/svc-new, name: Shown as this}",
 ])
 def test_a_dependency_declared_in_any_form_is_not_added_again(tmp_path, declared):
     path = _specs(tmp_path, "service: component:default/auth", declared)
@@ -183,6 +184,8 @@ NOT_V2 = [
     ({"service": "component:default/svc", "type": "unknown"}, "v2 has no 'type' key"),
     ({"service": "component:default/svc", "expected_availability": "high"}, "expected_availability"),
     ("svc", "it is not a mapping: 'svc'"),
+    # schema.json EntityRef allows one '/'.
+    ({"service": "component:default/shop/pay"}, "would load under another name"),
 ]
 
 
@@ -214,10 +217,14 @@ def test_an_edited_entry_that_loads_is_written_as_it_is(tmp_path, entry):
     assert yaml.safe_load(path.read_text())["spec"]["dependencies"] == [entry]
 
 
-def test_an_entry_an_older_learn_left_in_a_v2_manifest_is_reported(tmp_path):
+@pytest.mark.parametrize("entries", [
+    "    - service: component:ledger\n    - {name: svc, type: unknown}\n",
+    "    - {name: svc, type: unknown}\n    - service: component:ledger\n",
+])
+def test_an_entry_an_older_learn_left_in_a_v2_manifest_is_reported(tmp_path, entries):
     """It stops the manifest loading, so "already applied" would hide it."""
     path = tmp_path / "payments-api.yaml"
-    broken = V2 + "  dependencies:\n    - service: component:ledger\n    - {name: svc, type: unknown}\n"
+    broken = V2 + "  dependencies:\n" + entries
     path.write_text(broken)
     result = apply_recommendations(_plan("svc"), tmp_path)
     [skipped] = result.skipped
@@ -236,6 +243,12 @@ def test_another_broken_entry_does_not_stop_a_dependency(tmp_path):
 def test_a_v1_manifest_takes_an_entry_v2_would_not():
     rec = replace(_plan("svc").recommendations[0], proposed_value={"name": "svc", "type": "database"})
     assert reason_not_in_v2({"apiVersion": "srm/v1"}, rec) is None
+
+
+def test_only_a_dependency_must_load_as_one():
+    rec = replace(_plan("svc").recommendations[0], type="tighten_slo",
+                  field="metadata.labels.tier", proposed_value="high")
+    assert reason_not_in_v2({"apiVersion": "opensrm.nthlayer.io/v2"}, rec) is None
 
 
 def test_only_a_dependency_is_reshaped():
