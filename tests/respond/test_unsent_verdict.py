@@ -85,9 +85,14 @@ def _failing(module, *roles):
     return module
 
 
+# Core's own answers are 401, 403, 500 and 503 (nthlayer-core server.py,
+# auth.py). A proxy before it can give the other statuses, the client gives 0, and
+# lets the httpx errors other than a failed connect or a timeout through.
 _DOWN = [_refused(503, "unavailable"), _refused(0, "connection_failed"), _refused(429, "busy"),
          _refused(500, "http_500"), _refused(401, "unauthorized"), _refused(403, "forbidden"),
-         _refused(404, "not_found"), _refused(409, "conflict"), httpx.ReadError("dropped")]
+         _refused(404, "not_found"), _refused(409, "conflict"), httpx.ReadError("dropped"),
+         httpx.RemoteProtocolError("Server disconnected without sending a response."),
+         httpx.DecodingError("not gzip")]
 
 
 @pytest.mark.parametrize("role", ROLES)
@@ -128,7 +133,8 @@ async def test_a_step_waits_until_core_takes_its_verdict(role):
     assert incident.remediation.proposed_action == "rollback"
 
 
-@pytest.mark.parametrize("answer", _DOWN, ids=lambda a: str(getattr(a, "status_code", "raised")))
+@pytest.mark.parametrize(
+    "answer", _DOWN, ids=lambda a: str(getattr(a, "status_code", type(a).__name__)))
 async def test_any_other_failure_than_a_refusal_is_waited_out(answer):
     core = _DroppingCore()
     core.answers[("triage", "flag")] = answer
@@ -251,18 +257,25 @@ async def test_what_follows_an_answer_follows_a_kept_one_too():
 
 
 @pytest.mark.parametrize("role", ROLES)
-@pytest.mark.parametrize("status", [400, 413, 422])
-async def test_a_verdict_core_refuses_becomes_a_degraded_one(role, status):
+@pytest.mark.parametrize(("status", "error", "detail"), [
+    # As core sends them (server.py ``_unwrap_envelope`` and ``post_verdict``).
+    (400, "envelope_invalid", "envelope 'data' must be a JSON object"),
+    (422, "verdict_invalid", {"fields": ["type"]}),
+    # From a proxy with a body limit: text, which the client gives as the error.
+    (413, "<html>413 Request Entity Too Large</html>", None),
+], ids=["400", "422", "413"])
+async def test_a_verdict_core_refuses_becomes_a_degraded_one(role, status, error, detail):
     core = _DroppingCore()
     core.answers[(role.value, "flag")] = APIResult(
-        ok=False, status_code=status, error="verdict_invalid", detail={"field": "x"})
+        ok=False, status_code=status, error=error, detail=detail)
     module = _worker(core, _answers("first"))
     counted = _submit_errors()
     with capture_logs() as logs:
         await module.process_cycle()
     assert _submit_errors() == counted + 1
     (refused,) = [e for e in logs if e["event"] == "respond_verdict_submit_failed"]
-    assert refused["detail"] == {"field": "x"}
+    assert (refused["status_code"], refused["error"], refused["detail"]) == (
+        status, error, detail)
     (failed,) = [e for e in logs if e["event"] == "agent_execute_failed"]
     assert failed["role"] == role.value
     assert isinstance(failed["exc_info"], VerdictRefused)
@@ -364,10 +377,13 @@ async def test_a_kept_verdict_refused_later_fails_its_agent_alone(role):
     await module.process_cycle()
     for action in ("flag", "escalate"):
         core.answers[(role.value, action)] = _refused(422, "verdict_invalid")
-    await module.process_cycle()
+    with capture_logs() as logs:
+        await module.process_cycle()
     incident = _incident(module)
     assert incident.state == IncidentState.FAILED
     assert incident.metadata[HANDOVER_PENDING] == [role.value]
+    # The other one has nothing to hand over.
+    assert "respond_agent_handed_over" not in [e["event"] for e in logs]
 
 
 async def test_an_agent_core_refuses_for_good_does_not_hold_back_the_other():

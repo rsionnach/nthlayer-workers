@@ -818,33 +818,73 @@ async def test_a_snapshot_that_cannot_be_worked_does_not_stop_the_next(data):
     assert isinstance(event["exc_info"], Exception)
 
 
-async def test_a_dropped_connection_gives_up_no_snapshot_however_old():
-    """It says nothing of the snapshot, which the next cycle can write up."""
+@pytest.mark.parametrize("error", [
+    httpx.ReadError("dropped"),
+    httpx.RemoteProtocolError("Server disconnected without sending a response."),
+    httpx.DecodingError("not gzip"),
+], ids=lambda e: type(e).__name__)
+async def test_a_dropped_connection_gives_up_no_snapshot_however_old(error):
+    """It says nothing of the snapshot, which the next cycle can write up, nor
+    of the one after it."""
     core = FakeCore()
-    _incident(core, minutes_ago=2 * 24 * 60 + 1)
+    for n in (1, 2):
+        _incident(core, snapshot_id=f"csn-{n}", triggers=(f"vrd-breach-{n}",),
+                  minutes_ago=2 * 24 * 60 + 1, service=f"svc-{n}")
     module = LearnRetrospectiveModule(client=core)
-    get_cases = core.get_cases
+    get_cases, dropped = core.get_cases, []
 
-    async def dropped(*args, **kwargs):
-        raise httpx.ReadError("dropped")
-    core.get_cases = dropped
+    async def drops_the_first(*args, **kwargs):
+        if not dropped:
+            dropped.append(True)
+            raise error
+        return await get_cases(*args, **kwargs)
+    core.get_cases = drops_the_first
+
+    def written() -> set[str]:
+        return {r["data"]["correlation_snapshot_id"] for r in core.retrospectives}
     with structlog.testing.capture_logs() as logs:
         await module.process_cycle()
-    assert [e["log_level"] for e in logs if e["event"] == "retrospective_failed"] == ["warning"]
-    core.get_cases = get_cases
+    (failed,) = [e for e in logs if e["event"] == "retrospective_failed"]
+    assert failed["log_level"] == "warning"
+    assert written() == {"csn-1", "csn-2"} - {failed["snapshot_id"]}
+    assert len(written()) == 1
     await module.process_cycle()
-    assert [r["data"]["correlation_snapshot_id"] for r in core.retrospectives] == ["csn-fraud-1"]
+    assert written() == {"csn-1", "csn-2"}
 
 
-async def test_a_snapshot_with_no_readable_age_that_cannot_be_worked_is_given_up():
-    """Its age would never reach the limit. Core refuses a new one like this;
-    one restored from a saved position can hold it."""
+@pytest.mark.parametrize("minutes_ago", [3, 2 * 24 * 60 + 1], ids=["not due", "past giving up"])
+async def test_a_snapshot_that_was_read_is_only_held_when_it_is_not_written(minutes_ago):
+    """Not due yet, or core did not take the retrospective: nothing is wrong
+    with the snapshot, so it is not given up, whatever its age."""
+    core = FakeCore()
+    _incident(core, minutes_ago=minutes_ago)
+    module = LearnRetrospectiveModule(client=core)
+    core.fail.add("submit_assessment")
+    with structlog.testing.capture_logs() as logs:
+        await module.process_cycle()
+    assert list((await module.get_state())["pending"]) == ["csn-fraud-1"]
+    assert not {"retrospective_abandoned", "retrospective_failed",
+                "retrospective_chain_unreadable"} & {e["event"] for e in logs}
+    core.fail.clear()
+    await module.process_cycle()
+    assert len(core.retrospectives) == (0 if minutes_ago == 3 else 1)
+
+
+@pytest.mark.parametrize("restored", [False, True], ids=["from the feed", "restored"])
+async def test_a_snapshot_with_no_readable_age_that_cannot_be_worked_is_given_up(restored):
+    """Its age would never reach the limit. Core takes any text for created_at
+    (server.py ``_validate_record``)."""
     core = FakeCore()
     _incident(core, minutes_ago=30)
     bad = {**_snapshot(snapshot_id="csn-bad"), "created_at": "yesterday", "data": "text"}
     module = LearnRetrospectiveModule(client=core)
-    await module.restore_state({"pending": {"csn-bad": bad}})
-    await module.process_cycle()
+    if restored:
+        await module.restore_state({"pending": {"csn-bad": bad}})
+    else:
+        core.assessments.insert(0, bad)
+    with structlog.testing.capture_logs() as logs:
+        await module.process_cycle()
+    assert [e["snapshot_id"] for e in logs if e["event"] == "retrospective_abandoned"] == ["csn-bad"]
     assert "pending" not in await module.get_state()
     assert [r["data"]["correlation_snapshot_id"] for r in core.retrospectives] == ["csn-fraud-1"]
 
