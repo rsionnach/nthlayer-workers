@@ -497,10 +497,10 @@ class TestCorrelateCommandReasoning:
         # The model response needs to reference the actual group ID that
         # the engine will generate, which we don't know in advance.
         # So we mock reason_about_correlations to return a known result.
-        models_asked = []
+        asked = []
 
         async def mock_reasoning(groups, dep_graph, **kwargs):
-            models_asked.append(kwargs.get("model"))
+            asked.append((kwargs.get("model"), kwargs.get("max_tokens")))
             return {
                 "groups": [{
                     "group_id": groups[0].id,
@@ -526,10 +526,11 @@ class TestCorrelateCommandReasoning:
                 verdict_store_path=store_path,
                 reasoning=True,
                 reasoning_model="openai/the-chosen-model",
+                reasoning_max_tokens=77,
             )
 
         assert result == 0
-        assert models_asked == ["openai/the-chosen-model"]
+        assert asked == [("openai/the-chosen-model", 77)]
         from nthlayer_workers.observe.sqlite_store import SQLiteAssessmentStore
         from nthlayer_workers.observe.store import AssessmentFilter
         asm_store = SQLiteAssessmentStore(store_path)

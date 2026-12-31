@@ -18,7 +18,7 @@ from nthlayer_common.llm import BUILT_IN_MODEL
 from nthlayer_common.telemetry import init_telemetry
 
 from nthlayer_workers import TELEMETRY_SERVICE_NAME
-from nthlayer_workers.correlate.config import SitRepConfig, load_config
+from nthlayer_workers.correlate.config import DEFAULT_MAX_TOKENS, SitRepConfig, load_config
 from nthlayer_workers.correlate.correlation.changes import find_change_candidates
 from nthlayer_workers.correlate.correlation.dedup import deduplicate
 from nthlayer_workers.correlate.correlation.engine import CorrelationEngine
@@ -405,6 +405,7 @@ def correlate_command(
     respond_args: str | None = None,
     reasoning: bool = True,
     reasoning_model: str | None = None,
+    reasoning_max_tokens: int = DEFAULT_MAX_TOKENS,
     decision_store_path: str | None = None,
     trace_backend: object | None = None,  # TraceBackend Protocol (not runtime_checkable)
     trace_baseline_window: str = "1h",
@@ -551,7 +552,7 @@ def correlate_command(
         )
 
         if reasoning_available():
-            kwargs = {}
+            kwargs = {"max_tokens": reasoning_max_tokens}
             if reasoning_model:
                 kwargs["model"] = reasoning_model
             if trace_evidence:
@@ -744,6 +745,13 @@ def correlate_command(
     return 0
 
 
+def _token_cap(value: str) -> int:
+    cap = int(value)
+    if cap < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {cap}")
+    return cap
+
+
 def _build_parser() -> argparse.ArgumentParser:
     """Build the CLI argument parser."""
     parser = argparse.ArgumentParser(
@@ -787,6 +795,11 @@ def _build_parser() -> argparse.ArgumentParser:
     reasoning_group.add_argument("--reasoning", action="store_true", default=True, help="Enable model-based causal reasoning (default if API key set)")
     reasoning_group.add_argument("--no-reasoning", action="store_true", help="Disable model reasoning, use heuristic only")
     corr_parser.add_argument("--model", default=None, help=f"Model for reasoning (e.g. 'openai/gpt-4o', '{BUILT_IN_MODEL}')")
+    corr_parser.add_argument(
+        "--max-tokens", type=_token_cap, default=DEFAULT_MAX_TOKENS,
+        help="Most tokens a reply may use, thinking included (default: %(default)s). "
+             "Lower it for a model with a small context window.",
+    )
     # Forward flags for downstream components (passed through, not parsed by correlate)
     corr_parser.add_argument("--respond-args", default=None, help="JSON-encoded args to forward to nthlayer-respond")
     corr_parser.add_argument("--decision-store", default=None, help="Path to decision record SQLite DB for content-addressed records")
@@ -841,6 +854,7 @@ def main() -> None:
                 respond_args=args.respond_args,
                 reasoning=not args.no_reasoning,
                 reasoning_model=args.model,
+                reasoning_max_tokens=args.max_tokens,
                 decision_store_path=getattr(args, "decision_store", None),
                 trace_backend=_trace_backend,
             )

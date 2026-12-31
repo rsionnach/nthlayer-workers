@@ -142,16 +142,38 @@ def test_correlate_leaves_the_same_room_everywhere():
     assert ModelInterface()._max_tokens == SitRepConfig().model_max_tokens == 16_000
 
 
-@pytest.mark.parametrize(("argv", "expected"), [(["--model", "p/chosen"], "p/chosen"), ([], None)])
-def test_correlate_passes_its_model_flag_on(argv, expected, monkeypatch):
-    # None is llm_call's "use the default".
+def _run_correlate(argv, monkeypatch):
     monkeypatch.setattr(sys, "argv", [
         "nthlayer-correlate", "correlate", "--trigger-verdict", "v", "--prometheus-url", "u",
         "--specs-dir", "s", "--verdict-store", "db", *argv,
     ])
-    with patch.object(correlate_cli, "correlate_command", return_value=0) as command, pytest.raises(SystemExit):
+    with patch.object(correlate_cli, "correlate_command", return_value=0) as command, pytest.raises(SystemExit) as done:
         correlate_cli.main()
-    assert command.call_args.kwargs["reasoning_model"] == expected
+    return done.value.code, command
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    # None is llm_call's "use the default".
+    [(["--model", "p/chosen", "--max-tokens", "77"], ("p/chosen", 77)), ([], (None, 16_000))],
+    ids=["given", "not given"],
+)
+def test_correlate_passes_its_model_flags_on(argv, expected, monkeypatch):
+    _, command = _run_correlate(argv, monkeypatch)
+    sent = command.call_args.kwargs
+    assert (sent["reasoning_model"], sent["reasoning_max_tokens"]) == expected
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "many"])
+def test_correlate_refuses_a_token_cap_no_model_takes(value, monkeypatch):
+    code, command = _run_correlate(["--max-tokens", value], monkeypatch)
+    assert code == 2
+    command.assert_not_called()
+
+
+def test_correlate_takes_a_cap_of_one(monkeypatch):
+    code, command = _run_correlate(["--max-tokens", "1"], monkeypatch)
+    assert (code, command.call_args.kwargs["reasoning_max_tokens"]) == (0, 1)
 
 
 @pytest.mark.parametrize(

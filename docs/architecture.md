@@ -865,7 +865,8 @@ from `config.verdict_store_path`, opensrm-saun.1.2.1 removes
 `correlation_snapshot` ASSESSMENT to `SQLiteAssessmentStore` sharing
 verdict store db file; `--reasoning` / `--no-reasoning` mutually
 exclusive group (default reasoning=True); `--model` flag for
-reasoning model override; `--trace-backend choices=["tempo"]` +
+reasoning model override; `--max-tokens` (default 16000) for its reply
+cap, thinking included; `--trace-backend choices=["tempo"]` +
 `--tempo-endpoint` + `--trace-detail choices=["summary","full"]`;
 when `--trace-backend=tempo`, instantiates
 `TempoTraceBackend(endpoint, use_service_graphs=True)`;

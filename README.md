@@ -140,7 +140,9 @@ run by hand start from the same default, and each can name another:
 | `nthlayer_workers.correlate.cli serve` and `replay` | no default | `model.model` |
 
 `respond respond --model` wins over the file. `correlate correlate` reads no
-file, only `--model`. `NTHLAYER_LLM_TIMEOUT` (seconds, default 60) limits
+file, only `--model` and `--max-tokens` (default 16,000; lower it for a model
+with a small context window, or set `model.max_tokens` for `serve` and
+`replay`). `NTHLAYER_LLM_TIMEOUT` (seconds, default 60) limits
 correlate's reasoning call.
 
 ## Container image
