@@ -184,19 +184,21 @@ NOT_V2 = [
     ({"service": "svc"}, "Invalid Backstage entity reference: 'svc'"),
     ({"service": "component:default/svc", "type": "unknown"}, "v2 has no 'type' key"),
     ({"service": "component:default/svc", "expected_availability": "high"}, "expected_availability"),
+    ({"name": None, "type": "unknown"}, "Dependency missing 'service' field"),
     ("svc", "it is not a mapping: 'svc'"),
     # schema.json EntityRef allows one '/'.
     ({"service": "component:default/shop/pay"}, "would load under another name"),
 ]
 
 
+@pytest.mark.parametrize("force", [False, True])
 @pytest.mark.parametrize("entry, why", NOT_V2)
-def test_an_entry_that_would_stop_the_manifest_loading_is_not_written(tmp_path, entry, why):
+def test_an_entry_that_would_stop_the_manifest_loading_is_not_written(tmp_path, entry, why, force):
     """A plan can be edited, by hand or with --interactive's m key."""
     path = _specs(tmp_path)
     plan = _plan("svc")
     plan = replace(plan, recommendations=[replace(plan.recommendations[0], proposed_value=entry)])
-    result = apply_recommendations(plan, tmp_path)
+    result = apply_recommendations(plan, tmp_path, force=force)
     [skipped] = result.skipped
     assert (result.applied, result.exit_code) == ([], 2)
     assert skipped.outcome is OutcomeKind.TARGET_PATH_MISSING
@@ -218,21 +220,35 @@ def test_an_edited_entry_that_loads_is_written_as_it_is(tmp_path, entry):
     assert yaml.safe_load(path.read_text())["spec"]["dependencies"] == [entry]
 
 
-@pytest.mark.parametrize("entries", [
-    "    - service: component:ledger\n    - {name: svc, type: unknown}\n",
-    "    - {name: svc, type: unknown}\n    - service: component:ledger\n",
+MISSING = "Dependency missing 'service' field"
+
+
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("entries, why", [
+    ("    - service: component:ledger\n    - {name: svc, type: unknown}\n", MISSING),
+    ("    - {name: svc, type: unknown}\n    - service: component:ledger\n", MISSING),
+    ("    - service: component:default/svc\n    - {name: svc, type: unknown}\n", MISSING),
+    ("    - {service: svc, name: svc}\n", "Invalid Backstage entity reference: 'svc'. Expected "
+     "format: 'component:namespace/name' or 'resource:namespace/name'"),
 ])
-def test_an_entry_an_older_learn_left_in_a_v2_manifest_is_reported(tmp_path, entries):
+def test_an_entry_an_older_learn_left_in_a_v2_manifest_is_reported(tmp_path, entries, why, force):
     """It stops the manifest loading, so "already applied" would hide it."""
     path = tmp_path / "payments-api.yaml"
     broken = V2 + "  dependencies:\n" + entries
     path.write_text(broken)
-    result = apply_recommendations(_plan("svc"), tmp_path)
+    result = apply_recommendations(_plan("svc"), tmp_path, force=force)
     [skipped] = result.skipped
     assert (skipped.outcome, result.exit_code) == (OutcomeKind.TARGET_PATH_MISSING, 2)
-    assert skipped.detail == ("the manifest already has this dependency, and does not load: "
-                              "Dependency missing 'service' field")
+    assert skipped.detail == f"the manifest already has this dependency, and does not load: {why}"
     assert path.read_text() == broken
+
+
+def test_an_empty_dependencies_key_is_left_as_it_is(tmp_path):
+    path = tmp_path / "payments-api.yaml"
+    path.write_text(V2 + "  dependencies:\n")
+    result = apply_recommendations(_plan("svc"), tmp_path)
+    assert [r.outcome for r in result.skipped] == [OutcomeKind.DRIFT_DETECTED]
+    assert path.read_text() == V2 + "  dependencies:\n"
 
 
 def test_another_broken_entry_does_not_stop_a_dependency(tmp_path):

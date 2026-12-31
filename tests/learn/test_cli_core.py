@@ -156,6 +156,34 @@ def test_list_shows_a_verdict_that_names_no_service(capsys, core):
     assert run(capsys, "list", "--core-url", core.url)[1].endswith("  triage  -\n")
 
 
+@pytest.mark.parametrize("fields, shown_as", [
+    ({"producer": "bot"}, "pending       conf=0.80  -  triage"),
+    ({"producer": {}}, "pending       conf=0.80  -  triage"),
+    ({"judgment": {"confidence": 1}}, "pending       conf=1.00  nthlayer-respond  triage"),
+    ({"judgment": {"confidence": 0}}, "pending       conf=0.00  nthlayer-respond  triage"),
+    ({"outcome": {"status": ["x"]}}, "['x']         conf=0.80  nthlayer-respond  triage"),
+])
+def test_list_shows_the_odd_records_core_accepts(capsys, core, fields, shown_as):
+    """Core 5.7 checks a verdict's id, type and created_at, and stores the rest."""
+    core.put_verdict({"id": "v", "type": "triage", "created_at": at(60), "service": "s",
+                      "producer": {"system": "nthlayer-respond"}, "judgment": {"confidence": 0.8},
+                      **fields})
+    assert run(capsys, "list", "--core-url", core.url)[1].split("  ", 2)[2] == f"{shown_as}  s\n"
+
+
+@pytest.mark.parametrize("fields", [
+    {"outcome": {"status": ["x"]}}, {"outcome": {"status": {}}}, {"judgment": "x"}, {}])
+def test_accuracy_counts_the_odd_records_core_accepts(capsys, core, fields):
+    verdict(core, "ok")
+    outcome(core, "ok", "confirmed")
+    core.put_verdict({"id": "odd", "type": "triage", "created_at": at(60),
+                      "producer": {"system": "nthlayer-respond"}, **fields})
+    out = run(capsys, "accuracy", "--producer", "nthlayer-respond", "--core-url", core.url)[1]
+    assert "Total verdicts:    2\n" in out
+    assert "Resolved:          1\n" in out
+    assert "(confirmed):  0.800\n" in out
+
+
 def test_core_is_asked_for_its_largest_page(capsys, core):
     """LIMIT_CAP in nthlayer-core's server.py. Core lowers a larger limit to it
     without saying so, and a full page would then read as the last one."""
@@ -179,10 +207,47 @@ def test_every_page_is_read_once(capsys, core, monkeypatch, held, same_instant):
     assert listed(capsys, core, "--limit", "0") == [f"v{i}" for i in reversed(range(held))]
 
 
-@pytest.mark.parametrize("held", [3, 4])
-def test_a_page_of_verdicts_in_one_instant_is_an_error(capsys, core, monkeypatch, held):
+@pytest.mark.parametrize("argv, expected", [
+    (("--type", "triage"), ["t1", "t2", "t3", "t4", "t5"]),
+    (("--producer", "bot"), ["q1", "t2", "q3", "t4", "q5"]),
+    (("--status", "confirmed"), ["t1", "q5"]),
+    ((), ["t1", "q1", "t2", "q2", "t3", "q3", "t4", "q4", "t5", "q5"]),
+])
+def test_later_pages_are_filtered_as_the_first_is(capsys, core, monkeypatch, argv, expected):
+    monkeypatch.setattr(core_reads, "PAGE_LIMIT", 3)
+    for i in range(1, 6):
+        for offset, name in enumerate("tq"):
+            verdict(core, f"{name}{i}", 20 * i + 10 * offset,
+                    vtype="triage" if name == "t" else "quality_breach",
+                    producer="bot" if (i % 2 == 0) == (name == "t") else "other")
+    outcome(core, "t1", "confirmed", 45)
+    outcome(core, "q5", "confirmed", 45)
+    assert listed(capsys, core, "--limit", "0", *argv) == expected
+
+
+def test_later_pages_keep_to_the_window(capsys, core, monkeypatch):
+    monkeypatch.setattr(core_reads, "PAGE_LIMIT", 3)
+    for i in range(1, 11):
+        verdict(core, f"v{i}", 10 * i)
+    argv = ("accuracy", "--producer", "nthlayer-respond", "--core-url", core.url)
+    assert "Total verdicts:    7\n" in run(capsys, *argv, "--window", "75m")[1]
+    assert "Total verdicts:    10\n" in run(capsys, *argv)[1]
+
+
+def test_a_page_of_outcomes_does_not_end_the_reading(capsys, core, monkeypatch):
+    monkeypatch.setattr(core_reads, "PAGE_LIMIT", 3)
+    for i in range(4):
+        verdict(core, f"v{i}", 60 - i)
+        outcome(core, f"v{i}", "confirmed", 10 - i)
+    assert listed(capsys, core) == ["v3", "v2", "v1", "v0"]
+
+
+@pytest.mark.parametrize("newer, held", [(0, 3), (0, 4), (2, 3)])
+def test_a_page_of_verdicts_in_one_instant_is_an_error(capsys, core, monkeypatch, newer, held):
     """Three could be all of them, but core's answer would be the same for more."""
     monkeypatch.setattr(core_reads, "PAGE_LIMIT", 3)
+    for i in range(newer):
+        verdict(core, f"n{i}", 30 - i)
     for i in range(held):
         verdict(core, f"v{i}", 60)
     code, out, err = run(capsys, "accuracy", "--producer", "nthlayer-respond", "--core-url", core.url)
@@ -339,8 +404,11 @@ def test_a_snapshot_older_than_the_newest_page_with_no_retrospective_says_so(cap
         f"has gone quiet (core: {core.url})")
 
 
-@pytest.mark.parametrize("fields", [{}, {"data": None}, {"data": {}}, {"data": {"parent_ids": None}}])
+@pytest.mark.parametrize("fields", [
+    {}, {"data": None}, {"data": {}}, {"data": "text"}, {"data": ["breach-1"]}, {"data": 5},
+    {"data": {"parent_ids": None}}, {"data": {"parent_ids": 5}}, {"data": {"parent_ids": "breach-1"}}])
 def test_a_snapshot_that_names_no_breach_is_passed_over(capsys, core, fields):
+    """Core stores a snapshot's data as it came, whatever it is."""
     incident(core)
     core.assessments.append({"id": "bare", "kind": "correlation_snapshot", "created_at": at(1),
                              "service": "svc", **fields})
@@ -364,12 +432,14 @@ def test_an_incident_still_open_says_so(capsys, core, ref):
         f"has gone quiet (core: {core.url})")
 
 
-@pytest.mark.parametrize("seed", ["case", "verdict"])
+@pytest.mark.parametrize("seed", ["case", {}, {"parent_ids": None}])
 def test_an_incident_no_snapshot_names_says_so(capsys, core, seed):
+    """Core takes null for a verdict's parent_ids, and nothing else but a list."""
+    incident(core)
     if seed == "case":
         core.put_case("case-X", "pruned-breach")
     else:
-        verdict(core, "X", vtype="quality_breach")
+        verdict(core, "X", vtype="quality_breach", **seed)
     assert shown(capsys, core, "X") == (
         1, "", "error: none of core's newest 1000 correlation snapshots names X, "
         f"so its retrospective cannot be found (core: {core.url})")
@@ -470,14 +540,15 @@ def test_dependencies_the_retrospective_could_not_read_are_noted(capsys, core):
     assert "does not say which dependencies fraud-detect declares" in err
 
 
+@pytest.mark.parametrize("ref", ["snap-1", "breach-1"])
 @pytest.mark.parametrize("blast", [("fraud-detect",), ()])  # with (), the engine logs a line
-def test_an_incident_that_gives_none_says_so(capsys, core, blast):
+def test_an_incident_that_gives_none_says_so(capsys, core, blast, ref):
     structlog.reset_defaults()  # as in a new process
     incident(core, blast=blast)
-    code, out, err = run(capsys, "recommendations", "--incident", "snap-1", "--core-url", core.url)
+    code, out, err = run(capsys, "recommendations", "--incident", ref, "--core-url", core.url)
     assert code == 0
     assert yaml.safe_load(out)["recommendations"] == []
-    assert err.splitlines()[-1] == "note: snap-1 gives no recommendations"
+    assert err.splitlines()[-1] == f"note: {ref} gives no recommendations"
 
 
 def test_an_incident_is_read_from_the_local_core_by_default(monkeypatch):

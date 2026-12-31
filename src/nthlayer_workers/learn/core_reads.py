@@ -110,7 +110,7 @@ async def accuracy_report(
     confidences: dict[str, list[float]] = {"confirmed": [], "overridden": []}
     async for verdict in read_verdicts(client, producer=producer, created_after=created_after):
         total += 1
-        status = outcome_status(verdict)
+        status = str(outcome_status(verdict))  # core stores any JSON there, a list too
         if status in counts:
             counts[status] += 1
         if status in confidences and (value := confidence(verdict)) is not None:
@@ -160,7 +160,7 @@ async def find_retrospective(client: CoreAPIClient, ref: str) -> dict:
     anchor = ref if case_anchor is None else case_anchor
     verdict = _record(await client.get_verdict(anchor), "the incident's verdict")
     matches = await _snapshots_naming(
-        client, ids=(verdict or {}).get("parent_ids") or [], breach=anchor)
+        client, ids=_parent_ids(verdict), breach=anchor)
     for snapshot in matches:
         found = await _assessment(client, retrospective_id(snapshot))
         if found is not None:
@@ -173,6 +173,14 @@ async def find_retrospective(client: CoreAPIClient, ref: str) -> dict:
             "so its retrospective cannot be found"
         )
     raise CoreReadError(f"core holds no incident, case, snapshot or verdict {ref}")
+
+
+def _parent_ids(holder: Any) -> list:
+    """The ``parent_ids`` of a verdict, which may be null, or of a snapshot's
+    data. Core stores that as it came, whatever it is, and one odd snapshot must
+    not stop the others being read."""
+    found = holder.get("parent_ids") if isinstance(holder, dict) else None
+    return found if isinstance(found, list) else []
 
 
 async def _case_anchor(client: CoreAPIClient, ref: str) -> str | None:
@@ -195,7 +203,7 @@ async def _snapshots_naming(client: CoreAPIClient, *, ids: list[str], breach: st
         "correlation snapshots", list)
     return [
         s for s in snapshots
-        if s["id"] in ids or breach in ((s.get("data") or {}).get("parent_ids") or [])
+        if s["id"] in ids or breach in _parent_ids(s.get("data"))
     ]
 
 
