@@ -51,6 +51,7 @@ from nthlayer_workers.respond.types import (
     IncidentContext,
     IncidentState,
 )
+from nthlayer_workers.respond.verdict_submission import STEP_VERDICTS, Submission
 from nthlayer_workers.respond.worker_helpers import (
     open_from_breach,
     open_from_snapshot,
@@ -347,12 +348,17 @@ class RespondModule:
         self._cooldowns.update(_cooldowns_from_state(state.get("cooldowns")))
         for incident_id, raw in (state.get("incidents") or {}).items():
             try:
-                self._incidents[incident_id] = incident_context_from_dict(raw)
+                context = incident_context_from_dict(raw)
             except (KeyError, ValueError, TypeError):
                 logger.warning(
                     "respond_state_restore_skipped_corrupt_incident",
                     incident_id=incident_id,
                 )
+                continue
+            if not isinstance(context.metadata.get(STEP_VERDICTS, {}), dict):
+                logger.warning("respond_step_verdicts_unreadable", incident_id=incident_id)
+                del context.metadata[STEP_VERDICTS]  # the step's agents answer again
+            self._incidents[incident_id] = context
 
     def _start_from_cursors(self, cursors: dict) -> None:
         """Take up the timestamp cursors saved before 9.1."""
@@ -466,6 +472,10 @@ class RespondModule:
         Incidents in TERMINAL_STATES are skipped: they need only the hand-over
         of a FAILED one (_hand_over_failed_incidents) and terminal retention
         pruning, at the end of process_cycle and in get_state().
+
+        The drive stops at an incident that waits for core, since the next one
+        would wait as long, and that incident goes last, so that one core never
+        takes does not hold back the others.
         """
         # Snapshot the incident IDs to avoid mutation-during-iteration if
         # _ingest_triggers were ever extended to run concurrently with this.
@@ -485,6 +495,9 @@ class RespondModule:
             try:
                 updated = await coordinator.run(context)
                 self._incidents[incident_id] = updated
+                if STEP_VERDICTS in updated.metadata and updated.state not in TERMINAL_STATES:
+                    self._incidents[incident_id] = self._incidents.pop(incident_id)
+                    return
             except Exception:  # noqa: BLE001
                 logger.exception(
                     "respond_incident_drive_failed",
@@ -503,9 +516,9 @@ class RespondModule:
 
         An agent that fails writes a degraded verdict, by which the Bench names
         it and asks a person to take over. One cut off by the step timeout, or
-        by an error, wrote none, and the Bench would wait for it for ever. So
-        its degraded verdict is written here, from what the coordinator left in
-        ``metadata[HANDOVER_PENDING]``.
+        by an error, may have none in core, and the Bench would wait for it for
+        ever. So the verdict it owes is written here (``AgentBase.hand_over``),
+        from what the coordinator left in ``metadata[HANDOVER_PENDING]``.
 
         What core does not take is tried again next cycle, for as long as the
         incident is kept: a core that is slow or down may be what failed the
@@ -521,25 +534,30 @@ class RespondModule:
                 return
 
     async def _hand_over(self, context: IncidentContext) -> bool:
-        """Write the degraded verdict of each agent still pending. False at the
-        first that core did not take."""
+        """Write the verdict each agent still pending owes. False when one is
+        left: it stops at the first core could not take, and goes on past one
+        that core refuses, which says nothing of the next."""
         pending = context.metadata[HANDOVER_PENDING]
-        while pending:
-            role = pending[0]
+        for role in list(pending):
             try:
                 agent = self._ensure_agents()[AgentRole(role)]
-                stored = await agent.hand_over(context, str(context.error))
+                sent = await agent.hand_over(context, str(context.error))
             except Exception:  # noqa: BLE001 - the client can raise a transport error
                 logger.exception("respond_handover_failed", incident_id=context.id, role=role)
                 return False
-            if not stored:
+            if sent is Submission.FAILED:
                 return False
-            pending.pop(0)
+            if sent is Submission.REFUSED:
+                continue
+            pending.remove(role)
             logger.warning(
                 "respond_agent_handed_over",
                 incident_id=context.id, role=role, reason=context.error,
             )
+        if pending:
+            return False
         del context.metadata[HANDOVER_PENDING]
+        context.metadata.pop(STEP_VERDICTS, None)
         return True
 
     # ------------------------------------------------------------------ #
@@ -1273,10 +1291,7 @@ class RespondModule:
         """
         from nthlayer_common.verdicts import create as verdict_create
 
-        from nthlayer_workers.respond.verdict_submission import (
-            Submission,
-            submit_verdict_to_core,
-        )
+        from nthlayer_workers.respond.verdict_submission import submit_verdict_to_core
 
         v = verdict_create(
             subject={
@@ -1302,7 +1317,7 @@ class RespondModule:
         v.parent_ids = [parent] if parent else list(context.trigger_verdict_ids)
         v.id = derived_id("vrd", context.id, "approval", parent or "", judgment_action)
         sent = await submit_verdict_to_core(self.client, v, deployment_id=self.deployment_id)
-        if sent is not Submission.FAILED:
+        if sent.in_core:
             context.verdict_chain.append(v.id)
 
     @staticmethod

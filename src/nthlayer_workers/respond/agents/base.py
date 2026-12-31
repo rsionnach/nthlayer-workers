@@ -12,7 +12,7 @@ from typing import Any
 import structlog
 from nthlayer_common.llm_structured import structured_call_with_usage
 from nthlayer_common.telemetry import emit_llm_event
-from nthlayer_common.verdicts import Verdict
+from nthlayer_common.verdicts import Verdict, from_dict, to_dict
 from nthlayer_common.verdicts import create as verdict_create
 
 from nthlayer_workers.derived_ids import derived_id
@@ -20,8 +20,12 @@ from nthlayer_workers.llm_provider import provider_for_model
 from nthlayer_workers.respond.context_store import result_from_dict
 from nthlayer_workers.respond.types import AgentRole, IncidentContext
 from nthlayer_workers.respond.verdict_submission import (
+    STEP_VERDICTS,
+    StepMustWait,
     StoredVerdictUnreadable,
     Submission,
+    VerdictNotStored,
+    VerdictRefused,
     submit_verdict_to_core,
 )
 
@@ -246,27 +250,55 @@ class AgentBase(ABC):
             context.metadata["escalation_pending"] = True
 
         # Persist via configured backend (exactly one is set; checked at __init__).
-        # Worker mode: only append to verdict_chain on successful submission so
-        # the in-memory chain stays consistent with core's lineage graph. A
-        # failed submission must not produce a dangling parent_ids reference
-        # for the next verdict; the next verdict will instead chain to the
-        # previous successfully-submitted verdict (or to the trigger if none).
         if self._client is not None:
             # The last completed step, as communication runs in two steps. The
             # action, as a degraded verdict may follow the same step's normal
             # one [opensrm-vsgd].
             v.id = derived_id("vrd", context.id, self.role.value,
                               str(context.last_completed_step_index), action)
-            sent = await submit_verdict_to_core(self._client, v, deployment_id=self._deployment_id)
-            if sent is Submission.FAILED:
-                return v, sent  # not appended; next verdict chains to last successful predecessor
+            sent = await self._send(context, v)
         else:
             self._verdict_store.put(v)
             sent = Submission.STORED
-        if v.id not in context.verdict_chain:  # there already when a step runs again
             context.verdict_chain.append(v.id)
 
         return v, sent
+
+    async def _send(self, context: IncidentContext, verdict: Verdict) -> Submission:
+        """Submit to core, and add to the chain what core holds: a verdict it
+        does not hold must not become the next one's parent. The verdict is kept
+        for the step from before it is sent, as the step timeout may end the wait
+        for core's answer. One core refuses is dropped."""
+        context.metadata.setdefault(STEP_VERDICTS, {})[self.role.value] = to_dict(verdict)
+        sent = await submit_verdict_to_core(
+            self._client, verdict, deployment_id=self._deployment_id)
+        if sent is Submission.REFUSED:
+            del context.metadata[STEP_VERDICTS][self.role.value]
+        # In the chain already when a step runs again.
+        if sent.in_core and verdict.id not in context.verdict_chain:
+            context.verdict_chain.append(verdict.id)
+        return sent
+
+    def _kept_verdict(self, context: IncidentContext) -> Verdict | None:
+        """This agent's verdict in the current step, if it has answered."""
+        kept = context.metadata.get(STEP_VERDICTS, {}).get(self.role.value)
+        if kept is None:
+            return None
+        try:
+            return from_dict(kept)
+        except Exception:  # noqa: BLE001 - restored damaged: the agent answers again
+            log.warning("kept_verdict_unreadable", role=self.role.value,
+                        incident=context.id, exc_info=True)
+            del context.metadata[STEP_VERDICTS][self.role.value]
+            return None
+
+    @staticmethod
+    def _require_in_core(verdict: Verdict, sent: Submission) -> None:
+        """Go on only from a verdict core holds."""
+        if sent is Submission.FAILED:
+            raise VerdictNotStored(verdict.id)
+        if sent is Submission.REFUSED:
+            raise VerdictRefused(f"core refused verdict {verdict.id}")
 
     async def _stored_result(self, verdict_id: str) -> Any:
         """The result in the verdict core kept for this step. Raises
@@ -458,11 +490,16 @@ class AgentBase(ABC):
         log.warning("agent_summary_empty", role=role, incident=context.id)
         return "Agent response produced no summary — see raw output"
 
-    async def hand_over(self, context: IncidentContext, reason: str) -> bool:
-        """Write this agent's degraded verdict for a step that was cut off
-        before the agent could [opensrm-g8eaa]. False when core did not take it."""
+    async def hand_over(self, context: IncidentContext, reason: str) -> Submission:
+        """Write the verdict this agent still owes for a step that was cut off:
+        its answer when it has given one, else a degraded one [opensrm-g8eaa]."""
+        kept = self._kept_verdict(context)
+        if kept is not None:
+            sent = await self._send(context, kept)
+            if sent is not Submission.REFUSED:
+                return sent
         _, sent = await self._degraded_verdict(context, reason)
-        return sent is not Submission.FAILED
+        return sent
 
     async def _degraded_verdict(
         self, context: IncidentContext, reason: str
@@ -605,7 +642,15 @@ class AgentBase(ABC):
 
         Template method — orchestrates the call sequence; subclasses
         provide judgment via build_prompt / parse_response / _apply_result.
+
+        An agent that has answered in this step sends its answer again, which
+        core takes once, and the model is not asked.
+        Raises StepMustWait when the step has to run again, and VerdictRefused
+        when core takes neither this agent's answer nor its degraded verdict.
         """
+        kept = self._kept_verdict(context)
+        if kept is not None:
+            return await self._resend(context, kept)
         try:
             system, user = self.build_prompt(context)
             if self.response_model is not None:
@@ -629,6 +674,7 @@ class AgentBase(ABC):
                 reasoning=getattr(result, "reasoning", ""),
                 metadata={"custom": {**custom, "result": dataclasses.asdict(result)}},
             )
+            self._require_in_core(verdict, sent)
             if sent is Submission.ALREADY_STORED:
                 result = await self._stored_result(verdict.id)
             context = self._apply_result(context, result)
@@ -636,12 +682,37 @@ class AgentBase(ABC):
             # Slack notification (fail-open, opt-in via SLACK_WEBHOOK_URL)
             await self._notify_slack(context)
             context = await self._post_execute(context, result)
-        except StoredVerdictUnreadable:
+        except StepMustWait:
             raise
         except Exception as exc:  # noqa: BLE001
-            log.warning("agent_execute_failed", role=self.role.value,
-                        error=str(exc), exc_info=True)
-            await self._degraded_verdict(context, str(exc))
+            await self._degrade(context, exc)
+        return context
+
+    async def _degrade(self, context: IncidentContext, exc: Exception) -> None:
+        """Leave the step to a person."""
+        log.warning("agent_execute_failed", role=self.role.value, error=str(exc), exc_info=exc)
+        self._require_in_core(*await self._degraded_verdict(context, str(exc)))
+
+    async def _resend(self, context: IncidentContext, verdict: Verdict) -> IncidentContext:
+        """Send again the answer kept for this step, and go on from it as
+        ``execute`` does. Only a worker with a client keeps a verdict, and it
+        has no local store: the decision record and the Slack notification that
+        need one have no place here."""
+        try:
+            sent = await self._send(context, verdict)
+            self._require_in_core(verdict, sent)
+            if verdict.judgment.action == "escalate":  # degraded: no answer to go on from
+                return context
+            if sent is Submission.ALREADY_STORED:
+                result = await self._stored_result(verdict.id)
+            else:
+                result = result_from_dict(self.role, verdict.metadata.custom["result"])
+            context = self._apply_result(context, result)
+            return await self._post_execute(context, result)
+        except StepMustWait:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            await self._degrade(context, exc)
         return context
 
     async def _post_execute(

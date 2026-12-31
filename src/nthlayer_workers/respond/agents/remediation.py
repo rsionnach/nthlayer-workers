@@ -16,6 +16,7 @@ from nthlayer_workers.respond.types import (
     IncidentContext,
     RemediationResult,
 )
+from nthlayer_workers.respond.verdict_submission import STEP_VERDICTS
 
 _PROMPT_PATH = PROMPTS_DIR / "remediation.yaml"
 
@@ -242,6 +243,9 @@ class RemediationAgent(AgentBase):
             and result.proposed_action is not None
             and self._registry is not None
         ):
+            # A step that runs out of time from here on has waited for the
+            # action, not for core: it fails, and does not run the action again.
+            context.metadata.get(STEP_VERDICTS, {}).pop(self.role.value, None)
             try:
                 exec_result = await self._registry.execute(
                     result.proposed_action, result.target, context

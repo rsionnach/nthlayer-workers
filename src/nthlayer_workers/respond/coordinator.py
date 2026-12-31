@@ -19,10 +19,15 @@ from nthlayer_workers.respond.safe_actions.registry import run_failure
 from nthlayer_workers.respond.types import (
     TERMINAL_STATES,
     AgentRole,
+    CommunicationResult,
     IncidentContext,
     IncidentState,
 )
-from nthlayer_workers.respond.verdict_submission import StoredVerdictUnreadable
+from nthlayer_workers.respond.verdict_submission import (
+    STEP_VERDICTS,
+    StepMustWait,
+    VerdictRefused,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -371,11 +376,17 @@ class Coordinator:
                     await asyncio.wait_for(coro, timeout=timeout)
                 else:
                     await coro
-            except StoredVerdictUnreadable as exc:
-                logger.warning("step_waits_for_stored_verdict", incident=context.id, error=str(exc))
-                context.communication = communication_before
+            except StepMustWait as exc:
+                return self._wait_for_core(context, communication_before, exc)
+            except VerdictRefused as exc:
+                mark_failed(context, f"verdict_refused: {exc}", unfinished)
+                self._context_store.save(context)
                 return context
-            except TimeoutError:
+            except TimeoutError as exc:
+                # With every agent's answer in, it was core that took too long.
+                answered = context.metadata.get(STEP_VERDICTS, {})
+                if all(role.value in answered for role in step_roles):
+                    return self._wait_for_core(context, communication_before, exc)
                 step_label = (
                     step_roles[0].value
                     if len(step_roles) == 1
@@ -389,6 +400,7 @@ class Coordinator:
 
             # Persist after step
             context.last_completed_step_index = step_index
+            context.metadata.pop(STEP_VERDICTS, None)
             self._context_store.save(context)
 
             # After triage (step 0): fire on-call escalation if configured
@@ -419,16 +431,22 @@ class Coordinator:
 
         return context
 
+    @staticmethod
+    def _wait_for_core(
+        context: IncidentContext, communication: CommunicationResult | None, exc: Exception
+    ) -> IncidentContext:
+        """Leave the incident at the step, to run again next cycle."""
+        logger.warning("step_waits_for_core", incident=context.id,
+                       reason=type(exc).__name__, error=str(exc))
+        context.communication = communication
+        return context
+
     async def _run_agent(
         self, context: IncidentContext, role: AgentRole, unfinished: list[AgentRole]
     ) -> None:
-        """Run one agent, and take it off ``unfinished`` once it has ended: it
-        has then sent its verdict, normal or degraded. One that raised has not."""
-        try:
-            await self._agents[role].execute(context)
-        except StoredVerdictUnreadable:
-            unfinished.remove(role)  # core holds its verdict
-            raise
+        """Run one agent, and take it off ``unfinished`` once core holds its
+        verdict, normal or degraded, and the agent has gone on from it."""
+        await self._agents[role].execute(context)
         unfinished.remove(role)
 
     async def _run_serial_step(
@@ -450,9 +468,11 @@ class Coordinator:
         tasks = [self._run_agent(context, role, unfinished) for role in roles]
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
-        for result in results:
-            if isinstance(result, StoredVerdictUnreadable):
-                raise result
+        # A refusal first: it ends the incident, and what waits is handed over.
+        for kind in (VerdictRefused, StepMustWait):
+            for result in results:
+                if isinstance(result, kind):
+                    raise result
 
         # strict=True: asyncio.gather preserves task order, so len(results)
         # must equal len(roles) — surface any future drift loudly.

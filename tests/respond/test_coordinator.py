@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from nthlayer_common.verdicts import create as verdict_create
+from structlog.testing import capture_logs
 
 from nthlayer_workers.respond.context_store import SQLiteContextStore
 from nthlayer_workers.respond.coordinator import PIPELINE, Coordinator
@@ -284,6 +285,21 @@ async def test_parallel_step_failure_isolation(make_coordinator, triggered_conte
     assert result.investigation is not None
     # Pipeline should continue despite communication failure
     assert result.remediation is not None
+
+
+@pytest.mark.parametrize(("role", "event", "level"), [
+    (AgentRole.INVESTIGATION, "investigation_failed", "error"),
+    (AgentRole.COMMUNICATION, "communication_failed", "warning"),
+])
+async def test_an_agent_that_raised_in_the_parallel_step_is_logged(
+    make_coordinator, triggered_context, role, event, level
+):
+    coord = make_coordinator({role: make_mock_agent(role, side_effect=Exception("broke"))})
+    with capture_logs() as logs:
+        await coord.run(triggered_context)
+    assert [(e["event"], e["log_level"], e["error"], e["incident"])
+            for e in logs if e["event"].endswith("_failed")] == [
+        (event, level, "broke", triggered_context.id)]
 
 
 async def test_parallel_step_investigation_failure_logged(
