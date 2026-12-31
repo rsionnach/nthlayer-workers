@@ -101,6 +101,7 @@ class TestComputeCost:
     def test_haiku_costs_more_for_a_long_prompt(self):
         assert _compute_cost("claude-haiku-5-5", 100_000, 0) == pytest.approx(0.01)
         assert _compute_cost("claude-haiku-5-5", 100_001, 0) is None
+        assert _compute_cost("anthropic/claude-haiku-5-5", 100_001, 0) is None
         assert _compute_cost("claude-sonnet-5", 100_001, 0) is not None
 
     def test_unknown_model(self):
@@ -186,6 +187,8 @@ class TestEvaluate:
 
         score = await evaluator.evaluate(sample_output, ["x"])
         assert score.cost_usd == pytest.approx(0.007)
+        sent = mock_call.call_args.kwargs
+        assert (sent["model"], sent["max_tokens"], sent["timeout"]) == ("anthropic/claude-sonnet-5", 4096, 30)
 
     @patch("nthlayer_workers.measure.pipeline.evaluator.load_prompt")
     @patch("nthlayer_workers.measure.pipeline.evaluator.structured_call_with_usage")
@@ -209,3 +212,5 @@ class TestEvaluate:
 
         score = await evaluator.evaluate(sample_output, ["x"], model="anthropic/claude-haiku-5-5")
         assert score.evaluator_model == "anthropic/claude-haiku-5-5"
+        assert mock_call.call_args.kwargs["model"] == "anthropic/claude-haiku-5-5"
+        assert score.cost_usd == pytest.approx(0.000035)  # Haiku's price, not the evaluator's

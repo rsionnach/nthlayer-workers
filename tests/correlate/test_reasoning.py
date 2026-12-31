@@ -278,8 +278,9 @@ class TestReasonAboutCorrelations:
         reply = LLMResponse(text=MOCK_MODEL_RESPONSE, model="m", provider="p")
         with patch("nthlayer_common.llm.llm_call", return_value=reply) as call:
             result = await reason_about_correlations([_make_group()], SAMPLE_DEP_GRAPH)
-            await reason_about_correlations([_make_group()], SAMPLE_DEP_GRAPH, timeout=5)
+            await reason_about_correlations([_make_group()], SAMPLE_DEP_GRAPH, model="p/m", timeout=5)
         assert result["degraded"] is False
+        assert [c.kwargs["model"] for c in call.call_args_list] == [None, "p/m"]
         assert [c.kwargs["timeout"] for c in call.call_args_list] == [None, 5]
         assert call.call_args.kwargs["max_tokens"] == 4096
 
@@ -496,7 +497,10 @@ class TestCorrelateCommandReasoning:
         # The model response needs to reference the actual group ID that
         # the engine will generate, which we don't know in advance.
         # So we mock reason_about_correlations to return a known result.
+        models_asked = []
+
         async def mock_reasoning(groups, dep_graph, **kwargs):
+            models_asked.append(kwargs.get("model"))
             return {
                 "groups": [{
                     "group_id": groups[0].id,
@@ -521,9 +525,11 @@ class TestCorrelateCommandReasoning:
                 specs_dir=str(specs_dir),
                 verdict_store_path=store_path,
                 reasoning=True,
+                reasoning_model="openai/the-chosen-model",
             )
 
         assert result == 0
+        assert models_asked == ["openai/the-chosen-model"]
         from nthlayer_workers.observe.sqlite_store import SQLiteAssessmentStore
         from nthlayer_workers.observe.store import AssessmentFilter
         asm_store = SQLiteAssessmentStore(store_path)

@@ -485,9 +485,10 @@ async def test_structured_path_reports_a_bare_model_s_provider(verdict_store):
         return_value=StructuredCallResult(
             data=canned, usage=StructuredCallUsage(input_tokens=1, output_tokens=1),
         ),
-    ), patch(
+    ) as call, patch(
         "nthlayer_workers.respond.agents.base.emit_llm_event",
     ) as mock_emit:
         await agent._call_model_structured("s", "u", TriageResponse)
 
     assert mock_emit.call_args.kwargs["provider"] == "anthropic"
+    assert (call.call_args.kwargs["model"], call.call_args.kwargs["max_tokens"]) == ("claude-sonnet-5", 100)
