@@ -1122,6 +1122,19 @@ class TestTheTerm:
         assert 20 < said["seconds_left"] <= 24.9  # of 25, less the 0.1 asked and a slow machine
         assert lease.held is True
 
+    async def test_a_connection_that_drops_is_not_called_a_timeout(self):
+        lease = await _held_lease(_Core())
+
+        async def dropped(*args: Any) -> APIResult:
+            raise httpx.ReadError("reset")  # the client lets it through
+
+        lease.client.acquire_named_lease = dropped
+        with capture_logs() as logs:
+            assert await lease.confirm() is False
+        (said,) = _named(logs, "lease_renewal_failed")
+        assert (said["status_code"], said["error"], said["detail"]) == (
+            0, "ReadError('reset')", None)
+
     async def test_what_core_says_to_a_renewal_or_a_release_is_logged_whole(self):
         core = _Core()
         lease = await _held_lease(core)

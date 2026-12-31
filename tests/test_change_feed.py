@@ -1479,15 +1479,17 @@ async def test_a_list_that_is_not_one_is_a_failure_that_is_logged(core):
 
 
 @pytest.mark.parametrize("kind", ["verdict", "assessment"])
-async def test_a_type_listed_short_recovers_when_its_whole_list_does(core, clock, kind):
+async def test_a_list_and_its_short_one_say_each_change_once(core, clock, kind):
+    """``nan`` is in the way of the whole list only, ``fresh`` of both."""
     core.serves_records = False
     feed = _feed(core)
     await _ids(feed)
     store = getattr(core, kind)
     store("nan", _ago(SHORT_LIST_SECONDS + 100))
-    core.unsendable.add("nan")
     for n in range(100):
         store(f"new{n}", _ago(100))
+    store("fresh", _ago(1))
+    core.unsendable.update({"nan", "fresh"})
 
     async def cycle() -> list[str]:
         clock.now += SHORT_LIST_SECONDS
@@ -1497,12 +1499,25 @@ async def test_a_type_listed_short_recovers_when_its_whole_list_does(core, clock
                 if e.startswith("feed_list_") and e != "feed_list_truncated"]
 
     assert await cycle() == ["feed_list_failed"]
+    for _ in range(3):  # the short list is asked for, and fails as well
+        assert await cycle() == []
+    core.unsendable.remove("fresh")
     assert await cycle() == ["feed_list_shortened"]
     if kind == "assessment":  # its list has no start, so the record stays in the way
+        assert await cycle() == []
+        core.unsendable.add("fresh")
+        assert await cycle() == []
+        core.unsendable.remove("fresh")
         assert await cycle() == []
         core.unsendable.clear()
     assert await cycle() == ["feed_list_recovered"]
     assert await cycle() == []
+    if kind == "assessment":  # and all of it again, the next time
+        core.unsendable.add("nan")
+        assert await cycle() == ["feed_list_failed"]
+        assert await cycle() == ["feed_list_shortened"]
+        core.unsendable.clear()
+        assert await cycle() == ["feed_list_recovered"]
 
 
 async def test_each_event_whole(core, clock, monkeypatch):
