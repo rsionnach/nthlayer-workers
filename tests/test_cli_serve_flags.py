@@ -127,7 +127,9 @@ def test_a_refused_selection_names_every_module_and_component(capsys):
     with pytest.raises(SystemExit):
         _serve("--modules", "respnd")
 
-    modules, components = capsys.readouterr().err.split("; modules: ")[1].strip().split("; components: ")
+    refused, names = capsys.readouterr().err.strip().split("; modules: ")
+    assert refused.endswith("no module or component 'respnd'")
+    modules, components = names.split("; components: ")
     assert modules.split(", ") == list(cli.SERVE_MODULES)
     assert components.split(", ") == ["observe", "correlate", "learn"]
     for name in (*modules.split(", "), *components.split(", ")):

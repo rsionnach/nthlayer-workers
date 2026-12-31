@@ -748,7 +748,9 @@ class TestTheLeaseClient:
         assert (leases.heartbeats, leases.state) == (0, {})
         assert core.state["m"] == {"count": module.count}
 
-    async def test_a_runner_that_makes_its_own_clients_makes_one_for_the_leases(self, monkeypatch):
+    @pytest.mark.parametrize("given", [False, True])
+    async def test_a_runner_that_makes_its_own_client_makes_one_for_the_leases(
+            self, monkeypatch, given):
         made: list[_Core] = []
 
         def client(**kwargs: Any) -> _Core:
@@ -757,16 +759,19 @@ class TestTheLeaseClient:
             return made[-1]
 
         monkeypatch.setattr("nthlayer_workers.runner.CoreAPIClient", client)
-        runner = ModuleRunner(core_url="http://core:9", tick_interval=0.005, lease_times=QUICK)
+        leases = _Core()
+        runner = ModuleRunner(core_url="http://core:9", tick_interval=0.005, lease_times=QUICK,
+                              lease_client=leases if given else None)
         module = _Module()
         runner.register(module, interval_seconds=0.01, rebuild=_Module)
         task = asyncio.create_task(runner.run())
         await _until(lambda: module.cycles > 0)
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
-        assert [c.made_with for c in made] == [
-            {"base_url": "http://core:9"}, {"base_url": "http://core:9", "max_retries": 0}]
-        assert (bool(made[0].lease_calls), bool(made[1].lease_calls)) == (False, True)
+        assert [c.made_with for c in made] == [{"base_url": "http://core:9"}] + (
+            [] if given else [{"base_url": "http://core:9", "max_retries": 0}])
+        assert made[0].lease_calls == []
+        assert (leases if given else made[1]).lease_calls
 
     async def test_a_core_that_is_down_is_asked_once_each_time(self, caplog):
         """Common's client logs each retry of its own, and says why it failed."""

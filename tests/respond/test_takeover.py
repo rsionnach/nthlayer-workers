@@ -261,7 +261,9 @@ async def test_a_stored_verdict_that_cannot_be_read_is_counted_and_waited_for(ro
             await module.process_cycle()
         assert _read_errors() == before + n
         (waits,) = [e for e in logs if e["event"] == "step_waits_for_core"]
-        assert (waits["reason"], held in waits["error"]) == ("StoredVerdictUnreadable", True)
+        why = (f"0 {answer!r}" if isinstance(answer, Exception)
+               else f"{answer.status_code} {answer.error}")
+        assert (waits["reason"], waits["error"]) == ("StoredVerdictUnreadable", f"{held}: {why}")
     assert core.verdicts == stored  # no degraded verdict
 
     core.get_verdict = read

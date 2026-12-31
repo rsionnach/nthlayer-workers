@@ -413,7 +413,7 @@ class ChangeFeed:
             limit = FIRST_LIST_LIMIT if known.list_from is None else PAGE_LIMIT
             records, result = await self._newest(record_type, limit, known.list_from)
             self._log_list_error(record_type, known, None if records is not None else result)
-            if records is not None or result.status_code != 500:
+            if result.status_code != 500:
                 # Listed, or core is out of reach and may have all of them.
                 known.unlisted_since, known.shortened = None, False
             elif known.unlisted_since is None:

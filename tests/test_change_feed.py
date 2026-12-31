@@ -17,6 +17,7 @@ from structlog.testing import capture_logs
 
 from nthlayer_workers import change_feed
 from nthlayer_workers.change_feed import (
+    FIRST_LIST_LIMIT,
     LATE_SECONDS,
     LIST_RETRY_SECONDS,
     MAX_LIST_SPAN_SECONDS,
@@ -1504,9 +1505,9 @@ async def test_a_type_listed_short_recovers_when_its_whole_list_does(core, clock
     assert await cycle() == []
 
 
-async def test_every_event_names_the_module_that_reads(core, clock, monkeypatch):
-    """With three modules on one feed, an event without it says little."""
-    seen: dict[str, set] = {}
+async def test_each_event_whole(core, clock, monkeypatch):
+    """With three modules on one feed, an event says little without the one that reads."""
+    seen: dict[str, dict] = {}  # the first of each
     feed = ChangeFeed(core.client(), TYPES, module="learn.retrospective")
 
     async def cycle(**fail) -> None:
@@ -1514,11 +1515,12 @@ async def test_every_event_names_the_module_that_reads(core, clock, monkeypatch)
         with capture_logs() as logs:
             await _ids(feed)
         for e in logs:
-            seen.setdefault(e["event"], set()).add(e.get("module"))
+            assert e.pop("module") == "learn.retrospective"
+            seen.setdefault(e.pop("event"), e)
 
     monkeypatch.setattr(change_feed, "PAGE_LIMIT", 2)
     monkeypatch.setattr(change_feed, "MAX_ROWS_PER_READ", 4)
-    core.verdict("old", _ago(7000))
+    core.verdict("old", old := _ago(7000))
     core.unsendable.add("old")
     core.serves_records = False
     await cycle(events=404)
@@ -1545,12 +1547,31 @@ async def test_every_event_names_the_module_that_reads(core, clock, monkeypatch)
     await cycle()
     core.restore_backup(0)
     await cycle()
-    assert set(seen) == {
-        "feed_not_served", "feed_list_failed", "feed_list_shortened", "feed_list_recovered",
-        "feed_followed", "feed_read_recovered", "feed_resync_found_records", "feed_backlog",
-        "feed_rows_without_record", "feed_list_truncated", "feed_read_failed",
-        "feed_cursor_given_up", "feed_cursor_ahead"}
-    assert set().union(*seen.values()) == {"learn.retrospective"}
+    shortened, truncated = seen["feed_list_shortened"], seen["feed_list_truncated"]
+    start = datetime.fromisoformat(shortened.pop("start"))
+    assert abs((datetime.now(UTC) - start).total_seconds() - SHORT_LIST_SECONDS) < 60
+    assert shortened.pop("list_from") == start.isoformat()
+    assert old < truncated.pop("list_from") < _ago(0)
+    advised = {event for event, e in seen.items() if e.pop("remedy", None)}
+    assert advised == {"feed_cursor_ahead", "feed_cursor_given_up", "feed_list_shortened"}
+    breach, warning, info = str(QUALITY_BREACH), {"log_level": "warning"}, {"log_level": "info"}
+    assert seen == {
+        "feed_not_served": {"status_code": 404, "error": "http_404", "detail": None, **warning},
+        "feed_list_failed": {
+            "type": breach, "status_code": 500, "error": "Internal Server Error", **warning},
+        "feed_list_shortened": {"type": breach, "limit": FIRST_LIST_LIMIT, **warning},
+        "feed_list_recovered": {"type": breach, "was": "500 Internal Server Error", **info},
+        "feed_followed": {"after": 1, **info},
+        "feed_read_recovered": {"after": 1, "was": "404 http_404", **info},
+        "feed_resync_found_records": {"count": 1, **info},
+        "feed_rows_without_record": {
+            "count": 1, "first": [{"seq": 3, "kind": "verdict", "id": "v0"}], **warning},
+        "feed_backlog": {"rows_read": 4, "after": 6, **info},
+        "feed_list_truncated": {"type": breach, "limit": 2, "following": True, **warning},
+        "feed_read_failed": {"status_code": 503, "error": "http_503", "detail": None, **warning},
+        "feed_cursor_given_up": {"after": 7, **warning},
+        "feed_cursor_ahead": {"after": 7, "last_seq": 0, **warning},
+    }
 
 
 async def test_a_cursor_ahead_that_cannot_be_confirmed_is_kept(core):
