@@ -85,8 +85,8 @@ def _failing(module, *roles):
     return module
 
 
-# Core's own answers are 401, 403, 500 and 503 (nthlayer-core server.py,
-# auth.py). A proxy before it can give the other statuses, the client gives 0, and
+# Core's own answers to POST /verdicts are 401, 403 and 500 (nthlayer-core auth.py,
+# server.py). A proxy before it can give the other statuses, the client gives 0, and
 # lets the httpx errors other than a failed connect or a timeout through.
 _DOWN = [_refused(503, "unavailable"), _refused(0, "connection_failed"), _refused(429, "busy"),
          _refused(500, "http_500"), _refused(401, "unauthorized"), _refused(403, "forbidden"),
@@ -437,6 +437,20 @@ async def test_a_kept_verdict_is_what_the_hand_over_sends_first(refused_now):
     assert STEP_VERDICTS not in _incident(module).metadata
 
 
+async def test_a_kept_degraded_verdict_is_handed_over_with_its_own_reason():
+    """The model's error, not the timeout of the agent beside it."""
+    core = _DroppingCore()
+    core.answers[("investigation", "escalate")] = _refused(503, "unavailable")
+    module = _slow(_failing(_worker(core, _answers("first")), INVESTIGATION), COMMUNICATION)
+    await module.process_cycle()
+    assert _incident(module).state == IncidentState.FAILED
+    core.answers = {}
+    await module.process_cycle()
+    reasons = {v["subject"]["type"]: v["judgment"]["reasoning"] for v in core.verdicts.values()}
+    assert reasons["investigation"] == "Agent operating in degraded mode: model down"
+    assert "step_timeout" in reasons["communication"]
+
+
 async def test_a_hand_over_core_does_not_take_keeps_the_verdict_for_the_next_cycle():
     core = _DroppingCore()
     core.answers[("investigation", "flag")] = _refused(503, "unavailable")
@@ -639,6 +653,23 @@ async def test_an_incident_that_waits_goes_last_and_ends_the_drive(reason):
         IncidentState.TRIAGING, IncidentState.AWAITING_APPROVAL, IncidentState.AWAITING_APPROVAL]
 
 
+@pytest.mark.parametrize("role", ROLES)
+async def test_the_drive_ends_at_whichever_step_waits(role):
+    core = _DroppingCore()
+    core.answers[(role.value, "flag")] = _refused(503, "unavailable")
+    module = _worker(core, _answers("first"))
+    ids = [await module._open_incident_from_breach(_breach(n)) for n in range(3)]
+    real, tried = core.submit_verdict, set()
+
+    async def noted(envelope):
+        tried.add(envelope["data"]["subject"]["ref"])
+        return await real(envelope)
+    core.submit_verdict = noted
+    await module._drive_active_incidents()
+    assert tried == {ids[0]}
+    assert list(module._incidents) == [ids[1], ids[2], ids[0]]
+
+
 async def test_an_incident_that_failed_does_not_end_the_drive():
     """It keeps the answer of the agent that gave one, but it does not wait."""
     core = _DroppingCore()
@@ -678,6 +709,7 @@ async def test_the_last_communication_waits_too_and_adds_its_updates_once(answer
     assert incident.state == IncidentState.RESOLVED
     assert len(incident.communication.updates_sent) == 4
     assert len(core.verdicts) == len(incident.verdict_chain) == 5
+    assert STEP_VERDICTS not in incident.metadata
     assert _calls(module, COMMUNICATION) == 2
 
 
@@ -710,13 +742,17 @@ async def test_an_action_slower_than_its_step_is_run_once(kept_first):
     assert _incident(module).state == IncidentState.FAILED
 
 
+@pytest.mark.parametrize("error", [RuntimeError("unexpected"), KeyError("unexpected")],
+                         ids=lambda e: type(e).__name__)
 @pytest.mark.parametrize("role", ROLES)
-async def test_an_unexpected_error_as_a_kept_verdict_is_sent_leaves_the_step_to_a_person(role):
+async def test_an_unexpected_error_as_a_kept_verdict_is_sent_leaves_the_step_to_a_person(
+    role, error,
+):
     core = _DroppingCore()
     core.answers[(role.value, "flag")] = _refused(503, "unavailable")
     module = _worker(core, _answers("first"))
     await module.process_cycle()
-    core.answers[(role.value, "flag")] = RuntimeError("unexpected")
+    core.answers[(role.value, "flag")] = error
     await module.process_cycle()
     assert (role.value, "escalate") in core.held()
     assert getattr(_incident(module), role.value) is None
@@ -740,3 +776,36 @@ async def test_kept_verdicts_saved_as_no_mapping_are_asked_for_again(damaged):
     await second.process_cycle()
     assert _incident(second).state == IncidentState.AWAITING_APPROVAL
     assert sorted(core.held()) == sorted((r.value, "flag") for r in ROLES)
+
+
+async def test_a_damaged_incident_does_not_stop_the_restore_of_those_after_it():
+    first = _worker(_DroppingCore(), _answers("first"))
+    ids = [await first._open_incident_from_breach(_breach(n)) for n in range(4)]
+    state = json.loads(json.dumps(await first.get_state()))
+    state["incidents"][ids[0]] = {}
+    for damaged in ids[1:3]:
+        state["incidents"][damaged]["metadata"][STEP_VERDICTS] = None
+    second = _worker(_DroppingCore(), _answers("first"))
+    await second.restore_state(state)
+    assert list(second._incidents) == ids[1:]
+    assert all(STEP_VERDICTS not in i.metadata for i in second._incidents.values())
+
+
+@pytest.mark.parametrize("result", [None, 5], ids=str)
+@pytest.mark.parametrize("role", ROLES)
+async def test_a_kept_verdict_with_no_usable_result_leaves_the_step_to_a_person(role, result):
+    """Core takes the verdict, but there is no answer in it to go on from."""
+    core = _DroppingCore()
+    core.answers[(role.value, "flag")] = _refused(503, "unavailable")
+    first = _worker(core, _answers("first"))
+    await first.process_cycle()
+    state = json.loads(json.dumps(await first.get_state()))
+    (saved,) = state["incidents"].values()
+    custom = saved["metadata"][STEP_VERDICTS][role.value]["metadata"]["custom"]
+    custom["result"] = result
+    core.answers = {}
+    second = _worker(core, _answers("first"))
+    await second.restore_state(state)
+    await second.process_cycle()
+    assert {(role.value, "flag"), (role.value, "escalate")} <= set(core.held())
+    assert getattr(_incident(second), role.value) is None
