@@ -50,10 +50,11 @@ def verdict(core: HttpCore, vid: str, minutes_ago: float = 60, *, vtype: str = "
 
 
 def outcome(core: HttpCore, target: str, status: str, minutes_ago: float = 1) -> dict:
-    """The child core writes for ``POST /verdicts/{id}/outcome``."""
+    """The child core writes for ``POST /verdicts/{id}/outcome`` (server.py _child_of)."""
     return core.put_verdict({
         "id": f"out-{target}", "type": "outcome_resolution", "created_at": at(minutes_ago),
-        "service": "fraud-detect", "producer": {"system": "nthlayer-respond"},
+        "service": "fraud-detect", "producer": {"system": "nthlayer-core"},
+        "judgment": {"action": "custom", "confidence": 0.0},
         "parent_ids": [target], "relations": [{"kind": "outcome_of", "id": target}],
         "outcome": {"status": status},
     })
@@ -156,7 +157,8 @@ def test_list_shows_a_verdict_that_names_no_service(capsys, core):
 
 
 def test_core_is_asked_for_its_largest_page(capsys, core):
-    """LIMIT_CAP in nthlayer-core's server.py; a larger limit is refused."""
+    """LIMIT_CAP in nthlayer-core's server.py. Core lowers a larger limit to it
+    without saying so, and a full page would then read as the last one."""
     listed(capsys, core)
     assert core.requests == [("/verdicts", {"limit": "1000"})]
 
@@ -249,6 +251,14 @@ def test_accuracy_of_a_file_reads_only_the_window(capsys, tmp_path):
     argv = ("accuracy", "--producer", "p", "--db", str(tmp_path / "v.db"))
     assert "Total verdicts:    2\n" in run(capsys, *argv)[1]
     assert "Total verdicts:    1\n" in run(capsys, *argv, "--window", "1h")[1]
+
+
+def test_the_outcomes_core_records_are_not_counted_as_verdicts(capsys, core):
+    verdict(core, "v")
+    outcome(core, "v", "confirmed")
+    out = run(capsys, "accuracy", "--producer", "nthlayer-core", "--core-url", core.url)[1]
+    assert "Total verdicts:    0\n" in out
+    assert listed(capsys, core, "--producer", "nthlayer-core") == []
 
 
 def test_accuracy_leaves_out_a_confidence_that_is_no_number(capsys, core):
@@ -578,7 +588,7 @@ def test_a_token_core_could_never_accept_is_an_error(capsys, monkeypatch):
 
 def test_a_core_without_the_assessment_route_is_named(capsys, core):
     incident(core)
-    core.answers["/assessments/snap-1"] = (404, {"detail": "Not Found"})
+    core.answers["/assessments/snap-1"] = (404, b"Not Found")  # Starlette's, for no such route
     code, _, err = shown(capsys, core, "snap-1")
     assert code == 1
     assert "needs 5.7.0" in err
@@ -587,12 +597,15 @@ def test_a_core_without_the_assessment_route_is_named(capsys, core):
 # -- the SQLite file ---------------------------------------------------------
 
 
-@pytest.mark.parametrize("argv", [("list",), ("accuracy", "--producer", "p")])
+@pytest.mark.parametrize("argv, exits", [
+    (("list",), 0), (("accuracy", "--producer", "p"), 0),
+    (("retrospective", "--incident-verdict", "not-held"), 1)])
 @pytest.mark.parametrize("db", ["mine.db", None])
-def test_reading_a_file_says_that_serve_does_not_write_it(capsys, tmp_path, monkeypatch, argv, db):
+def test_reading_a_file_says_that_serve_does_not_write_it(
+        capsys, tmp_path, monkeypatch, argv, exits, db):
     monkeypatch.chdir(tmp_path)
     code, _, err = run(capsys, *argv, *(("--db", db) if db else ()))
-    assert code == 0
+    assert code == exits
     assert err.startswith(f"note: reading {db or 'verdicts.db'}, a file serve does not write")
     assert (tmp_path / (db or "verdicts.db")).exists()
 

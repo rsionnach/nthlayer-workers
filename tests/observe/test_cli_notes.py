@@ -54,6 +54,14 @@ def test_each_command_says_what_replaced_it_and_what_it_reads(command, monkeypat
     assert notes == expected
 
 
+@pytest.mark.parametrize("command", ["portfolio", "scorecard", "check-deploy", "explain"])
+def test_the_store_named_is_the_one_read(command, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_cmd_" + command.replace("-", "_"), lambda args: 0)
+    cli.main([command, *COMMANDS[command], "--store", "other.db"])
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        "note: reading other.db, a file serve does not write")
+
+
 def test_the_modules_named_are_ones_serve_runs():
     named = {new for new in REPLACED.values() if new.startswith("observe.")}
     assert named <= SERVE_MODULES.keys()

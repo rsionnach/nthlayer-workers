@@ -24,7 +24,7 @@ class HttpCore(FakeCore):
         super().__init__()
         self.url = ""
         self.requests: list[tuple[str, dict]] = []
-        self.answers: dict[str, tuple[int, object]] = {}  # path -> status, body
+        self.answers: dict[str, tuple[int, object]] = {}  # path -> status, body (bytes: plain text)
 
     def answer(self, path: str, params: dict) -> tuple[int, object]:
         self.requests.append((path, params))
@@ -64,9 +64,10 @@ def http_core() -> Iterator[HttpCore]:
         def do_GET(self) -> None:
             url = urlsplit(self.path)
             status, body = core.answer(url.path, dict(parse_qsl(url.query)))
-            payload = json.dumps(body).encode()
+            plain = isinstance(body, bytes)
+            payload = body if plain else json.dumps(body).encode()
             self.send_response(status)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", "text/plain" if plain else "application/json")
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)

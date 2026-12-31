@@ -73,6 +73,7 @@ def test_an_applied_dependency_loads(tmp_path, existing):
     "service: component:default/svc-new", "service: component:svc-new",
     "service: component:shop/svc-new", "service: resource:default/svc-new",
     "{service: component:default/svc-new, name: Shown as this}",
+    'service: "component:default/ svc-new"',  # common strips the name (_resolve_backstage_ref)
 ])
 def test_a_dependency_declared_in_any_form_is_not_added_again(tmp_path, declared):
     path = _specs(tmp_path, "service: component:default/auth", declared)
