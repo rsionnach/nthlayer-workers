@@ -95,8 +95,9 @@ class TestComputeCost:
         assert _compute_cost(prefix + model, 1_000, 0) == pytest.approx(input_price / 1000)
         assert _compute_cost(prefix + model, 0, 1_000) == pytest.approx(output_price / 1000)
 
-    def test_another_provider_has_its_own_price(self):
-        assert _compute_cost("openrouter/anthropic/claude-sonnet-5", 1000, 500) is None
+    @pytest.mark.parametrize("model", ["openrouter/anthropic/claude-sonnet-5", "openai/claude-sonnet-5"])
+    def test_another_provider_has_its_own_price(self, model):
+        assert _compute_cost(model, 1000, 500) is None
 
     def test_a_long_haiku_prompt_has_no_known_cost(self):
         assert _compute_cost("claude-haiku-5-5", 100_000, 0) == pytest.approx(0.01)
