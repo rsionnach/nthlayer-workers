@@ -275,6 +275,9 @@ def reason_not_in_v2(doc: Any, rec: Recommendation) -> str | None:
     refused = _dependency_error(rec.proposed_value)
     if refused is not None:
         return f"v2 does not load the dependency: {refused}"
+    ref = rec.proposed_value["service"]
+    if ref.count("/") > 1:  # common loads it, as what follows the last one
+        return f"an entity ref holds one '/': {ref!r} would load under another name"
     declared = resolve_path(doc, "spec.dependencies")
     for entry in declared if isinstance(declared, list) else []:
         # E.g. one learn itself wrote in the v1 shape, before opensrm-tct0.
@@ -298,8 +301,6 @@ def _dependency_error(entry: Any) -> str | None:
         })
     except OpenSRMV2ParseError as exc:
         return str(exc)
-    if entry["service"].count("/") > 1:  # common takes what follows the last one
-        return f"an entity ref holds one '/', and {entry['service']!r} would load under another name"
     return None
 
 

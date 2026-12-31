@@ -184,7 +184,8 @@ def _list_from_core(args: argparse.Namespace) -> None:
     async def newest(client: CoreAPIClient) -> list[dict]:
         found: list[dict] = []
         async for verdict in read_verdicts(
-            client, verdict_type=args.type, producer=args.producer, status=args.status,
+            client, verdict_type=args.type or None, producer=args.producer or None,
+            status=args.status or None,
         ):
             found.append(verdict)
             if len(found) == args.limit:  # 0 is no limit, as it is for --db

@@ -12,6 +12,7 @@ import threading
 from datetime import UTC, datetime, timedelta
 from functools import partial
 
+import httpx
 import pytest
 import structlog
 import yaml
@@ -128,6 +129,8 @@ def three(core):
     (("--limit", "0"), ["new", "breach", "old"]),
     (("--limit", "1", "--producer", "nthlayer-respond"), ["old"]),
     (("--producer", "nobody"), []),
+    # An empty filter is none, as in the SQLite store (sqlite_store.py query).
+    (("--producer", "", "--status", "", "--type", ""), ["new", "breach", "old"]),
 ])
 def test_list_filters(capsys, three, argv, expected):
     assert listed(capsys, three, *argv) == expected
@@ -172,8 +175,9 @@ def test_list_shows_the_odd_records_core_accepts(capsys, core, fields, shown_as)
 
 
 @pytest.mark.parametrize("fields", [
-    {"outcome": {"status": ["x"]}}, {"outcome": {"status": {}}}, {"judgment": "x"}, {}])
-def test_accuracy_counts_the_odd_records_core_accepts(capsys, core, fields):
+    {"outcome": {"status": ["x"]}}, {"outcome": {"status": ["confirmed"]}},
+    {"outcome": {"status": {}}}, {"outcome": {"status": 5}}])
+def test_accuracy_counts_an_odd_outcome_as_neither_resolved_nor_pending(capsys, core, fields):
     verdict(core, "ok")
     outcome(core, "ok", "confirmed")
     core.put_verdict({"id": "odd", "type": "triage", "created_at": at(60),
@@ -181,6 +185,17 @@ def test_accuracy_counts_the_odd_records_core_accepts(capsys, core, fields):
     out = run(capsys, "accuracy", "--producer", "nthlayer-respond", "--core-url", core.url)[1]
     assert "Total verdicts:    2\n" in out
     assert "Resolved:          1\n" in out
+    assert "Pending rate:      0.0%\n" in out
+    assert "(confirmed):  0.800\n" in out
+
+
+@pytest.mark.parametrize("judgment", ["x", None, [], {}])
+def test_accuracy_counts_a_verdict_with_no_judgment(capsys, core, judgment):
+    for vid, value in (("ok", {"confidence": 0.8}), ("odd", judgment)):
+        verdict(core, vid, judgment=value)
+        outcome(core, vid, "confirmed")
+    out = run(capsys, "accuracy", "--producer", "nthlayer-respond", "--core-url", core.url)[1]
+    assert "Resolved:          2\n" in out
     assert "(confirmed):  0.800\n" in out
 
 
@@ -416,6 +431,23 @@ def test_a_snapshot_that_names_no_breach_is_passed_over(capsys, core, fields):
     assert ("/assessments", {"kind": "correlation_snapshot", "limit": "1000"}) in core.requests
 
 
+@pytest.mark.parametrize("data", [
+    "breach-1", ["breach-1"], {"parent_ids": "breach-1"}, {"parent_ids": "breach-10"},
+    {"parent_ids": {"breach-1": 1}}, {"parent_ids": [["breach-1"]]}])
+def test_a_snapshot_of_the_wrong_shape_does_not_name_a_breach(capsys, core, data):
+    verdict(core, "breach-1", vtype="quality_breach")
+    core.assessments.append({"id": "odd", "kind": "correlation_snapshot", "created_at": at(1),
+                             "service": "svc", "data": data})
+    assert "correlation snapshots names breach-1" in shown(capsys, core, "breach-1")[2]
+
+
+def test_a_snapshot_a_verdict_names_is_preferred_to_one_that_shares_its_breach(capsys, core):
+    incident(core, sid="snap-1", breaches=("breach-1",), minutes_ago=120)
+    incident(core, sid="snap-2", breaches=("breach-1",), minutes_ago=110)
+    assert "retro-snap-1\n" in shown(capsys, core, "triage-snap-1")[1]
+    assert "retro-snap-2\n" in shown(capsys, core, "triage-snap-2")[1]
+
+
 def test_the_newest_snapshot_with_a_retrospective_answers_for_a_shared_breach(capsys, core):
     incident(core, sid="snap-1", breaches=("breach-1",), minutes_ago=120)
     incident(core, sid="snap-2", breaches=("breach-1",), minutes_ago=110)
@@ -626,6 +658,19 @@ def test_an_address_only_the_client_refuses_is_an_error(capsys):
     code, out, err = run(capsys, "list", "--core-url", url)
     assert (code, out) == (1, "")
     assert err.startswith(f"error: could not read core at {url}: ")
+
+
+@pytest.mark.parametrize("error", [
+    httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError, httpx.DecodingError,
+    httpx.TooManyRedirects])
+def test_a_connection_that_breaks_is_an_error(capsys, monkeypatch, error):
+    """The client retries a failed connection or a timeout, and lets these through."""
+    async def broken(*_args, **_kwargs):
+        raise error("it broke")
+
+    monkeypatch.setattr(CoreAPIClient, "_request", broken)
+    assert run(capsys, "list", "--core-url", "http://core") == (
+        1, "", "error: could not read core at http://core: it broke")
 
 
 def test_an_address_that_does_not_speak_http_is_an_error(capsys):

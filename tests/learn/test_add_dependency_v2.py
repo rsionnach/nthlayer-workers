@@ -73,6 +73,7 @@ def test_an_applied_dependency_loads(tmp_path, existing):
     "service: component:default/svc-new", "service: component:svc-new",
     "service: component:shop/svc-new", "service: resource:default/svc-new",
     "{service: component:default/svc-new, name: Shown as this}",
+    "service: component:default/shop/svc-new",  # not valid, but it loads as svc-new
     'service: "component:default/ svc-new"',  # common strips the name (_resolve_backstage_ref)
 ])
 def test_a_dependency_declared_in_any_form_is_not_added_again(tmp_path, declared):
@@ -186,8 +187,6 @@ NOT_V2 = [
     ({"service": "component:default/svc", "expected_availability": "high"}, "expected_availability"),
     ({"name": None, "type": "unknown"}, "Dependency missing 'service' field"),
     ("svc", "it is not a mapping: 'svc'"),
-    # schema.json EntityRef allows one '/'.
-    ({"service": "component:default/shop/pay"}, "would load under another name"),
 ]
 
 
@@ -243,6 +242,16 @@ def test_an_entry_an_older_learn_left_in_a_v2_manifest_is_reported(tmp_path, ent
     assert path.read_text() == broken
 
 
+def test_a_service_with_a_slash_is_not_written(tmp_path):
+    """schema.json EntityRef allows one '/', and common loads this one as pay."""
+    path = _specs(tmp_path)
+    [skipped] = apply_recommendations(_plan("shop/pay"), tmp_path).skipped
+    assert skipped.outcome is OutcomeKind.TARGET_PATH_MISSING
+    assert skipped.detail == ("an entity ref holds one '/': 'component:default/shop/pay' "
+                              "would load under another name")
+    assert path.read_text() == V2
+
+
 def test_an_empty_dependencies_key_is_left_as_it_is(tmp_path):
     path = tmp_path / "payments-api.yaml"
     path.write_text(V2 + "  dependencies:\n")
@@ -251,9 +260,11 @@ def test_an_empty_dependencies_key_is_left_as_it_is(tmp_path):
     assert path.read_text() == V2 + "  dependencies:\n"
 
 
-def test_another_broken_entry_does_not_stop_a_dependency(tmp_path):
+@pytest.mark.parametrize("broken", [
+    "{name: other, type: unknown}", "{service: 5}", "{service: null}", "{}", "text", "null"])
+def test_another_broken_entry_does_not_stop_a_dependency(tmp_path, broken):
     path = tmp_path / "payments-api.yaml"
-    path.write_text(V2 + "  dependencies:\n    - {name: other, type: unknown}\n")
+    path.write_text(V2 + f"  dependencies:\n    - {broken}\n")
     assert apply_recommendations(_plan("svc"), tmp_path).exit_code == 0
 
 
