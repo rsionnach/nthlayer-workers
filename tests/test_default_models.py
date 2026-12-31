@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import os
 import re
@@ -139,7 +140,8 @@ def test_correlate_replay_asks_the_configured_model(config_text, expected, tmp_p
 
 
 def test_correlate_leaves_the_same_room_everywhere():
-    assert ModelInterface()._max_tokens == SitRepConfig().model_max_tokens == 16_000
+    direct_call = inspect.signature(correlate_cli.correlate_command).parameters["reasoning_max_tokens"].default
+    assert ModelInterface()._max_tokens == SitRepConfig().model_max_tokens == direct_call == 16_000
 
 
 def _run_correlate(argv, monkeypatch):
