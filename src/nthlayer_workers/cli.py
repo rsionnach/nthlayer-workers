@@ -45,7 +45,7 @@ def _module_selection(value: str) -> frozenset[str]:
         matches = {name for name in SERVE_MODULES if entry in (name, _component(name))}
         if not matches:
             raise argparse.ArgumentTypeError(
-                f"no module or component {entry!r}; {_module_names()}"
+                f"no module or component {entry!r}; {_names_taken()}"
             )
         selected |= matches
     return frozenset(selected)
@@ -56,7 +56,7 @@ def _component(module: str) -> str:
     return module.split(".")[0]
 
 
-def _module_names() -> str:
+def _names_taken() -> str:
     """What --modules takes. ``measure`` and ``respond`` are modules by that
     very name, so they are not listed again as components."""
     components = dict.fromkeys(
@@ -97,8 +97,8 @@ def build_parser() -> argparse.ArgumentParser:
                               help="Run only these modules (default: all). A component name "
                                    "selects all of its modules. One process runs a module at a "
                                    "time; another that names it stands by. Give each process "
-                                   "its own --instance-id. "
-                                   f"Names: {_module_names()}")
+                                   "its own --instance-id "
+                                   f"({_names_taken()}).")
     serve_parser.add_argument("--prometheus-url", default="http://localhost:9090",
                               help="Prometheus URL (default: http://localhost:9090)")
     serve_parser.add_argument("--collect-interval", type=int, default=60,

@@ -1510,43 +1510,63 @@ async def test_each_event_whole(core, clock, monkeypatch):
     seen: dict[str, dict] = {}  # the first of each
     feed = ChangeFeed(core.client(), TYPES, module="learn.retrospective")
 
-    async def cycle(**fail) -> None:
+    async def cycle(**fail) -> list[str]:
+        """The events of one read."""
         core.fail = {"/" + k if k == "events" else k: v for k, v in fail.items()}
         with capture_logs() as logs:
             await _ids(feed)
         for e in logs:
             assert e.pop("module") == "learn.retrospective"
-            seen.setdefault(e.pop("event"), e)
+        names = [e.pop("event") for e in logs]
+        for name, e in zip(names, logs, strict=True):
+            seen.setdefault(name, e)
+        return names
 
     monkeypatch.setattr(change_feed, "PAGE_LIMIT", 2)
     monkeypatch.setattr(change_feed, "MAX_ROWS_PER_READ", 4)
+
+    # An older core with no feed, and a record that fails the list it is in.
     core.verdict("old", old := _ago(7000))
     core.unsendable.add("old")
     core.serves_records = False
-    await cycle(events=404)
-    for _ in range(2):
-        clock.now += SHORT_LIST_SECONDS
-        await cycle(events=404)
+    assert await cycle(events=404) == ["feed_not_served", "feed_list_failed"]
+    clock.now += SHORT_LIST_SECONDS
+    assert await cycle(events=404) == ["feed_list_shortened"]
+    clock.now += SHORT_LIST_SECONDS
+    assert await cycle(events=404) == ["feed_list_recovered"]
+
+    # Core is upgraded.
     core.unsendable.clear()
     core.serves_records = True
-    await cycle()
+    assert await cycle() == ["feed_followed"]
+
+    # A record whose row never comes, found by the next whole list.
     core.verdict("lost", _ago(1))
     core.lose_row("lost")
     clock.now += RESYNC_SECONDS
-    await cycle()
+    assert await cycle() == ["feed_read_recovered", "feed_resync_found_records"]
+
+    # More rows than one read takes, the first of a pruned record.
     for n in range(5):
         core.verdict(f"v{n}", _ago(1))
     del core.records["verdict", "v0"]
-    await cycle()
-    await cycle()
+    assert await cycle() == ["feed_backlog", "feed_rows_without_record"]
+    assert await cycle() == []
+
+    # A whole list, longer than one page.
     clock.now += RESYNC_SECONDS
-    await cycle()
-    await cycle(events=503)
+    assert await cycle() == ["feed_list_truncated"]
+
+    # The feed fails for too long to keep the place in it.
+    assert await cycle(events=503) == ["feed_read_failed"]
     clock.now += PATIENCE_SECONDS
-    await cycle(events=503)
-    await cycle()
+    assert await cycle(events=503) == ["feed_list_truncated", "feed_cursor_given_up"]
+    assert await cycle() == ["feed_list_truncated", "feed_followed"]
+
+    # Core comes back from a backup made before any row.
     core.restore_backup(0)
-    await cycle()
+    assert await cycle() == ["feed_cursor_ahead", "feed_followed"]
+
     shortened, truncated = seen["feed_list_shortened"], seen["feed_list_truncated"]
     start = datetime.fromisoformat(shortened.pop("start"))
     assert abs((datetime.now(UTC) - start).total_seconds() - SHORT_LIST_SECONDS) < 60

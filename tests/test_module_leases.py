@@ -1077,8 +1077,9 @@ class TestTheTerm:
         with capture_logs() as logs:
             assert await lease.confirm() is False
         (said,) = _named(logs, "lease_renewal_failed")
-        assert (said["error"], said["detail"], said["seconds_left"]) == (
-            "timeout", {"message": "core did not answer within 0.1s"}, 24.9)
+        assert (said["error"], said["detail"]) == (
+            "timeout", {"message": "core did not answer within 0.1s"})
+        assert 20 < said["seconds_left"] <= 24.9  # of 25, less the 0.1 asked and a slow machine
         assert lease.held is True
 
     async def test_what_core_says_to_a_renewal_or_a_release_is_logged_whole(self):

@@ -64,7 +64,7 @@ PAGE_LIMIT = 1000
 FIRST_LIST_LIMIT = 100
 # The most rows one read takes. What is left is there for the next.
 MAX_ROWS_PER_READ = 10_000
-# How many of the rows that came without their record a read names in the log.
+# The most rows without a record that one log line names.
 ROWS_NAMED = 5
 
 # The largest ``after`` core takes.
@@ -452,7 +452,7 @@ class ChangeFeed:
         start = earlier(datetime.now(UTC), seconds=SHORT_LIST_SECONDS)
         records, _ = await self._newest(record_type, limit, max(known.list_from or start, start))
         if records is None:
-            return None
+            return None  # logged already, as the whole list's failure
         known.list_from = known.list_from or start  # the older ones are not new
         if not known.shortened:
             known.shortened = True

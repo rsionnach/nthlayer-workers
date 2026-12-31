@@ -166,7 +166,7 @@ There is nothing to do, unless you alert on one of these events.
 
 - While core is down the lease requests no longer log a line for each retry.
 - `lease_not_taken` and `lease_renewal_failed` say `connection_failed` or
-  `timeout`, with core's `detail`. They said `TimeoutError()` for both.
+  `timeout`, with the reason in `detail`. They said `TimeoutError()` for both.
 - `lease_unsupported` has the answer's `error` and `detail`. A 404 can also come
   from a proxy, or from a `--core-url` that is not core's.
 - One failed answer when the worker stops now leaves its lease to expire, so a

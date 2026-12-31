@@ -175,19 +175,19 @@ class CorrelateSessionModule:
                     wrap_assessment(assessment, component="correlate"))
             except Exception as exc:  # noqa: BLE001 - e.g. httpx.ReadError
                 result = APIResult(ok=False, status_code=0, error=repr(exc))
-            place = assessment["data"]["domain"]
-            domain = f"{place['service']}:{place['environment']}"
+            domain = assessment["data"]["domain"]
+            domain_name = f"{domain['service']}:{domain['environment']}"
             if result.ok:
                 logger.info(
                     "correlate_snapshot_emitted",
                     snapshot_id=assessment["id"],
-                    domain=domain,
+                    domain=domain_name,
                     event_count=assessment["data"]["event_count"],
                     close_reason=assessment["data"]["window"]["close_reason"],
                 )
             elif result.status_code == 409 and result.error == "duplicate":
                 logger.info("correlate_snapshot_already_stored",
-                            snapshot_id=assessment["id"], domain=domain)
+                            snapshot_id=assessment["id"], domain=domain_name)
             else:
                 now = time.monotonic()
                 if result.status_code == 0:  # no answer: not a refusal
@@ -200,7 +200,7 @@ class CorrelateSessionModule:
                 logger.warning(
                     "correlate_snapshot_submit_failed",
                     snapshot_id=assessment["id"],
-                    domain=domain,
+                    domain=domain_name,
                     status_code=result.status_code,
                     error=result.error,
                     detail=result.detail,

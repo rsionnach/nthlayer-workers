@@ -223,7 +223,8 @@ class ModuleRunner:
     # For the leases, made with ``max_retries=0``: a lease is asked for again
     # every ``lease_times.retry_every`` in any case, and the client's own
     # retries would log each of theirs, for every module, while core is down
-    # [opensrm-ekl8]. ``client`` if None and a ``client`` is given.
+    # [opensrm-ekl8]. If None, run() makes one when it makes ``client``, and
+    # uses ``client`` when one was injected.
     lease_client: CoreAPIClient | None = None
 
     _modules: list[RegisteredModule] = field(default_factory=list, init=False)
@@ -477,9 +478,9 @@ class ModuleRunner:
             if result.status_code == 404:  # core has no such answer for a lease
                 logger.error("lease_unsupported", module=name, status_code=result.status_code,
                              error=result.error, detail=result.detail,
-                             remedy=f"run nthlayer-core {LEASES_SINCE_CORE} or later; if it is, "
-                                    "check that --core-url is core's own address and that a "
-                                    "proxy before it passes /leases on")
+                             remedy=f"run nthlayer-core {LEASES_SINCE_CORE} or later; if core is "
+                                    "that new, check that --core-url is its own address and "
+                                    "that a proxy before it passes /leases on")
             else:
                 logger.warning("lease_not_taken", module=name, status_code=result.status_code,
                                error=result.error, detail=result.detail)
