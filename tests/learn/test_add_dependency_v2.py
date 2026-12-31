@@ -159,6 +159,7 @@ V2_REF, V1_ENTRY = {"service": "component:default/svc"}, {"name": "svc", "type":
     ("opensrm.nthlayer.io/v2", {"service": "resource:shop/svc"}, {"service": "resource:shop/svc"}),
     ("srm/v1", V2_REF, V1_ENTRY),
     ("srm/v1", {"name": "svc", "type": "database"}, {"name": "svc", "type": "database"}),
+    ("srm/v1", {"service": "no-kind"}, {"service": "no-kind"}),
     (None, V1_ENTRY, V1_ENTRY),
     (None, V2_REF, V2_REF),
     ("opensrm.nthlayer.io/v2", {"expected_availability": 0.9}, {"expected_availability": 0.9}),
