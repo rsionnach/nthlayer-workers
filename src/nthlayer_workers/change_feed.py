@@ -475,10 +475,10 @@ class ChangeFeed:
                 kind=record_type.name, limit=limit))
         if not result.ok:
             return None, result
-        if not isinstance(result.data, list | None):
-            # A proxy's page, say.
+        if not isinstance(result.data, list):
+            # A proxy's page, say: None from the client when it is not JSON.
             return None, APIResult(ok=False, status_code=result.status_code, error="not_a_list")
-        return [record for record in result.data or [] if isinstance(record, dict)], result
+        return [record for record in result.data if isinstance(record, dict)], result
 
     def _take(self, record_type: RecordType | None, record: Any, seq: int | None,
               new: list) -> None:

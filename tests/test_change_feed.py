@@ -1603,6 +1603,9 @@ async def test_each_event_whole(core, clock, monkeypatch):
     # What it makes of a 200 with JSON that core does not send, from a proxy.
     (APIResult(ok=True, status_code=200, data={"status": "ok"}),
      {"status_code": 200, "error": "not_a_list", "detail": None}, "200 not_a_list"),
+    # And of a 200 with a page that is not JSON.
+    (APIResult(ok=True, status_code=200, data=None),
+     {"status_code": 200, "error": "not_a_list", "detail": None}, "200 not_a_list"),
 ])
 async def test_a_failed_list_says_what_came_instead(core, clock, answer, said, was):
     client = core.client()
@@ -1624,6 +1627,31 @@ async def test_a_failed_list_says_what_came_instead(core, clock, answer, said, w
     assert failed == [{"event": "feed_list_failed", "log_level": "warning", **about, **said}]
     assert recovered == [
         {"event": "feed_list_recovered", "log_level": "info", **about, "was": was}]
+
+
+async def test_a_proxys_page_is_not_an_empty_list(core, clock):
+    """The client gives None for a 200 it cannot read as JSON. Taken for a list,
+    it would say that core has no records of the type."""
+    core.verdict("v", _ago(5))
+    answer, in_front = core._answer, [True]
+
+    async def through_a_proxy(request: httpx.Request) -> httpx.Response:
+        if in_front:
+            return httpx.Response(200, text="<html>Sign in</html>")
+        return await answer(request)
+
+    core._answer = through_a_proxy
+    feed = ChangeFeed(core.client(), TYPES, module="respond")
+    with capture_logs() as logs:
+        assert await _ids(feed) == []
+        assert feed.up_to_date is False
+        in_front.clear()
+        clock.now += RESYNC_SECONDS
+        assert await _ids(feed) == ["v"]
+    said = [(e["event"], e["type"]) for e in logs if e["event"].startswith("feed_list")]
+    assert said == [(event, str(record_type))
+                    for event in ("feed_list_failed", "feed_list_recovered")
+                    for record_type in TYPES]
 
 
 async def test_a_cursor_ahead_that_cannot_be_confirmed_is_kept(core):
