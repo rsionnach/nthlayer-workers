@@ -17,6 +17,7 @@ import os
 import structlog
 from nthlayer_common.prompts import load_prompt
 
+from nthlayer_workers.correlate.config import DEFAULT_MAX_TOKENS
 from nthlayer_workers.correlate.types import CorrelationGroup
 from nthlayer_workers.data import PROMPTS_DIR
 
@@ -44,7 +45,7 @@ async def reason_about_correlations(
     slo_targets: dict | None = None,
     trace_evidence: object | None = None,
     model: str | None = None,
-    max_tokens: int = 4096,
+    max_tokens: int = DEFAULT_MAX_TOKENS,
     timeout: int | None = None,
 ) -> dict:
     """Call an LLM to reason about pre-correlated groups.

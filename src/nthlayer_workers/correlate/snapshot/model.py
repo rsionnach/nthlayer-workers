@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 import structlog
 from nthlayer_common.prompts import load_prompt
 
+from nthlayer_workers.correlate.config import DEFAULT_MAX_TOKENS
 from nthlayer_workers.correlate.types import CorrelationGroup
 from nthlayer_workers.data import PROMPTS_DIR
 from nthlayer_workers.observe.assessment import Assessment
@@ -107,7 +108,7 @@ def _build_parent_assessment(
 
 
 class ModelInterface:
-    def __init__(self, model: str | None = None, max_tokens: int = 4096):
+    def __init__(self, model: str | None = None, max_tokens: int = DEFAULT_MAX_TOKENS):
         self._model = model  # None → llm_call uses NTHLAYER_MODEL env var
         self._max_tokens = max_tokens
 

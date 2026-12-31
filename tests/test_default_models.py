@@ -17,6 +17,8 @@ from nthlayer_common.verdicts import SQLiteVerdictStore, create
 
 import nthlayer_workers
 from nthlayer_workers.correlate import cli as correlate_cli
+from nthlayer_workers.correlate.config import SitRepConfig
+from nthlayer_workers.correlate.snapshot.model import ModelInterface
 from nthlayer_workers.measure.cli import _build_evaluator
 from nthlayer_workers.measure.config import EvaluatorConfig, MeasureConfig, TieringConfig
 from nthlayer_workers.measure.pipeline.evaluator import _MODEL_PRICING, _compute_cost
@@ -124,7 +126,7 @@ def test_measure_builds_its_evaluator_from_the_config():
 
 @pytest.mark.parametrize(
     ("config_text", "expected"),
-    [("model: {model: p/chosen, max_tokens: 77}", ("p/chosen", 77)), ("{}", (DEFAULT_MODEL, 4096))],
+    [("model: {model: p/chosen, max_tokens: 77}", ("p/chosen", 77)), ("{}", (DEFAULT_MODEL, 16_000))],
     ids=["named", "default"],
 )
 def test_correlate_replay_asks_the_configured_model(config_text, expected, tmp_path):
@@ -134,6 +136,10 @@ def test_correlate_replay_asks_the_configured_model(config_text, expected, tmp_p
         correlate_cli.replay_command(str(SCENARIO), str(config), no_model=False, store_dir=str(tmp_path))
     assert call.call_count == 1
     assert (call.call_args.kwargs["model"], call.call_args.kwargs["max_tokens"]) == expected
+
+
+def test_correlate_leaves_the_same_room_everywhere():
+    assert ModelInterface()._max_tokens == SitRepConfig().model_max_tokens == 16_000
 
 
 @pytest.mark.parametrize(("argv", "expected"), [(["--model", "p/chosen"], "p/chosen"), ([], None)])

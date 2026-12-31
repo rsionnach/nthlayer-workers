@@ -7,6 +7,11 @@ from typing import Any
 import yaml
 from nthlayer_common.llm import DEFAULT_MODEL
 
+# For correlate's free-text calls. The default model's thinking counts against
+# it, and a reply cut short is not valid JSON, so the whole answer is lost.
+# gpt-4o takes no more than 16,384.
+DEFAULT_MAX_TOKENS = 16_000
+
 
 @dataclass
 class SitRepConfig:
@@ -20,7 +25,7 @@ class SitRepConfig:
     token_budget: int = 4000
     cache_ttl_minutes: int = 15
     model_name: str = DEFAULT_MODEL
-    model_max_tokens: int = 4096
+    model_max_tokens: int = DEFAULT_MAX_TOKENS
     verdict_store_path: str = "verdicts.db"
     manifests_dir: str | None = None
     watching_interval: int = 300

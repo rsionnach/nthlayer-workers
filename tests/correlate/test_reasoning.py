@@ -282,7 +282,7 @@ class TestReasonAboutCorrelations:
         assert result["degraded"] is False
         assert [c.kwargs["model"] for c in call.call_args_list] == [None, "p/m"]
         assert [c.kwargs["timeout"] for c in call.call_args_list] == [None, 5]
-        assert call.call_args.kwargs["max_tokens"] == 4096
+        assert call.call_args.kwargs["max_tokens"] == 16_000
 
     @pytest.mark.asyncio
     async def test_empty_groups_returns_degraded(self):
