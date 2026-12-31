@@ -123,6 +123,39 @@ def test_a_selection_serve_does_not_know_is_refused(selection):
     assert exc_info.value.code == 2
 
 
+def test_a_refused_selection_names_every_module_and_component(capsys):
+    with pytest.raises(SystemExit):
+        _serve("--modules", "respnd")
+
+    modules, components = capsys.readouterr().err.split("; modules: ")[1].strip().split("; components: ")
+    assert modules.split(", ") == list(cli.SERVE_MODULES)
+    assert components.split(", ") == ["observe", "correlate", "learn"]
+    for name in (*modules.split(", "), *components.split(", ")):
+        assert _serve("--modules", name).modules
+
+
+def test_help_names_every_module_and_component(capsys):
+    with pytest.raises(SystemExit):
+        _serve("--help")
+
+    said = " ".join(capsys.readouterr().out.split())
+    assert f"modules: {', '.join(cli.SERVE_MODULES)}; components: observe, correlate, learn" in said
+
+
+def test_the_leases_have_a_client_of_their_own_that_does_not_retry():
+    runner = _serve("--core-url", "http://core:9")
+    lease_client = runner.kwargs["lease_client"]
+
+    assert (lease_client.base_url, lease_client.max_retries) == ("http://core:9", 0)
+    others = [runner.client, *runner.state_clients.values()]
+    assert all(client is not lease_client and client.max_retries > 0 for client in others)
+
+
+@pytest.mark.parametrize("name", ["correlate", "respond", "learn.retrospective"])
+def test_a_module_that_follows_the_feed_gives_it_its_own_name(name):
+    assert _serve().modules[name]._feed._module == name
+
+
 def test_a_module_not_selected_is_not_built():
     # Building one reads its environment and can refuse it, which must not
     # stop a process that does not run that module.

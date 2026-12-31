@@ -165,7 +165,9 @@ class CorrelateSessionModule:
     async def _send_unsent(self) -> None:
         """Submit the snapshots core has not taken, oldest first, as they were
         built: core answers a repeat of one it stored as taken. Stops at one
-        core did not take, unless it is given up."""
+        core did not take, unless it is given up. One that core holds with
+        other content is done: a worker that ran this module before built it
+        for the same breach, and that one stands [opensrm-vsgd]."""
         while self._unsent:
             assessment = self._unsent[0]
             try:
@@ -173,15 +175,19 @@ class CorrelateSessionModule:
                     wrap_assessment(assessment, component="correlate"))
             except Exception as exc:  # noqa: BLE001 - e.g. httpx.ReadError
                 result = APIResult(ok=False, status_code=0, error=repr(exc))
-            domain = assessment["data"]["domain"]
-            window = f"{domain['service']}:{domain['environment']}"
+            place = assessment["data"]["domain"]
+            domain = f"{place['service']}:{place['environment']}"
             if result.ok:
                 logger.info(
                     "correlate_snapshot_emitted",
-                    domain=window,
+                    snapshot_id=assessment["id"],
+                    domain=domain,
                     event_count=assessment["data"]["event_count"],
                     close_reason=assessment["data"]["window"]["close_reason"],
                 )
+            elif result.status_code == 409 and result.error == "duplicate":
+                logger.info("correlate_snapshot_already_stored",
+                            snapshot_id=assessment["id"], domain=domain)
             else:
                 now = time.monotonic()
                 if result.status_code == 0:  # no answer: not a refusal
@@ -193,9 +199,13 @@ class CorrelateSessionModule:
                     and now - self._refused_since > _REFUSED_TOO_LONG_SECONDS)
                 logger.warning(
                     "correlate_snapshot_submit_failed",
-                    domain=window,
+                    snapshot_id=assessment["id"],
+                    domain=domain,
+                    status_code=result.status_code,
                     error=result.error,
+                    detail=result.detail,
                     dropped=dropped,
+                    unsent=len(self._unsent) - dropped,
                 )
                 if not dropped:
                     return
@@ -301,10 +311,6 @@ class CorrelateSessionModule:
             "data": snapshot_data,
         }
 
-# ---------------------------------------------------------------------------
-# Event conversion
-# ---------------------------------------------------------------------------
-
 
 async def _summarise(assessment: dict, window: SessionWindow) -> None:
     """P3-D.3: add the NL summary, None on any failure (5s timeout)."""
@@ -316,6 +322,11 @@ async def _summarise(assessment: dict, window: SessionWindow) -> None:
     except Exception:  # noqa: BLE001 - a snapshot goes without its summary
         logger.exception("correlate_summary_raised", domain=str(window.domain))
     assessment["data"]["nl_summary"] = summary
+
+
+# ---------------------------------------------------------------------------
+# Event conversion
+# ---------------------------------------------------------------------------
 
 
 def verdict_to_event(verdict: dict) -> SitRepEvent:

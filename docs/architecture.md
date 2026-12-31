@@ -27,7 +27,7 @@ src/nthlayer_workers/
 `WorkerModule` Protocol (`name`, `restore_state`, `process_cycle`,
 `get_state`), `RegisteredModule` dataclass, `ModuleRunner(core_url,
 instance_id, tick_interval=1.0, heartbeat_interval=10.0, injectable client,
-drain_timeout=10.0, final_save_timeout=10.0, lease_times)`. `request_shutdown()` stops it as SIGTERM
+drain_timeout=10.0, final_save_timeout=10.0, lease_times, lease_client)`. `request_shutdown()` stops it as SIGTERM
 does; a second call stops it at once, skipping the final save.
 
 `run()`:
@@ -123,6 +123,10 @@ a module and one run it.
   `granted` is a loss (`lapsed`): another may have held it in between.
 - A standby logs `lease_held_elsewhere` once per holder. A core with no lease
   route logs `lease_unsupported` and nothing runs.
+- `serve` gives the runner a `lease_client` with `max_retries=0`: a lease is
+  asked for again every 5s in any case, and the client's own retries logged about
+  three lines a second while core was down. A core that does not answer within
+  those 5s is `error="timeout"` [opensrm-ekl8].
 - `confirm` renews at once and is true only for `renewed`. The runner sets it as
   the module's `confirm_lease`, which respond awaits before an approved action.
 
@@ -156,6 +160,9 @@ learn.outcome does not: its sweeps go by age, and page through everything.
 - A core before 5.7.0 is listed at every read (`feed_not_served`, once), and
   so is one whose feed keeps failing: the newest 1000 of each type, 100 on a
   first run.
+- Every `feed_*` event has `module`, the name `ChangeFeed(..., module=)` was
+  given. A failing feed or list is logged once until its error changes, and again
+  as `feed_read_recovered` or `feed_list_recovered` [opensrm-ok7qm].
 - `settle(unfinished)` ends a cycle. `state()` is what a restart reads on from;
   it leaves out the ids in `unfinished` and any read since the last `settle`.
 - `start_from` takes up a timestamp cursor saved before 9.1.
@@ -1002,7 +1009,9 @@ coordinator logs `step_waits_for_core` and leaves the incident where it is. So i
 does when the step timeout runs out with every agent's answer in, since the
 client's retries on a core that never answers outlast the step. Next cycle
 `execute` sends each kept verdict again (`_resend`; core takes it once) and goes
-on from the answer in it, without the model. A `REFUSED` verdict is dropped and
+on from the answer in it, without the model. An answer of `ALREADY_STORED` is read
+back from core; while that fails, each try counts in `errors_total(component="respond",
+error_type="verdict_read")` and the step waits. A `REFUSED` verdict is dropped and
 the agent writes its degraded one; if that is refused too, `VerdictRefused` fails
 the incident and it is handed over.
 The drive stops at an incident that waits, and that incident goes last, so a core

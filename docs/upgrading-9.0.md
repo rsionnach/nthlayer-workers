@@ -147,3 +147,41 @@ There is nothing to do.
 - **`python -m nthlayer_workers.observe` says what replaced each command**
   (opensrm-dhd5), on stderr. No command or exit code changed.
 - **Logs of both go to stderr**, so stdout holds only what the command prints.
+
+## 9.3: clearer logs
+
+There is nothing to do, unless you alert on one of these events.
+
+**The change feed** (opensrm-ok7qm)
+
+- Every `feed_*` event names its `module`.
+- `feed_list_failed` is logged once for each type, and again when the error
+  changes. It was logged at every attempt.
+- `feed_read_recovered` and `feed_list_recovered` are new. They say that the feed,
+  or a type's list, is read again, and in `was` what had failed.
+- `feed_rows_without_record` names the first five rows (`seq`, `kind`, `id`) in
+  `first`. Core had no record to send for them: it was pruned, or cannot be sent.
+
+**The leases** (opensrm-ekl8)
+
+- While core is down the lease requests no longer log a line for each retry.
+- `lease_not_taken` and `lease_renewal_failed` say `connection_failed` or
+  `timeout`, with core's `detail`. They said `TimeoutError()` for both.
+- `lease_unsupported` has the answer's `error` and `detail`. A 404 can also come
+  from a proxy, or from a `--core-url` that is not core's.
+- One failed answer when the worker stops now leaves its lease to expire, so a
+  standby takes over within 35 seconds and not about 5.
+
+**`correlate` and `respond`** (opensrm-t21p, opensrm-oo4t)
+
+- A snapshot that another worker stored before this one took over is logged as
+  `correlate_snapshot_already_stored`, no longer as a failed submit.
+- `correlate_snapshot_submit_failed` has the `snapshot_id`, the `status_code`,
+  core's `detail`, and how many snapshots are left to send (`unsent`).
+- `errors_total{component="respond", error_type="verdict_read"}` counts the times
+  respond could not read back a verdict that core holds.
+- **A connection that drops during that read no longer hands the step to a
+  person.** The incident waits, as it does when core answers with an error.
+
+`--modules` lists the component names (`observe`, `correlate`, `learn`) too, in its
+help and when it refuses a name.

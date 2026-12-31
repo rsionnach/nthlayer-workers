@@ -36,19 +36,32 @@ def _seconds(value: str) -> float:
 def _module_selection(value: str) -> frozenset[str]:
     """argparse type for --modules: the SERVE_MODULES names it selects.
 
-    Each comma-separated entry is one module, or a component (the part before
-    the dot), which is all of its modules [opensrm-xko6].
+    Each comma-separated entry is one module, or a component, which is all of
+    its modules [opensrm-xko6].
     """
     selected: set[str] = set()
     for entry in value.split(","):
         entry = entry.strip()
-        matches = {name for name in SERVE_MODULES if entry in (name, name.split(".")[0])}
+        matches = {name for name in SERVE_MODULES if entry in (name, _component(name))}
         if not matches:
             raise argparse.ArgumentTypeError(
-                f"no module or component {entry!r}; modules: {', '.join(SERVE_MODULES)}"
+                f"no module or component {entry!r}; {_module_names()}"
             )
         selected |= matches
     return frozenset(selected)
+
+
+def _component(module: str) -> str:
+    """The component of a SERVE_MODULES name: the part before the dot."""
+    return module.split(".")[0]
+
+
+def _module_names() -> str:
+    """What --modules takes. ``measure`` and ``respond`` are modules by that
+    very name, so they are not listed again as components."""
+    components = dict.fromkeys(
+        _component(name) for name in SERVE_MODULES if name != _component(name))
+    return f"modules: {', '.join(SERVE_MODULES)}; components: {', '.join(components)}"
 
 
 def _evidence_age(value: str) -> float:
@@ -85,7 +98,7 @@ def build_parser() -> argparse.ArgumentParser:
                                    "selects all of its modules. One process runs a module at a "
                                    "time; another that names it stands by. Give each process "
                                    "its own --instance-id. "
-                                   f"Modules: {', '.join(SERVE_MODULES)}")
+                                   f"Names: {_module_names()}")
     serve_parser.add_argument("--prometheus-url", default="http://localhost:9090",
                               help="Prometheus URL (default: http://localhost:9090)")
     serve_parser.add_argument("--collect-interval", type=int, default=60,
@@ -259,6 +272,7 @@ def main():
             core_url=args.core_url,
             instance_id=args.instance_id,
             client=CoreAPIClient(base_url=args.core_url),
+            lease_client=CoreAPIClient(base_url=args.core_url, max_retries=0),
         )
         for name, (build, interval_arg) in SERVE_MODULES.items():
             if name in args.modules:
