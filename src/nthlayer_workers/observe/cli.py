@@ -26,11 +26,11 @@ from nthlayer_workers.cli_output import (
 
 _log = logging.getLogger(__name__)
 
-# What does each command's job against core.
+# What does a command's job against core. Nothing does for `dependencies`:
+# serve records how many services a failure would reach, not which.
 REPLACED_BY = {
     "collect": "`nthlayer-workers serve` (observe.collect)",
     "drift": "`nthlayer-workers serve` (observe.drift)",
-    "dependencies": "`nthlayer-workers serve` (observe.topology)",
     "blast-radius": "`nthlayer-workers serve` (observe.topology)",
     "portfolio": "`nthlayer-workers serve` (observe.collect)",
     "check-deploy": "`nthlayer-workers gate`, which exits 0 on a warning where this exits 1",

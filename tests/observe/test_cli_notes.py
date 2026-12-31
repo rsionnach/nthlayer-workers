@@ -29,7 +29,7 @@ COMMANDS = {
 assert len(COMMANDS) == 11
 REPLACED = {
     "collect": "observe.collect", "drift": "observe.drift",
-    "dependencies": "observe.topology", "blast-radius": "observe.topology",
+    "blast-radius": "observe.topology",
     "portfolio": "observe.collect", "check-deploy": "nthlayer-workers gate",
 }
 READS_THE_STORE = {"portfolio", "scorecard", "check-deploy", "explain"}

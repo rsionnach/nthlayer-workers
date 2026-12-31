@@ -145,24 +145,28 @@ async def find_retrospective(client: CoreAPIClient, ref: str) -> dict:
     retrospective itself. Learn files a retrospective under its snapshot, so
     the others are followed to that. Raises CoreReadError when there is none.
     """
-    for assessment_id in (ref, retrospective_id({"id": ref})):
-        found = await _assessment(client, assessment_id)
-        if found is not None and found.get("kind") == "retrospective":
-            return found
+    named = await _assessment(client, ref)
+    if named is not None and named.get("kind") == "retrospective":
+        return named
+    found = await _assessment(client, retrospective_id({"id": ref}))
+    if found is not None:
+        return found
+    not_yet = CoreReadError(
+        f"{ref} has no retrospective yet: learn writes it once the incident has gone quiet")
+    if named is not None and named.get("kind") == "correlation_snapshot":
+        raise not_yet
 
     case_anchor = await _case_anchor(client, ref)
     anchor = ref if case_anchor is None else case_anchor
     verdict = _record(await client.get_verdict(anchor), "the incident's verdict")
     matches = await _snapshots_naming(
-        client, ids={ref, *((verdict or {}).get("parent_ids") or [])}, breach=anchor)
+        client, ids=(verdict or {}).get("parent_ids") or [], breach=anchor)
     for snapshot in matches:
         found = await _assessment(client, retrospective_id(snapshot))
         if found is not None:
             return found
     if matches:
-        raise CoreReadError(
-            f"{ref} has no retrospective yet: learn writes it once the incident has gone quiet"
-        )
+        raise not_yet
     if case_anchor is not None or verdict is not None:
         raise CoreReadError(
             f"none of core's newest {PAGE_LIMIT} correlation snapshots names {ref}, "
@@ -182,7 +186,7 @@ async def _case_anchor(client: CoreAPIClient, ref: str) -> str | None:
     return None
 
 
-async def _snapshots_naming(client: CoreAPIClient, *, ids: set[str], breach: str) -> list[dict]:
+async def _snapshots_naming(client: CoreAPIClient, *, ids: list[str], breach: str) -> list[dict]:
     """The correlation snapshots, newest first, that are one of ``ids`` or were
     raised by ``breach``. A breach is named by its snapshot; respond's first
     verdict names the snapshot in its own ``parent_ids``, hence ``ids``."""

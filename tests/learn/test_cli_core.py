@@ -315,6 +315,15 @@ def test_a_snapshot_older_than_the_newest_page_still_finds_its_retrospective(cap
     assert "retro-snap-1" in shown(capsys, core, "snap-1")[1]
 
 
+def test_a_snapshot_older_than_the_newest_page_with_no_retrospective_says_so(capsys, core):
+    incident(core)
+    core.assessments[:] = [a for a in core.assessments if a["id"] != "retro-snap-1"]
+    core.answers["/assessments"] = (200, [])
+    assert shown(capsys, core, "snap-1") == (
+        1, "", "error: snap-1 has no retrospective yet: learn writes it once the incident "
+        f"has gone quiet (core: {core.url})")
+
+
 @pytest.mark.parametrize("fields", [{}, {"data": None}, {"data": {}}, {"data": {"parent_ids": None}}])
 def test_a_snapshot_that_names_no_breach_is_passed_over(capsys, core, fields):
     incident(core)

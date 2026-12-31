@@ -230,7 +230,7 @@ SLO assessment, drift, discovery, gate, portfolio, verification.
   drift, verify, discover, dependencies, blast-radius, portfolio, scorecard,
   check-deploy, explain, verify-records). No console script: none of them
   talks to core, and `REPLACED_BY` names the `serve` module or `gate` that
-  took over six of them. Those stay callable and say so on stderr
+  took over five of them. Those stay callable and say so on stderr
   [opensrm-dhd5]. `_add_decision_store_args(parser)` adds
   `--decision-store` + `--no-legacy-store` flags to subcommands.
   `_write_decision_record(args, legacy, *, incident_id=None)`

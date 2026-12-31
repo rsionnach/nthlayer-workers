@@ -264,27 +264,45 @@ _NOT_IN_V2 = {
 
 
 def reason_not_in_v2(doc: Any, rec: Recommendation) -> str | None:
-    """Why ``rec`` cannot be written to ``doc``, or None when it can be tried:
-    its field is one v2 does not define, and ``doc`` is v2."""
+    """Why ``rec`` cannot be written to ``doc``, or None when it can be tried.
+    ``doc`` is v2, and ``rec`` has a field v2 does not define, or a dependency
+    in the v1 shape that says more than learn ever wrote there."""
     if not isinstance(doc, dict) or doc.get("apiVersion") != _V2:
         return None
+    entry = rec.proposed_value
+    if (rec.type == "add_dependency" and isinstance(entry, dict)
+            and "name" in entry and "service" not in entry and entry != _v1_entry(entry["name"])):
+        return (
+            "the dependency is in the v1 shape: write it by hand as "
+            "`service: <kind>:<namespace>/<name>`, with the keys v2 defines"
+        )
     return _NOT_IN_V2.get(".".join((rec.field or "").split(".")[:2]))
+
+
+def _v1_entry(name: Any) -> dict[str, Any]:
+    """The dependency learn proposes for a v1 manifest."""
+    return {"name": name, "type": "unknown"}
+
+
+def _v2_entry(name: Any) -> dict[str, Any]:
+    """The dependency learn proposes for a v2 manifest."""
+    return {"service": f"component:default/{name}"}
 
 
 def dependency_in_manifest_shape(doc: Any, rec: Recommendation) -> Recommendation:
     """``rec`` with a dependency entry in the shape ``doc``'s format has: v2
     takes ``service: <entity ref>``, v1 ``name`` and ``type``. A plan can hold
-    either: one saved before opensrm-tct0 has the v1 shape. Any other
-    recommendation, and a file that names neither format, gets what the plan
-    says."""
+    either: one saved before opensrm-tct0 has the v1 shape. Any entry learn
+    did not write itself, and any file that names neither format, gets what
+    the plan says."""
     name = entry_name(rec.proposed_value)
     if rec.type != "add_dependency" or name is None or not isinstance(doc, dict):
         return rec
     api_version = doc.get("apiVersion")
-    if api_version == _V2 and "service" not in rec.proposed_value:
-        return replace(rec, proposed_value={"service": f"component:default/{name}"})
-    if api_version == "srm/v1" and "name" not in rec.proposed_value:
-        return replace(rec, proposed_value={"name": name, "type": "unknown"})
+    if api_version == _V2 and rec.proposed_value == _v1_entry(name):
+        return replace(rec, proposed_value=_v2_entry(name))
+    if api_version == "srm/v1" and rec.proposed_value == _v2_entry(name):
+        return replace(rec, proposed_value=_v1_entry(name))
     return rec
 
 

@@ -163,6 +163,9 @@ V2_REF, V1_ENTRY = {"service": "component:default/svc"}, {"name": "svc", "type":
     ("srm/v1", V2_REF, V1_ENTRY),
     ("srm/v1", {"name": "svc", "type": "database"}, {"name": "svc", "type": "database"}),
     ("srm/v1", {"service": "no-kind"}, {"service": "no-kind"}),
+    ("srm/v1", {"service": "resource:shop/svc"}, {"service": "resource:shop/svc"}),
+    ("opensrm.nthlayer.io/v2", {"service": "component:default/svc", "name": "svc"},
+     {"service": "component:default/svc", "name": "svc"}),
     (None, V1_ENTRY, V1_ENTRY),
     (None, V2_REF, V2_REF),
     ("opensrm.nthlayer.io/v2", {"expected_availability": 0.9}, {"expected_availability": 0.9}),
@@ -170,6 +173,28 @@ V2_REF, V1_ENTRY = {"service": "component:default/svc"}, {"name": "svc", "type":
 def test_a_dependency_is_written_in_the_manifests_own_shape(api_version, proposed, written):
     rec = replace(_plan("svc").recommendations[0], proposed_value=proposed)
     assert dependency_in_manifest_shape({"apiVersion": api_version}, rec).proposed_value == written
+
+
+@pytest.mark.parametrize("entry", [
+    {"name": "svc", "type": "database"},
+    {"name": "svc"},
+    {"name": "svc", "type": "unknown", "fallback": {"type": "cache"}},
+])
+def test_a_v1_entry_learn_did_not_write_is_not_guessed_at(entry):
+    """v2 has no key for a type, so the entity's kind would be a guess."""
+    rec = replace(_plan("svc").recommendations[0], proposed_value=entry)
+    reason = reason_not_in_v2({"apiVersion": "opensrm.nthlayer.io/v2"}, rec)
+    assert reason == ("the dependency is in the v1 shape: write it by hand as "
+                      "`service: <kind>:<namespace>/<name>`, with the keys v2 defines")
+    assert reason_not_in_v2({"apiVersion": "srm/v1"}, rec) is None
+    other = replace(rec, type="add_deploy_gate")
+    assert reason_not_in_v2({"apiVersion": "opensrm.nthlayer.io/v2"}, other) is None
+
+
+@pytest.mark.parametrize("entry", [V1_ENTRY, V2_REF, {"service": "resource:shop/svc", "name": "svc"}, "svc"])
+def test_an_entry_v2_can_hold_or_learn_wrote_is_not_refused(entry):
+    rec = replace(_plan("svc").recommendations[0], proposed_value=entry)
+    assert reason_not_in_v2({"apiVersion": "opensrm.nthlayer.io/v2"}, rec) is None
 
 
 def test_only_a_dependency_is_reshaped():
