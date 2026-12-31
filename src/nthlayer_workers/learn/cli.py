@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import re
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from nthlayer_common.telemetry import init_telemetry
 from nthlayer_common.verdicts.serialise import to_dict
@@ -17,6 +18,7 @@ from nthlayer_common.verdicts.sqlite_store import SQLiteVerdictStore
 from nthlayer_common.verdicts.store import AccuracyFilter, VerdictFilter
 
 from nthlayer_workers import TELEMETRY_SERVICE_NAME
+from nthlayer_workers.cli_output import log_to_stderr
 from nthlayer_workers.learn._apply import apply_recommendations, format_summary
 from nthlayer_workers.learn._gh import (
     PreflightError,
@@ -28,7 +30,20 @@ from nthlayer_workers.learn._gh import (
     check_remote,
     create_pr_via_gh,
 )
-from nthlayer_workers.learn.recommendations import parse_plan_file
+from nthlayer_workers.learn.recommendations import (
+    SpecRecommendation,
+    analyze_incident,
+    parse_plan_file,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from nthlayer_common.api_client import CoreAPIClient
+    from nthlayer_common.verdicts.models import AccuracyReport
+
+DEFAULT_CORE_URL = "http://localhost:8000"
+DEFAULT_DB = "verdicts.db"
 
 _DURATION_RE = re.compile(r"^(\d+)(s|m|h|d|w)$")
 
@@ -53,33 +68,126 @@ def _parse_window(window: str) -> timedelta:
     return timedelta(seconds=value * _DURATION_UNITS[unit])
 
 
-def _cmd_accuracy(args: argparse.Namespace) -> None:
-    store = SQLiteVerdictStore(args.db)
-    try:
-        from_time = None
-        if args.window:
-            from_time = datetime.now(UTC) - _parse_window(args.window)
+def _add_source_args(parser: argparse.ArgumentParser) -> None:
+    """Where a command reads verdicts from: core, or a SQLite file."""
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--core-url", default=None,
+                        help="Read from the core at this URL, where serve writes")
+    source.add_argument("--db", default=None,
+                        help=f"Read this SQLite file instead (default: {DEFAULT_DB}). "
+                             "Nothing in serve writes it")
 
-        report = store.accuracy(AccuracyFilter(
+
+def _open_db(args: argparse.Namespace) -> SQLiteVerdictStore:
+    path = args.db or DEFAULT_DB
+    print(
+        f"note: reading {path}, a file serve does not write; "
+        "pass --core-url to read what core holds",
+        file=sys.stderr,
+    )
+    return SQLiteVerdictStore(path)
+
+
+def _ask_core(core_url: str, question: Callable[[CoreAPIClient], Awaitable[Any]]) -> Any:
+    """What ``question`` answers with a client for ``core_url``; exits 1, saying
+    why, when core cannot answer it."""
+    from nthlayer_common.api_client import CoreAPIClient
+
+    from nthlayer_workers.learn.core_reads import CoreReadError
+
+    async def ask() -> Any:
+        async with CoreAPIClient(base_url=core_url) as client:
+            return await question(client)
+
+    try:
+        return asyncio.run(ask())
+    except CoreReadError as exc:
+        raise SystemExit(f"error: {exc}") from None
+
+
+def _find_retrospective(core_url: str, ref: str) -> dict:
+    from nthlayer_workers.learn.core_reads import find_retrospective
+
+    # The id goes into a URL path.
+    if not _VALID_INCIDENT_ID_RE.match(ref) or not ref.strip("."):
+        raise SystemExit(f"error: {ref!r} is not an id: ids hold letters, digits, '.', '_' and '-'")
+    return _ask_core(core_url, lambda client: find_retrospective(client, ref))
+
+
+def _cmd_accuracy(args: argparse.Namespace) -> None:
+    from_time = None
+    if args.window:
+        from_time = datetime.now(UTC) - _parse_window(args.window)
+
+    if args.core_url:
+        from nthlayer_workers.learn.core_reads import accuracy_report
+
+        _print_accuracy(_ask_core(
+            args.core_url, lambda client: accuracy_report(client, args.producer, from_time)))
+        return
+
+    store = _open_db(args)
+    try:
+        _print_accuracy(store.accuracy(AccuracyFilter(
             producer_system=args.producer,
             from_time=from_time,
-        ))
-
-        print(f"Accuracy Report: {report.producer}")
-        print(f"  Total verdicts:    {report.total}")
-        print(f"  Resolved:          {report.total_resolved}")
-        print(f"  Confirmation rate: {report.confirmation_rate * 100:.1f}%")
-        print(f"  Override rate:     {report.override_rate * 100:.1f}%")
-        print(f"  Partial rate:      {report.partial_rate * 100:.1f}%")
-        print(f"  Pending rate:      {report.pending_rate * 100:.1f}%")
-        print(f"  Mean confidence (confirmed):  {report.mean_confidence_on_confirmed:.3f}")
-        print(f"  Mean confidence (overridden): {report.mean_confidence_on_overridden:.3f}")
+        )))
     finally:
         store.close()
 
 
+def _print_accuracy(report: AccuracyReport) -> None:
+    print(f"Accuracy Report: {report.producer}")
+    print(f"  Total verdicts:    {report.total}")
+    print(f"  Resolved:          {report.total_resolved}")
+    print(f"  Confirmation rate: {report.confirmation_rate * 100:.1f}%")
+    print(f"  Override rate:     {report.override_rate * 100:.1f}%")
+    print(f"  Partial rate:      {report.partial_rate * 100:.1f}%")
+    print(f"  Pending rate:      {report.pending_rate * 100:.1f}%")
+    print(f"  Mean confidence (confirmed):  {report.mean_confidence_on_confirmed:.3f}")
+    print(f"  Mean confidence (overridden): {report.mean_confidence_on_overridden:.3f}")
+
+
+def _list_from_core(args: argparse.Namespace) -> None:
+    from nthlayer_workers.learn.core_reads import (
+        confidence,
+        outcome_status,
+        producer_system,
+        read_verdicts,
+    )
+
+    async def newest(client: CoreAPIClient) -> list[dict]:
+        found: list[dict] = []
+        async for verdict in read_verdicts(
+            client, verdict_type=args.type, producer=args.producer, status=args.status,
+        ):
+            found.append(verdict)
+            if len(found) == args.limit:  # 0 is no limit, as it is for --db
+                break
+        return found
+
+    verdicts = _ask_core(args.core_url, newest)
+    if args.format == "json":
+        print(json.dumps(verdicts, indent=2))
+        return
+    if not verdicts:
+        print("No verdicts found.")
+        return
+    for v in verdicts:
+        ts = v["created_at"][:16].replace("T", " ")
+        value = confidence(v)
+        conf = "-" if value is None else f"{value:.2f}"
+        print(
+            f"{v['id']}  {ts}  {outcome_status(v)!s:<12}  conf={conf}  "
+            f"{producer_system(v) or '-'}  {v['type']}  {v.get('service') or '-'}"
+        )
+
+
 def _cmd_list(args: argparse.Namespace) -> None:
-    store = SQLiteVerdictStore(args.db)
+    if args.core_url:
+        _list_from_core(args)
+        return
+    store = _open_db(args)
     try:
         verdicts = store.query(VerdictFilter(
             producer_system=args.producer,
@@ -111,9 +219,24 @@ def _cmd_list(args: argparse.Namespace) -> None:
 
 
 def _cmd_retrospective(args: argparse.Namespace) -> None:
+    if args.core_url:
+        if args.specs_dir or args.decision_store:
+            raise SystemExit(
+                "error: --specs-dir and --decision-store do not apply to --core-url, "
+                "which shows the retrospective learn already wrote"
+            )
+        retro = _find_retrospective(args.core_url, args.incident_verdict)
+        data = retro.get("data") or {}
+        print(f"Retrospective: {retro['id']}")
+        print(f"  Service:      {retro.get('service')}")
+        print(f"  Snapshot:     {data.get('correlation_snapshot_id')}")
+        print(f"  Closed by:    {data.get('closed_by')}")
+        _print_retrospective(data)
+        return
+
     from nthlayer_workers.learn.retrospective import build_retrospective
 
-    store = SQLiteVerdictStore(args.db)
+    store = _open_db(args)
     decision_store = None
     if getattr(args, "decision_store", None):
         from nthlayer_common.records.sqlite_store import SQLiteDecisionRecordStore
@@ -128,16 +251,7 @@ def _cmd_retrospective(args: argparse.Namespace) -> None:
         custom = retro.metadata.custom or {}
         print(f"Retrospective: {retro.id}")
         print(f"  Incident:     {custom.get('incident_verdict_id')}")
-        print(f"  Duration:     {custom.get('duration_minutes', 0):.1f} minutes")
-        print(f"  Decisions:    {custom.get('decisions_affected', 0)} affected")
-        print(f"  Verdicts:     {custom.get('verdict_count', 0)} in chain")
-        blast = custom.get("blast_radius", [])
-        print(f"  Blast radius: {', '.join(blast) if blast else 'unknown'}")
-        recs = custom.get("recommendations", [])
-        if recs:
-            print("  Recommendations:")
-            for r in recs:
-                print(f"    - [{r.get('type')}] {r.get('detail')}")
+        _print_retrospective(custom)
         impact = custom.get("financial_impact")
         if impact:
             print(f"  Financial impact: ${impact.get('estimated', 0):.2f} ({impact.get('failure_mode')})")
@@ -166,6 +280,20 @@ def _cmd_retrospective(args: argparse.Namespace) -> None:
         store.close()
 
 
+def _print_retrospective(figures: dict) -> None:
+    """The figures a retrospective has wherever it was read from."""
+    print(f"  Duration:     {figures.get('duration_minutes', 0):.1f} minutes")
+    print(f"  Decisions:    {figures.get('decisions_affected', 0)} affected")
+    print(f"  Verdicts:     {figures.get('verdict_count', 0)} in chain")
+    blast = figures.get("blast_radius", [])
+    print(f"  Blast radius: {', '.join(blast) if blast else 'unknown'}")
+    recs = figures.get("recommendations", [])
+    if recs:
+        print("  Recommendations:")
+        for r in recs:
+            print(f"    - [{r.get('type')}] {r.get('detail')}")
+
+
 def _add_recommendations_subcommand(subparsers) -> None:
     """Add the recommendations subcommand (jmy.6)."""
     p = subparsers.add_parser(
@@ -175,11 +303,15 @@ def _add_recommendations_subcommand(subparsers) -> None:
 
     # Input source (mutually exclusive, one required)
     input_group = p.add_mutually_exclusive_group(required=True)
-    input_group.add_argument("--incident", help="Incident ID; fetches retrospective from core")
+    input_group.add_argument("--incident", help="Incident, case, snapshot or breach verdict ID; "
+                                  "reads the incident's retrospective from core")
     input_group.add_argument("--from", dest="from_path",
                               help="Read a saved plan.yaml as input")
 
-    # Outputs (orthogonal, optional)
+    p.add_argument("--core-url", default=None,
+                    help=f"Core to read --incident from (default: {DEFAULT_CORE_URL})")
+
+    # Outputs (orthogonal, optional). With none, the plan is printed.
     p.add_argument("--output", help="Write plan to this file before any apply")
     p.add_argument("--apply-to", dest="apply_to",
                     help="Apply plan to manifests in this specs directory")
@@ -228,15 +360,14 @@ def _cmd_recommendations(args: argparse.Namespace) -> None:
         raise SystemExit("error: --interactive requires --apply-to or --output")
     if args.interactive and args.json:
         raise SystemExit("error: --interactive and --json are mutually exclusive")
+    if args.core_url and not args.incident:
+        raise SystemExit("error: --core-url requires --incident")
 
     # Resolve input source
     if args.from_path:
         plan = parse_plan_file(Path(args.from_path))
     else:
-        # --incident: fetch retrospective from core (out of scope for unit tests;
-        # real implementation requires CoreAPIClient.get_retrospective_for_incident —
-        # integration test G1 exercises this path explicitly).
-        plan = _build_plan_from_incident(args.incident)
+        plan = _build_plan_from_incident(args.incident, args.core_url or DEFAULT_CORE_URL)
 
     # --include / --exclude: filter recommendations before apply (jmy.24)
     # NOTE: filter runs BEFORE --output so the snapshot reflects the
@@ -280,6 +411,8 @@ def _cmd_recommendations(args: argparse.Namespace) -> None:
     # effective plan, opensrm-jmy.24 P3 R5).
     if args.output:
         Path(args.output).write_text(plan.to_yaml())
+    elif not args.apply_to:
+        print(plan.to_yaml(), end="")
 
     # --apply-to: apply plan to specs directory
     apply_result = None
@@ -350,18 +483,22 @@ def _cmd_recommendations(args: argparse.Namespace) -> None:
         raise SystemExit(apply_result.exit_code)
 
 
-def _build_plan_from_incident(incident_id: str):
-    """Stub: fetch retrospective from core and call analyze_incident.
+def _build_plan_from_incident(incident_id: str, core_url: str) -> SpecRecommendation:
+    """The plan for the retrospective learn wrote for the incident."""
+    from nthlayer_workers.learn.core_reads import plan_input
 
-    Full implementation requires CoreAPIClient.get_retrospective_for_incident
-    (which may need adding to the client). Out of scope for the unit-test
-    surface; integration test G1 exercises this path explicitly per the
-    design's audited two-step framing.
-    """
-    raise NotImplementedError(
-        "fetching from --incident requires CoreAPIClient integration; "
-        "use --from <plan.yaml> for now (or run via integration test G1)"
-    )
+    found = plan_input(_find_retrospective(core_url, incident_id))
+    plan = analyze_incident(found, incident_id)
+    if not plan.recommendations:
+        print(f"note: {incident_id} gives no recommendations", file=sys.stderr)
+    elif "declared_dependencies_by_service" not in found["incident_custom"]:
+        print(
+            "note: the retrospective does not say which dependencies "
+            f"{plan.recommendations[0].service} declares, so some of these may be "
+            "declared already; --apply-to skips those",
+            file=sys.stderr,
+        )
+    return plan
 
 
 def _run_pr_path(plan, args, apply_result) -> PRResult | None:
@@ -513,7 +650,7 @@ def _build_pr_body(plan, apply_result, args) -> str:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="nthlayer-learn", description="Query verdict stores")
+    parser = argparse.ArgumentParser(prog="nthlayer-learn", description="Ask how verdicts and incidents turned out")
     sub = parser.add_subparsers(dest="command")
     sub.required = True
 
@@ -521,22 +658,23 @@ def main(argv: list[str] | None = None) -> None:
     acc = sub.add_parser("accuracy", help="Show accuracy report for a producer")
     acc.add_argument("--producer", required=True, help="Producer system name")
     acc.add_argument("--window", default=None, help="Time window (e.g. 30d, 24h)")
-    acc.add_argument("--db", default="verdicts.db", help="Path to SQLite store")
+    _add_source_args(acc)
 
     # list
     lst = sub.add_parser("list", help="List verdicts")
     lst.add_argument("--producer", default=None, help="Filter by producer")
     lst.add_argument("--status", default=None, help="Filter by outcome status")
-    lst.add_argument("--type", default=None, help="Filter by subject type (evaluation, correlation, etc.)")
+    lst.add_argument("--type", default=None, help="Filter by type: the verdict's in core, its subject's in --db")
     lst.add_argument("--limit", type=int, default=20, help="Max results (default 20)")
     lst.add_argument("--format", default="table", choices=["table", "json"], help="Output format (default: table)")
-    lst.add_argument("--db", default="verdicts.db", help="Path to SQLite store")
+    _add_source_args(lst)
 
     # retrospective
-    retro = sub.add_parser("retrospective", help="Generate post-incident retrospective from verdict chain")
-    retro.add_argument("--incident-verdict", required=True, help="Incident verdict ID")
+    retro = sub.add_parser("retrospective", help="Show an incident's retrospective")
+    retro.add_argument("--incident-verdict", required=True,
+                       help="Incident verdict ID; with --core-url also an incident, case or snapshot ID")
     retro.add_argument("--specs-dir", default=None, help="Directory of OpenSRM spec YAMLs (for financial impact)")
-    retro.add_argument("--db", default="verdicts.db", help="Path to SQLite store")
+    _add_source_args(retro)
     retro.add_argument("--decision-store", default=None, help="Path to decision record SQLite DB for content-addressed records")
 
     # recommendations
@@ -544,6 +682,7 @@ def main(argv: list[str] | None = None) -> None:
 
     args = parser.parse_args(argv)
     init_telemetry(TELEMETRY_SERVICE_NAME)
+    log_to_stderr()
 
     if args.command == "accuracy":
         _cmd_accuracy(args)

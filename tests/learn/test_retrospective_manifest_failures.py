@@ -189,6 +189,7 @@ class TestCliSurfacesParseFailures:
         _cmd_retrospective(
             argparse.Namespace(
                 db=str(db_path),
+                core_url=None,
                 incident_verdict=incident_id,
                 specs_dir=specs_dir,
                 decision_store=None,
