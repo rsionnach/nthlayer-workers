@@ -476,7 +476,7 @@ async def test_structured_path_reports_a_bare_model_s_provider(verdict_store):
         assigned_team=None, reasoning="", confidence=0.5,
     )
     agent = StructuredStubAgent(
-        model="claude-sonnet-4-20250514", max_tokens=100,
+        model="claude-sonnet-5", max_tokens=100,
         verdict_store=verdict_store, config={},
     )
 

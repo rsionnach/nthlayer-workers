@@ -2,11 +2,11 @@
 """nthlayer-respond configuration."""
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 
 import structlog
 import yaml
+from nthlayer_common.llm import DEFAULT_MODEL
 
 logger = structlog.get_logger()
 
@@ -16,8 +16,8 @@ class RespondConfig:
     # Coordinator
     poll_interval_seconds: int = 30
     escalation_threshold: float = 0.3
-    # Agents — NTHLAYER_MODEL env var takes precedence over hardcoded default
-    model: str = os.environ.get("NTHLAYER_MODEL", "claude-sonnet-4-20250514")
+    # Agents
+    model: str = DEFAULT_MODEL
     max_tokens: int = 4096
     triage_timeout: int = 15
     investigation_timeout: int = 60
@@ -101,7 +101,7 @@ def load_config(path: str) -> RespondConfig:
     return RespondConfig(
         poll_interval_seconds=int(poll_interval),
         escalation_threshold=float(escalation_thresh),
-        model=agents.get("model", "claude-sonnet-4-20250514"),
+        model=agents.get("model") or DEFAULT_MODEL,
         max_tokens=agents.get("max_tokens", 4096),
         triage_timeout=agents.get("triage", {}).get("timeout", 15),
         investigation_timeout=agents.get("investigation", {}).get("timeout", 60),

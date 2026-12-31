@@ -210,7 +210,7 @@ def test_failure_telemetry_derives_the_provider_from_the_model():
     from nthlayer_workers.correlate.summary import _record_failure
 
     with patch("nthlayer_common.telemetry.emit_llm_event") as emit:
-        _record_failure(RuntimeError("boom"), "checkout", model="claude-sonnet-4-20250514")
+        _record_failure(RuntimeError("boom"), "checkout", model="claude-sonnet-5")
 
     emit.assert_called_once()
     assert emit.call_args.kwargs["provider"] == "anthropic"

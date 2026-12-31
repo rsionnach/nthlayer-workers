@@ -52,9 +52,9 @@ def tiering_config():
         enabled=True,
         default_tier="standard",
         models={
-            "standard": "anthropic/claude-haiku-4-20250414",
-            "deep": "anthropic/claude-sonnet-4-20250514",
-            "critical": "anthropic/claude-opus-4-20250514",
+            "standard": "anthropic/claude-haiku-5-5",
+            "deep": "anthropic/claude-sonnet-5",
+            "critical": "anthropic/claude-opus-5",
         },
     )
 
@@ -84,8 +84,8 @@ async def test_router_with_tiering_calls_evaluator_with_model(
     mock_evaluator.evaluate.assert_called_once()
     call_args = mock_evaluator.evaluate.call_args
     # model= should be passed as keyword argument
-    assert call_args.kwargs.get("model") == "anthropic/claude-haiku-4-20250414" or \
-           (len(call_args.args) > 2 and call_args.args[2] == "anthropic/claude-haiku-4-20250414")
+    assert call_args.kwargs.get("model") == "anthropic/claude-haiku-5-5" or \
+           (len(call_args.args) > 2 and call_args.args[2] == "anthropic/claude-haiku-5-5")
 
 
 @pytest.mark.asyncio
@@ -154,7 +154,7 @@ async def test_router_emits_evaluation_telemetry_for_each_saved_score(
 
     config = TieringConfig(
         enabled=True, default_tier=tier, sampling_rate=0.0,
-        models={"standard": "anthropic/claude-haiku-4-20250414"},
+        models={"standard": "anthropic/claude-haiku-5-5"},
     )
     classifier = TierClassifier(config, manifests={})
 

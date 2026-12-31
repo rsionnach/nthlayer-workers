@@ -128,7 +128,13 @@ workers:
     expiry_threshold_days: 7
 ```
 
-LLM models are resolved via `NTHLAYER_MODEL` (default `anthropic/claude-sonnet-4-20250514`).
+The model is `NTHLAYER_MODEL`, by default the one nthlayer-common names
+(`nthlayer_common.BUILT_IN_MODEL`, now `anthropic/claude-sonnet-5`). A `model`
+in a `respond`, `measure` or `correlate` config file wins over it. measure's
+tiered evaluation, off by default, names a model per tier: Haiku 5.5
+(`standard`), the built-in default (`deep`) and Opus 5 (`critical`), changed
+under `tiering.models`. `NTHLAYER_LLM_TIMEOUT` (seconds, default 60) limits
+correlate's reasoning calls.
 
 ## Container image
 

@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import yaml
+from nthlayer_common.llm import DEFAULT_MODEL
 
 
 @dataclass
@@ -18,7 +19,7 @@ class SitRepConfig:
     )
     token_budget: int = 4000
     cache_ttl_minutes: int = 15
-    model_name: str = "claude-sonnet-4-20250514"
+    model_name: str = DEFAULT_MODEL
     model_max_tokens: int = 4096
     verdict_store_path: str = "verdicts.db"
     manifests_dir: str | None = None

@@ -14,6 +14,7 @@ from typing import Any
 
 import structlog
 import yaml
+from nthlayer_common.llm import BUILT_IN_MODEL
 from nthlayer_common.telemetry import init_telemetry
 
 from nthlayer_workers import TELEMETRY_SERVICE_NAME
@@ -785,7 +786,7 @@ def _build_parser() -> argparse.ArgumentParser:
     reasoning_group = corr_parser.add_mutually_exclusive_group()
     reasoning_group.add_argument("--reasoning", action="store_true", default=True, help="Enable model-based causal reasoning (default if API key set)")
     reasoning_group.add_argument("--no-reasoning", action="store_true", help="Disable model reasoning, use heuristic only")
-    corr_parser.add_argument("--model", default=None, help="Model for reasoning (e.g. 'openai/gpt-4o', 'anthropic/claude-sonnet-4-20250514')")
+    corr_parser.add_argument("--model", default=None, help=f"Model for reasoning (e.g. 'openai/gpt-4o', '{BUILT_IN_MODEL}')")
     # Forward flags for downstream components (passed through, not parsed by correlate)
     corr_parser.add_argument("--respond-args", default=None, help="JSON-encoded args to forward to nthlayer-respond")
     corr_parser.add_argument("--decision-store", default=None, help="Path to decision record SQLite DB for content-addressed records")

@@ -2,6 +2,8 @@
 """Tests for nthlayer-respond configuration."""
 import textwrap
 
+from nthlayer_common.llm import DEFAULT_MODEL
+
 from nthlayer_workers.respond.config import RespondConfig, load_config
 
 
@@ -9,7 +11,7 @@ def test_default_config():
     cfg = RespondConfig()
     assert cfg.poll_interval_seconds == 30
     assert cfg.escalation_threshold == 0.3
-    assert cfg.model == "claude-sonnet-4-20250514"
+    assert cfg.model == DEFAULT_MODEL
     assert cfg.triage_timeout == 15
     assert cfg.investigation_timeout == 60
     assert cfg.communication_timeout == 20
@@ -28,7 +30,7 @@ def test_load_config_from_yaml(tmp_path):
           poll_interval_seconds: 10
           escalation_threshold: 0.5
         agents:
-          model: claude-opus-4-20250514
+          model: claude-opus-5
           triage:
             timeout: 10
           investigation:
@@ -45,7 +47,7 @@ def test_load_config_from_yaml(tmp_path):
     cfg = load_config(str(config_file))
     assert cfg.poll_interval_seconds == 10
     assert cfg.escalation_threshold == 0.5
-    assert cfg.model == "claude-opus-4-20250514"
+    assert cfg.model == "claude-opus-5"
     assert cfg.triage_timeout == 10
     assert cfg.investigation_timeout == 45
     assert cfg.root_cause_threshold == 0.8
@@ -58,7 +60,7 @@ def test_load_config_from_yaml(tmp_path):
 
 def test_load_config_missing_file():
     cfg = load_config("/nonexistent/path.yaml")
-    assert cfg.model == "claude-sonnet-4-20250514"  # defaults
+    assert cfg.model == DEFAULT_MODEL  # defaults
 
 
 def test_load_config_partial_yaml(tmp_path):
@@ -66,7 +68,7 @@ def test_load_config_partial_yaml(tmp_path):
     config_file.write_text("coordinator:\n  poll_interval_seconds: 5\n")
     cfg = load_config(str(config_file))
     assert cfg.poll_interval_seconds == 5
-    assert cfg.model == "claude-sonnet-4-20250514"  # default preserved
+    assert cfg.model == DEFAULT_MODEL  # default preserved
 
 
 def test_approval_and_slack_config_defaults():

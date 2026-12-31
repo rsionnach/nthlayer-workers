@@ -13,6 +13,7 @@ from typing import Any
 
 import structlog
 import yaml
+from nthlayer_common.llm import BUILT_IN_MODEL
 from nthlayer_common.telemetry import init_telemetry
 from nthlayer_common.verdicts import MemoryStore, SQLiteVerdictStore
 
@@ -103,7 +104,7 @@ def build_parser() -> argparse.ArgumentParser:
     respond.add_argument("--verdict-store", default="verdicts.db", help="Path to verdict SQLite DB")
     respond.add_argument("--config", default="respond.yaml", help="Config file path")
     respond.add_argument("--notify", default="stdout", help="Notification target: stdout or webhook URL")
-    respond.add_argument("--model", default=None, help="Override model (e.g. 'openai/gpt-4o', 'anthropic/claude-sonnet-4-20250514')")
+    respond.add_argument("--model", default=None, help=f"Override model (e.g. 'openai/gpt-4o', '{BUILT_IN_MODEL}')")
 
     # ---- SRE experience commands ----
 
