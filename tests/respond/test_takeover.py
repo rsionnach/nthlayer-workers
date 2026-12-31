@@ -238,7 +238,9 @@ def _read_errors() -> float:
     # The client lets these through (nthlayer-common ``_request``).
     httpx.ReadError("dropped"), httpx.RemoteProtocolError("Server disconnected")],
     ids=["503", "no-answer", "404", "ReadError", "RemoteProtocolError"])
-@pytest.mark.parametrize("role", list(AgentRole))
+@pytest.mark.parametrize("role", [
+    AgentRole.TRIAGE, AgentRole.INVESTIGATION, AgentRole.COMMUNICATION, AgentRole.REMEDIATION,
+])
 async def test_a_stored_verdict_that_cannot_be_read_is_counted_and_waited_for(role, answer):
     core = _SharedCore()
     await _worker(core, _answers("first")).process_cycle()
