@@ -236,8 +236,9 @@ def _read_errors() -> float:
 @pytest.mark.parametrize("answer", [
     _refused(503, "unavailable"), _refused(0, "connection_failed"), _refused(404, "not_found"),
     # The client lets these through (nthlayer-common ``_request``).
-    httpx.ReadError("dropped"), httpx.RemoteProtocolError("Server disconnected")],
-    ids=["503", "no-answer", "404", "ReadError", "RemoteProtocolError"])
+    httpx.ReadError("dropped"), httpx.RemoteProtocolError("Server disconnected"),
+    httpx.DecodingError("damaged body")],  # not a TransportError, as those are
+    ids=["503", "no-answer", "404", "ReadError", "RemoteProtocolError", "DecodingError"])
 @pytest.mark.parametrize("role", [
     AgentRole.TRIAGE, AgentRole.INVESTIGATION, AgentRole.COMMUNICATION, AgentRole.REMEDIATION,
 ])
@@ -292,6 +293,24 @@ async def test_waiting_does_not_repeat_updates_the_step_began_with():
     for _ in range(3):
         await second.process_cycle()
         assert incident.communication == began_with
+
+
+async def test_a_fault_of_ours_in_that_read_is_handed_to_a_person():
+    """Waiting does not mend what is not core's or the connection's."""
+    core = _SharedCore()
+    await _worker(core, _answers("first")).process_cycle()
+    stored = set(core.verdicts)
+
+    async def broken(verdict_id):
+        raise RuntimeError("a bug")
+
+    core.get_verdict = broken
+    before = _read_errors()
+    module = _worker(core, _answers("second"))
+    await module.process_cycle()
+    assert _read_errors() == before
+    assert set(core.verdicts) > stored  # the degraded verdicts
+    assert _incident(module).state == IncidentState.ESCALATED
 
 
 async def test_a_stored_verdict_without_a_result_is_handed_to_a_person():

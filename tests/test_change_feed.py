@@ -1629,6 +1629,38 @@ async def test_a_failed_list_says_what_came_instead(core, clock, answer, said, w
         {"event": "feed_list_recovered", "log_level": "info", **about, "was": was}]
 
 
+@pytest.mark.parametrize("first, then", [
+    ((503, "draining"), (503, "unavailable")), ((502, "down"), (503, "down"))],
+    ids=["same-status", "same-text"])
+@pytest.mark.parametrize("ask, event", [
+    ("get_verdicts", "feed_list_failed"), ("iter_events", "feed_read_failed")],
+    ids=["list", "feed"])
+async def test_an_error_that_changes_is_logged_again(
+        core, clock, monkeypatch, ask, event, first, then):
+    client = core.client()
+    feed = ChangeFeed(client, TYPES, module="respond")
+    await _ids(feed)
+    answers = [first, first, then, then]
+
+    async def fails(**kwargs):
+        status, error = answers[0]
+        return APIResult(ok=False, status_code=status, error=error)
+
+    async def rows(**kwargs):
+        raise CoreAPIError(await fails())
+        yield
+
+    monkeypatch.setattr(client, ask, fails if ask == "get_verdicts" else rows)
+    said = []
+    while answers:
+        clock.now += RESYNC_SECONDS
+        with capture_logs() as logs:
+            await _ids(feed)
+        said += [(e["status_code"], e["error"]) for e in logs if e["event"] == event]
+        answers.pop(0)
+    assert said == [first, then]
+
+
 async def test_a_proxys_page_is_not_an_empty_list(core, clock):
     """The client gives None for a 200 it cannot read as JSON. Taken for a list,
     it would say that core has no records of the type."""

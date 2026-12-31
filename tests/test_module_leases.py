@@ -613,15 +613,31 @@ class TestNoLease:
             await _until(lambda: len(_named(logs, "lease_not_taken")) == 1)
         assert _named(logs, "lease_not_taken")[0]["detail"] == {"param": "holder"}
 
-    async def test_a_404_says_who_answered(self, start):
+    @pytest.mark.parametrize("error, detail", [
+        # What the client makes of a page, and of JSON with these two keys.
+        ("<html>nginx</html>", None), ("no_route", {"path": "/leases"})], ids=["page", "json"])
+    async def test_a_404_says_who_answered(self, start, error, detail):
         core = _Core()
-        core.lease_answer = APIResult(ok=False, status_code=404, error="<html>nginx</html>",
-                                      detail={"path": "/leases"})
+        core.lease_answer = APIResult(ok=False, status_code=404, error=error, detail=detail)
         with capture_logs() as logs:
             start(core)
             await _until(lambda: len(_named(logs, "lease_unsupported")) == 1)
         (said,) = _named(logs, "lease_unsupported")
-        assert (said["error"], said["detail"]) == ("<html>nginx</html>", {"path": "/leases"})
+        assert (said["error"], said["detail"]) == (error, detail)
+
+    @pytest.mark.parametrize("first, then", [
+        ((503, "draining"), (503, "unavailable")), ((502, "down"), (503, "down"))],
+        ids=["same-status", "same-text"])
+    async def test_a_failure_that_changes_is_said_again(self, start, first, then):
+        core = _Core()
+        with capture_logs() as logs:
+            for n, (status, error) in enumerate((first, then), 1):
+                core.lease_answer = APIResult(ok=False, status_code=status, error=error)
+                if n == 1:
+                    start(core)
+                await _until(lambda n=n: len(_named(logs, "lease_not_taken")) == n)
+            said = [(e["status_code"], e["error"]) for e in _named(logs, "lease_not_taken")]
+        assert said == [first, then]
 
     async def test_a_core_that_hangs_is_named_so(self, start):
         core = _Core()
