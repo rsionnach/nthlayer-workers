@@ -139,7 +139,8 @@ class ModuleLease:
             return
         if not result.ok and result.status_code != 404:  # 404: no one holds it
             logger.warning("lease_release_failed", lease=self.name,
-                           status_code=result.status_code, error=result.error)
+                           status_code=result.status_code, error=result.error,
+                           detail=result.detail)
 
     async def _renew(self) -> bool:
         """Renew once. A lapse or a refusal ends the term; no answer leaves
@@ -164,7 +165,7 @@ class ModuleLease:
         else:
             logger.warning("lease_renewal_failed", lease=self.name,
                            status_code=result.status_code, error=result.error,
-                           seconds_left=round(self.time_left, 1))
+                           detail=result.detail, seconds_left=round(self.time_left, 1))
         return False
 
     async def _ask(self, timeout: float) -> APIResult:
@@ -172,6 +173,9 @@ class ModuleLease:
             async with asyncio.timeout(timeout):
                 result = await self.client.acquire_named_lease(
                     self.name, self.holder, self.times.ttl)
+        except TimeoutError:
+            return APIResult(ok=False, status_code=0, error="timeout",
+                             detail={"message": f"core did not answer within {timeout:.1f}s"})
         except Exception as exc:  # noqa: BLE001 - as in the runner's restore, some escape
             return APIResult(ok=False, status_code=0, error=repr(exc))
         if result.ok and not (isinstance(result.data, dict)

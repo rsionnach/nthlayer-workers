@@ -16,7 +16,7 @@ from typing import Any
 
 import httpx
 import pytest
-from nthlayer_common.api_client import APIResult
+from nthlayer_common.api_client import APIResult, CoreAPIClient
 from structlog.testing import capture_logs
 
 from nthlayer_workers.leases import LeaseTimes, ModuleLease, _now, new_holder
@@ -595,7 +595,11 @@ class TestNoLease:
             await asyncio.sleep(0.15)
             assert (process.cycles, process.built[0].restored) == (0, [])
             (said,) = _named(logs, event)
-            assert event != "lease_unsupported" or "nthlayer-core 5.3.0" in said["remedy"]
+            assert (said["status_code"], said["detail"]) == (answer.status_code, answer.detail)
+            assert said["error"] == ("not_a_lease" if answer.ok else answer.error)
+            if event == "lease_unsupported":  # core is too old, or this is not core
+                assert all(part in said["remedy"] for part in (
+                    "nthlayer-core 5.3.0", "--core-url", "proxy"))
             assert core.statuses["workers-1"]["m"]["consecutive_failures"] > 0
             core.lease_answer = None
             await _until(lambda: process.cycles > 0)
@@ -608,6 +612,32 @@ class TestNoLease:
             start(core)
             await _until(lambda: len(_named(logs, "lease_not_taken")) == 1)
         assert _named(logs, "lease_not_taken")[0]["detail"] == {"param": "holder"}
+
+    async def test_a_404_says_who_answered(self, start):
+        core = _Core()
+        core.lease_answer = APIResult(ok=False, status_code=404, error="<html>nginx</html>",
+                                      detail={"path": "/leases"})
+        with capture_logs() as logs:
+            start(core)
+            await _until(lambda: len(_named(logs, "lease_unsupported")) == 1)
+        (said,) = _named(logs, "lease_unsupported")
+        assert (said["error"], said["detail"]) == ("<html>nginx</html>", {"path": "/leases"})
+
+    async def test_a_core_that_hangs_is_named_so(self, start):
+        core = _Core()
+        hangs = asyncio.Event()
+
+        async def never(*args: Any) -> APIResult:
+            await hangs.wait()
+            raise AssertionError("not reached")
+
+        core.acquire_named_lease = never
+        with capture_logs() as logs:
+            start(core)
+            await _until(lambda: len(_named(logs, "lease_not_taken")) == 1)
+        (said,) = _named(logs, "lease_not_taken")
+        assert (said["status_code"], said["error"], said["detail"]) == (
+            0, "timeout", {"message": "core did not answer within 0.0s"})
 
     async def test_the_same_failure_is_said_again_after_core_answered(self, start):
         core = _Core()
@@ -692,10 +722,76 @@ class TestNoLease:
         assert core.log[-1] == "release"
         assert core.holder_of(M) is None
 
-async def _held_lease(core: _Core) -> ModuleLease:
-    lease = ModuleLease(core, "m", new_holder("one"), LeaseTimes())
+async def _held_lease(core: _Core, times: LeaseTimes | None = None) -> ModuleLease:
+    lease = ModuleLease(core, "m", new_holder("one"), times or LeaseTimes())
     await lease.take()
     return lease
+
+
+class TestTheLeaseClient:
+    """A lease is asked for again every few seconds, so the client's own
+    retries only add their log lines, for every module [opensrm-ekl8]."""
+
+    async def test_every_lease_request_goes_through_it_and_nothing_else_does(self):
+        core, leases = _Core(), _Core()
+        module = _Module()
+        runner = ModuleRunner(client=core, lease_client=leases, tick_interval=0.005,
+                              heartbeat_interval=0.01, lease_times=QUICK)
+        runner.register(module, interval_seconds=0.01, rebuild=_Module)
+        task = asyncio.create_task(runner.run())
+        await _until(lambda: module.cycles > 0 and core.heartbeats > 0
+                     and ("renewed", M) in leases.lease_calls)
+        runner.request_shutdown()
+        await asyncio.wait_for(task, BOUND)
+        assert {what for what, _ in leases.lease_calls} == {"granted", "renewed", "released"}
+        assert core.lease_calls == []
+        assert (leases.heartbeats, leases.state) == (0, {})
+        assert core.state["m"] == {"count": module.count}
+
+    async def test_a_runner_that_makes_its_own_clients_makes_one_for_the_leases(self, monkeypatch):
+        made: list[_Core] = []
+
+        def client(**kwargs: Any) -> _Core:
+            made.append(_Core())
+            made[-1].made_with = kwargs
+            return made[-1]
+
+        monkeypatch.setattr("nthlayer_workers.runner.CoreAPIClient", client)
+        runner = ModuleRunner(core_url="http://core:9", tick_interval=0.005, lease_times=QUICK)
+        module = _Module()
+        runner.register(module, interval_seconds=0.01, rebuild=_Module)
+        task = asyncio.create_task(runner.run())
+        await _until(lambda: module.cycles > 0)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        assert [c.made_with for c in made] == [
+            {"base_url": "http://core:9"}, {"base_url": "http://core:9", "max_retries": 0}]
+        assert (bool(made[0].lease_calls), bool(made[1].lease_calls)) == (False, True)
+
+    async def test_a_core_that_is_down_is_asked_once_each_time(self, caplog):
+        """Common's client logs each retry of its own, and says why it failed."""
+        def refuse(_request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("refused")
+
+        client = CoreAPIClient(base_url="http://core", token="t", max_retries=0)
+        client._client = httpx.AsyncClient(
+            base_url="http://core", transport=httpx.MockTransport(refuse))
+        lease = ModuleLease(client, "m", "one/1")
+        result = await asyncio.wait_for(lease.take(), 1.0)
+        assert (result.status_code, result.error) == (0, "connection_failed")
+        assert "refused" in result.detail["message"]
+        assert [r for r in caplog.records if r.name.startswith("nthlayer_common")] == []
+
+
+class TestRegisteredWithoutRebuild:
+    @pytest.mark.parametrize("rebuild", [None, _Module])
+    def test_it_is_said_at_once(self, rebuild):
+        with capture_logs() as logs:
+            ModuleRunner().register(_Module("a"), interval_seconds=1, rebuild=rebuild)
+        said = _named(logs, "module_registered_without_rebuild")
+        assert [(e["module"], e["log_level"], "rebuild" in e["remedy"]) for e in said] == (
+            [("a", "warning", True)] if rebuild is None else [])
+        assert len(_named(logs, "module_registered")) == 1
 
 
 class TestConfirm:
@@ -964,6 +1060,38 @@ class TestTheTerm:
         await _until(lambda: len(asked) >= 5)
         keeping.cancel()
         assert asked[4] - asked[0] < 4 * 0.5
+
+    async def test_a_renewal_core_does_not_answer_is_named_so(self):
+        lease = await _held_lease(_Core(), times=LeaseTimes(retry_every=0.1))
+
+        async def never(*args: Any) -> APIResult:
+            await asyncio.Event().wait()
+            raise AssertionError("not reached")
+
+        lease.client.acquire_named_lease = never
+        with capture_logs() as logs:
+            assert await lease.confirm() is False
+        (said,) = _named(logs, "lease_renewal_failed")
+        assert (said["error"], said["detail"], said["seconds_left"]) == (
+            "timeout", {"message": "core did not answer within 0.1s"}, 24.9)
+        assert lease.held is True
+
+    async def test_what_core_says_to_a_renewal_or_a_release_is_logged_whole(self):
+        core = _Core()
+        lease = await _held_lease(core)
+        answer = APIResult(ok=False, status_code=500, error="internal", detail={"id": 7})
+        core.lease_answer = answer
+
+        async def refuses(*args: Any) -> APIResult:
+            return answer
+
+        core.release_named_lease = refuses
+        with capture_logs() as logs:
+            await lease.confirm()
+            await lease.release()
+        for event in ("lease_renewal_failed", "lease_release_failed"):
+            (said,) = _named(logs, event)
+            assert (said["status_code"], said["error"], said["detail"]) == (500, "internal", {"id": 7})
 
     async def test_an_error_that_escapes_the_client_is_no_answer(self):
         core = _Core()

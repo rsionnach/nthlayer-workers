@@ -220,6 +220,11 @@ class ModuleRunner:
     # The startup check and the heartbeat, and the state of a module
     # registered without a client. Inject for testing; created lazily if None.
     client: CoreAPIClient | None = None
+    # For the leases, made with ``max_retries=0``: a lease is asked for again
+    # every ``lease_times.retry_every`` in any case, and the client's own
+    # retries would log each of theirs, for every module, while core is down
+    # [opensrm-ekl8]. ``client`` if None and a ``client`` is given.
+    lease_client: CoreAPIClient | None = None
 
     _modules: list[RegisteredModule] = field(default_factory=list, init=False)
     _shutdown: bool = field(default=False, init=False)
@@ -252,7 +257,7 @@ class ModuleRunner:
 
         ``rebuild`` returns a new instance of the module, on the same client.
         Without it, a module that loses its lease stays stopped until the
-        worker restarts.
+        worker restarts, and a warning says so now.
         """
         self._modules.append(RegisteredModule(
             module=module,
@@ -261,6 +266,10 @@ class ModuleRunner:
             rebuild=rebuild,
         ))
         logger.info("module_registered", module=module.name, interval=interval_seconds)
+        if rebuild is None:
+            logger.warning("module_registered_without_rebuild", module=module.name,
+                           remedy="pass rebuild to register(): without it the module stops "
+                                  "for good the first time its lease is lost")
 
     async def run(self) -> None:
         """Run the module loop until SIGTERM.
@@ -270,13 +279,16 @@ class ModuleRunner:
         """
         if self.client is None:
             self.client = CoreAPIClient(base_url=self.core_url)
+            self.lease_client = self.lease_client or CoreAPIClient(
+                base_url=self.core_url, max_retries=0)
         await self._check_core_identity()
         self._unsaveable = {reg.module.name: "not_restored" for reg in self._modules}
         holder = new_holder(self.instance_id)
         for reg in self._modules:
-            # On the runner's client: a module's own must not be closed under
-            # it by a renewal that cannot connect (see register()).
-            reg.lease = ModuleLease(self.client, reg.module.name, holder, self.lease_times)
+            # Not on the module's own client: a renewal that cannot connect
+            # must not close that under it (see register()).
+            reg.lease = ModuleLease(self.lease_client or self.client, reg.module.name,
+                                    holder, self.lease_times)
             self._set_confirm_lease(reg)
         self._install_signal_handlers()
         try:
@@ -464,7 +476,10 @@ class ModuleRunner:
             self._status_changed = True
             if result.status_code == 404:  # core has no such answer for a lease
                 logger.error("lease_unsupported", module=name, status_code=result.status_code,
-                             remedy=f"run nthlayer-core {LEASES_SINCE_CORE} or later")
+                             error=result.error, detail=result.detail,
+                             remedy=f"run nthlayer-core {LEASES_SINCE_CORE} or later; if it is, "
+                                    "check that --core-url is core's own address and that a "
+                                    "proxy before it passes /leases on")
             else:
                 logger.warning("lease_not_taken", module=name, status_code=result.status_code,
                                error=result.error, detail=result.detail)
