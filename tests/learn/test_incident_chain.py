@@ -872,7 +872,7 @@ async def test_a_dropped_connection_gives_up_no_snapshot_however_old(error, call
     with structlog.testing.capture_logs() as logs:
         await module.process_cycle()
     (failed,) = [e for e in logs if e["event"] == "retrospective_failed"]
-    assert failed["log_level"] == "warning"
+    assert (failed["log_level"], failed["exc_info"]) == ("warning", error)
     assert written() == {"csn-1", "csn-2"} - {failed["snapshot_id"]}
     assert len(written()) == 1
     await module.process_cycle()
