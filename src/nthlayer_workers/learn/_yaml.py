@@ -282,7 +282,7 @@ def _entry_name(item: Any) -> Any:
     ref = item.get("service")
     if not isinstance(ref, str):
         return None
-    return ref.split(":", 1)[-1].rsplit("/", 1)[-1].strip()
+    return ref.partition(":")[2].rpartition("/")[2].strip() or None
 
 
 def _list_contains_proposed(manifest_list: list, proposed: Any) -> bool:

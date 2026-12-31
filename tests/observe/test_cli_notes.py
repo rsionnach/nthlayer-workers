@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 
 import pytest
+import structlog
 
 from nthlayer_workers.cli import SERVE_MODULES
 from nthlayer_workers.observe import cli
@@ -58,12 +59,18 @@ def test_the_modules_named_are_ones_serve_runs():
 def test_usage_shows_a_command_that_exists(capsys):
     with pytest.raises(SystemExit):
         cli.main(["--help"])
-    assert capsys.readouterr().out.startswith("usage: python -m nthlayer_workers.observe ")
+    out = capsys.readouterr().out
+    assert out.startswith("usage: python -m nthlayer_workers.observe ")
+    text = "".join(out.split())  # argparse wraps, inside words with a hyphen too
+    assert all(f"{command}by{new}".replace(" ", "") in text
+               for command, new in cli.REPLACED_BY.items())
 
 
 def test_json_output_holds_no_log_lines(capsys, monkeypatch):
     """structlog prints to stdout unless told otherwise."""
     from nthlayer_workers.observe.discovery import client
+
+    structlog.reset_defaults()  # as in a new process
 
     def discover(_args) -> int:
         client.logger.warning("a_log_line")

@@ -30,7 +30,7 @@ def _data(result: APIResult, what: str, shape: type) -> Any:
     """The body of an answer that must be a ``shape``."""
     if not result.ok:
         raise CoreReadError(
-            f"could not read {what} from core: {result.error or 'no answer'} "
+            f"could not read {what} from core: {result.error} "
             f"(status {result.status_code})"
         )
     if not isinstance(result.data, shape):
@@ -164,11 +164,9 @@ async def find_retrospective(client: CoreAPIClient, ref: str) -> dict:
     for case_id in (ref, f"case-{ref}"):
         case = _record(await client.get_case(case_id), "the case")
         if case is not None:
-            anchor, known = case.get("underlying_verdict"), True
+            anchor, known = case["underlying_verdict"], True
             break
-    verdict = None
-    if isinstance(anchor, str) and anchor:
-        verdict = _record(await client.get_verdict(anchor), "the incident's verdict")
+    verdict = _record(await client.get_verdict(anchor), "the incident's verdict")
     # Respond's first verdict names the snapshot; a breach is named by it.
     parents = (verdict or {}).get("parent_ids") or []
 

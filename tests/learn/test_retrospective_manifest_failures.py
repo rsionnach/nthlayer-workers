@@ -210,7 +210,9 @@ class TestCliSurfacesParseFailures:
 
         self._run_cli(db, incident_id, str(specs))
 
-        assert "Manifest parse failures" not in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "Manifest parse failures" not in out
+        assert "\n  Blast radius: " in out
 
 
 class TestCountCountsOnlyManifests:

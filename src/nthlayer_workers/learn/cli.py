@@ -91,18 +91,26 @@ def _open_db(args: argparse.Namespace) -> SQLiteVerdictStore:
 def _ask_core(core_url: str, question: Callable[[CoreAPIClient], Awaitable[Any]]) -> Any:
     """What ``question`` answers with a client for ``core_url``; exits 1, saying
     why, when core cannot answer it."""
+    import httpx
     from nthlayer_common.api_client import CoreAPIClient
 
     from nthlayer_workers.learn.core_reads import CoreReadError
 
+    try:
+        client = CoreAPIClient(base_url=core_url)
+    except ValueError as exc:  # NTHLAYER_CORE_TOKEN is not one core could accept
+        raise SystemExit(f"error: {exc}") from None
+
     async def ask() -> Any:
-        async with CoreAPIClient(base_url=core_url) as client:
+        async with client:
             return await question(client)
 
     try:
         return asyncio.run(ask())
     except CoreReadError as exc:
         raise SystemExit(f"error: {exc}") from None
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:  # e.g. a URL with no http://
+        raise SystemExit(f"error: could not read core at {core_url}: {exc}") from None
 
 
 def _find_retrospective(core_url: str, ref: str) -> dict:

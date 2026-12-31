@@ -10,6 +10,7 @@ import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
+import structlog
 import yaml
 from nthlayer_common.verdicts.core import create, resolve
 from nthlayer_common.verdicts.sqlite_store import SQLiteVerdictStore
@@ -136,10 +137,22 @@ def test_list_prints_one_line_a_verdict(capsys, three):
     assert "-" in [c.strip() for c in rows[1]]  # a breach names no producer
 
 
-@pytest.mark.parametrize("stored", [None, "high", True, {}])
-def test_list_shows_a_verdict_with_no_number_for_a_confidence(capsys, core, stored):
-    verdict(core, "v", confidence=stored)
+@pytest.mark.parametrize("judgment", [
+    {"confidence": None}, {"confidence": "high"}, {"confidence": True}, {}, None, "yes"])
+def test_list_shows_a_verdict_with_no_number_for_a_confidence(capsys, core, judgment):
+    verdict(core, "v", judgment=judgment)
     assert "conf=-  " in run(capsys, "list", "--core-url", core.url)[1]
+
+
+def test_list_shows_a_verdict_that_names_no_service(capsys, core):
+    verdict(core, "v", service=None)
+    assert run(capsys, "list", "--core-url", core.url)[1].endswith("  triage  -\n")
+
+
+def test_core_is_asked_for_its_largest_page(capsys, core):
+    """LIMIT_CAP in nthlayer-core's server.py; a larger limit is refused."""
+    listed(capsys, core)
+    assert core.requests == [("/verdicts", {"limit": "1000"})]
 
 
 def test_an_empty_core_lists_nothing(capsys, core):
@@ -164,7 +177,8 @@ def test_more_verdicts_in_one_instant_than_a_page_is_an_error(capsys, core, monk
         verdict(core, f"v{i}", 60)
     code, out, err = run(capsys, "accuracy", "--producer", "nthlayer-respond", "--core-url", core.url)
     assert (code, out) == (1, "")
-    assert "share the time" in err
+    assert err == (f"error: more than 3 verdicts share the time {at(60)}: "
+                   "core cannot serve the ones before them")
 
 
 # -- accuracy ----------------------------------------------------------------
@@ -175,7 +189,7 @@ def test_accuracy_agrees_with_the_store_on_the_same_verdicts(capsys, core, tmp_p
     the same way, in both."""
     db = tmp_path / "verdicts.db"
     store = SQLiteVerdictStore(db)
-    outcomes = ["confirmed", "confirmed", "overridden", "partial", None, None, None, "confirmed"]
+    outcomes = ["confirmed", "confirmed", "overridden", "partial", None, "expired", None, "confirmed"]
     for number, status in enumerate(outcomes):
         confidence = round(0.3 + number / 20, 2)
         kept = create(
@@ -195,7 +209,17 @@ def test_accuracy_agrees_with_the_store_on_the_same_verdicts(capsys, core, tmp_p
     code, from_core, err = run(capsys, "accuracy", "--producer", "gate-bot", "--core-url", core.url)
     assert (code, err) == (0, "")
     assert from_core == from_db
-    assert "Total verdicts:    8" in from_core and "Resolved:          5" in from_core
+    assert from_core.splitlines() == [
+        "Accuracy Report: gate-bot",
+        "  Total verdicts:    8",
+        "  Resolved:          5",
+        "  Confirmation rate: 60.0%",
+        "  Override rate:     20.0%",
+        "  Partial rate:      20.0%",
+        "  Pending rate:      25.0%",
+        "  Mean confidence (confirmed):  0.433",
+        "  Mean confidence (overridden): 0.400",
+    ]
 
 
 def test_accuracy_reads_only_the_window(capsys, core):
@@ -204,6 +228,19 @@ def test_accuracy_reads_only_the_window(capsys, core):
     _, out, _ = run(capsys, "accuracy", "--producer", "nthlayer-respond",
                     "--window", "1h", "--core-url", core.url)
     assert "Total verdicts:    1\n" in out
+
+
+def test_accuracy_of_a_file_reads_only_the_window(capsys, tmp_path):
+    store = SQLiteVerdictStore(tmp_path / "v.db")
+    for minutes_ago in (30, 90):
+        kept = create(subject={"type": "triage", "ref": "r", "summary": "s"},
+                      judgment={"action": "approve", "confidence": 0.5}, producer={"system": "p"})
+        kept.timestamp = NOW - timedelta(minutes=minutes_ago)
+        store.put(kept)
+    store.close()
+    argv = ("accuracy", "--producer", "p", "--db", str(tmp_path / "v.db"))
+    assert "Total verdicts:    2\n" in run(capsys, *argv)[1]
+    assert "Total verdicts:    1\n" in run(capsys, *argv, "--window", "1h")[1]
 
 
 def test_accuracy_leaves_out_a_confidence_that_is_no_number(capsys, core):
@@ -239,7 +276,7 @@ def test_an_incident_with_no_breach_is_found_by_responds_first_verdict(capsys, c
 
 
 def test_the_figures_shown_are_the_ones_learn_wrote(capsys, core):
-    incident(core)
+    incident(core, blast=("fraud-detect", "payments", "ledger", "search"))
     _, out, _ = shown(capsys, core, "snap-1")
     assert out.splitlines() == [
         "Retrospective: retro-snap-1",
@@ -249,10 +286,39 @@ def test_the_figures_shown_are_the_ones_learn_wrote(capsys, core):
         "  Duration:     10.0 minutes",
         "  Decisions:    2 affected",
         "  Verdicts:     3 in chain",
-        "  Blast radius: fraud-detect, payments, ledger",
+        "  Blast radius: fraud-detect, payments, ledger, search",
         "  Recommendations:",
         "    - [slo_gate] Block model deploys when judgment SLO is breached",
+        "    - [dependency_review] Blast radius of 4 services suggests tight coupling",
     ]
+
+
+@pytest.mark.parametrize("fields", [{}, {"data": None}, {"data": {}}])
+def test_a_retrospective_with_no_figures_is_shown(capsys, core, fields):
+    """Core requires no ``data`` of an assessment."""
+    core.assessments.append({"id": "retro-s", "kind": "retrospective", "created_at": at(1),
+                             "service": "svc", **fields})
+    code, out, _ = shown(capsys, core, "s")
+    assert code == 0
+    assert out.splitlines()[4:] == [
+        "  Duration:     0.0 minutes", "  Decisions:    0 affected",
+        "  Verdicts:     0 in chain", "  Blast radius: unknown"]
+    assert run(capsys, "recommendations", "--incident", "s", "--core-url", core.url)[0] == 0
+
+
+def test_a_snapshot_older_than_the_newest_page_still_finds_its_retrospective(capsys, core):
+    incident(core)
+    core.answers["/assessments"] = (200, [])
+    assert "retro-snap-1" in shown(capsys, core, "snap-1")[1]
+
+
+@pytest.mark.parametrize("fields", [{}, {"data": None}, {"data": {}}, {"data": {"parent_ids": None}}])
+def test_a_snapshot_that_names_no_breach_is_passed_over(capsys, core, fields):
+    incident(core)
+    core.assessments.append({"id": "bare", "kind": "correlation_snapshot", "created_at": at(1),
+                             "service": "svc", **fields})
+    assert "retro-snap-1" in shown(capsys, core, "breach-1")[1]
+    assert ("/assessments", {"kind": "correlation_snapshot", "limit": "1000"}) in core.requests
 
 
 def test_the_newest_snapshot_with_a_retrospective_answers_for_a_shared_breach(capsys, core):
@@ -265,9 +331,9 @@ def test_the_newest_snapshot_with_a_retrospective_answers_for_a_shared_breach(ca
 @pytest.mark.parametrize("ref", ["incident", "snap-1", "breach-1"])
 def test_an_incident_still_open_says_so(capsys, core, ref):
     incident_id = incident(core, written=False)
-    code, out, err = shown(capsys, core, incident_id if ref == "incident" else ref)
-    assert (code, out) == (1, "")
-    assert "no retrospective yet" in err
+    ref = incident_id if ref == "incident" else ref
+    assert shown(capsys, core, ref) == (
+        1, "", f"error: {ref} has no retrospective yet: learn writes it once the incident has gone quiet")
 
 
 @pytest.mark.parametrize("seed", ["case", "verdict"])
@@ -276,24 +342,27 @@ def test_an_incident_no_snapshot_names_says_so(capsys, core, seed):
         core.put_case("case-X", "pruned-breach")
     else:
         verdict(core, "X", vtype="quality_breach")
-    code, _, err = shown(capsys, core, "X")
-    assert code == 1
-    assert "correlation snapshots names X" in err
+    assert shown(capsys, core, "X") == (
+        1, "", "error: none of core's newest 1000 correlation snapshots names X, "
+        "so its retrospective cannot be found")
 
 
 def test_an_id_core_does_not_know_says_so(capsys, core):
     incident(core)
-    code, _, err = shown(capsys, core, "INC-NOPE")
-    assert code == 1
-    assert "core holds no incident, case, snapshot or verdict INC-NOPE" in err
+    assert shown(capsys, core, "INC-NOPE") == (
+        1, "", "error: core holds no incident, case, snapshot or verdict INC-NOPE")
 
 
 @pytest.mark.parametrize("ref", ["", ".", "..", "a/b", "a?b", "a b"])
 def test_what_cannot_be_an_id_is_refused_without_asking_core(capsys, core, ref):
     code, _, err = shown(capsys, core, ref)
     assert code == 1
-    assert "is not an id" in err
+    assert err.startswith(f"error: {ref!r} is not an id: ")
     assert core.requests == []
+
+
+def test_a_retrospective_needs_an_incident(capsys):
+    assert run(capsys, "retrospective")[0] == 2
 
 
 @pytest.mark.parametrize("flag", ["--specs-dir", "--decision-store"])
@@ -349,6 +418,7 @@ def test_dependencies_the_retrospective_could_not_read_are_noted(capsys, core):
 
 @pytest.mark.parametrize("blast", [("fraud-detect",), ()])  # with (), the engine logs a line
 def test_an_incident_that_gives_none_says_so(capsys, core, blast):
+    structlog.reset_defaults()  # as in a new process
     incident(core, blast=blast)
     code, out, err = run(capsys, "recommendations", "--incident", "snap-1", "--core-url", core.url)
     assert code == 0
@@ -373,27 +443,43 @@ def test_a_core_url_with_a_plan_file_is_refused(capsys, tmp_path):
 # -- core cannot answer ------------------------------------------------------
 
 
-@pytest.mark.parametrize("path, argv", [
-    ("/verdicts", ("list",)),
-    ("/verdicts", ("accuracy", "--producer", "p")),
-    ("/assessments/snap-1", ("retrospective", "--incident-verdict", "snap-1")),
-    ("/assessments/retro-snap-1", ("recommendations", "--incident", "snap-1")),
-    ("/cases/breach-1", ("retrospective", "--incident-verdict", "breach-1")),
-    ("/cases/case-breach-1", ("retrospective", "--incident-verdict", "breach-1")),
-    ("/verdicts/breach-1", ("retrospective", "--incident-verdict", "breach-1")),
-    ("/assessments", ("retrospective", "--incident-verdict", "breach-1")),
-    ("/assessments/retro-snap-1", ("retrospective", "--incident-verdict", "breach-1")),
+@pytest.mark.parametrize("path, argv, what", [
+    ("/verdicts", ("list",), "verdicts"),
+    ("/verdicts", ("accuracy", "--producer", "p"), "verdicts"),
+    ("/assessments/snap-1", ("retrospective", "--incident-verdict", "snap-1"), "the retrospective"),
+    ("/assessments/retro-snap-1", ("recommendations", "--incident", "snap-1"), "the retrospective"),
+    ("/cases/breach-1", ("retrospective", "--incident-verdict", "breach-1"), "the case"),
+    ("/cases/case-breach-1", ("retrospective", "--incident-verdict", "breach-1"), "the case"),
+    ("/verdicts/breach-1", ("retrospective", "--incident-verdict", "breach-1"),
+     "the incident's verdict"),
+    ("/assessments", ("retrospective", "--incident-verdict", "breach-1"), "correlation snapshots"),
+    ("/assessments/retro-snap-1", ("retrospective", "--incident-verdict", "breach-1"),
+     "the retrospective"),
 ])
-@pytest.mark.parametrize("answer", [(401, {"error": "unauthorized"}), (200, "not a record")],
-                         ids=["refused", "unreadable"])
-def test_a_core_that_does_not_answer_is_an_error(capsys, core, path, argv, answer):
+@pytest.mark.parametrize("answer, why", [
+    ((401, {"error": "unauthorized"}), "unauthorized (status 401)"),
+    ((200, "not a record"), "unexpected answer"),
+], ids=["refused", "unreadable"])
+def test_a_core_that_does_not_answer_is_an_error(capsys, core, path, argv, what, answer, why):
     incident(core)
     core.answers[path] = answer
     code, out, err = run(capsys, *argv, "--core-url", core.url)
+    assert (code, out, err) == (1, "", f"error: could not read {what} from core: {why}")
+
+
+@pytest.mark.parametrize("url", ["localhost:8000", "core", "http://[::1"])
+def test_an_address_that_is_no_url_is_an_error(capsys, url):
+    code, out, err = run(capsys, "list", "--core-url", url)
     assert (code, out) == (1, "")
-    assert "from core: " in err
-    if answer[0] == 401:
-        assert "unauthorized (status 401)" in err
+    assert err.startswith(f"error: could not read core at {url}: ")
+
+
+def test_a_token_core_could_never_accept_is_an_error(capsys, monkeypatch):
+    monkeypatch.setenv("NTHLAYER_CORE_TOKEN", "a\nb")
+    code, _, err = run(capsys, "list", "--core-url", "http://127.0.0.1:9")
+    assert code == 1
+    assert err.startswith("error: NTHLAYER_CORE_TOKEN ")
+    assert "a\nb" not in err
 
 
 def test_a_core_without_the_assessment_route_is_named(capsys, core):
