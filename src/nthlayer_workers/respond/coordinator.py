@@ -24,7 +24,7 @@ from nthlayer_workers.respond.types import (
     IncidentState,
 )
 from nthlayer_workers.respond.verdict_submission import (
-    UNSENT_VERDICTS,
+    STEP_VERDICTS,
     StepMustWait,
     StoredVerdictUnreadable,
     VerdictRefused,
@@ -368,7 +368,6 @@ class Coordinator:
             # that has to run again must start from the ones it had.
             communication_before = copy.deepcopy(context.communication)
             unfinished = list(step_roles)  # _run_agent takes off each that ends
-            resending = set(context.metadata.get(UNSENT_VERDICTS, {}))
             try:
                 if len(step_roles) == 1:
                     coro = self._run_serial_step(context, step_roles[0], unfinished)
@@ -385,12 +384,9 @@ class Coordinator:
                 self._context_store.save(context)
                 return context
             except TimeoutError as exc:
-                # Out of time on core, not on an agent, when every agent still
-                # running had its answer: those sent again run before the others.
-                unsent = context.metadata.get(UNSENT_VERDICTS, {})
-                if resending & set(unsent) or (
-                    unfinished and all(role.value in unsent for role in unfinished)
-                ):
+                # With every agent's answer in, it was core that took too long.
+                answered = context.metadata.get(STEP_VERDICTS, {})
+                if all(role.value in answered for role in step_roles):
                     return self._wait_for_core(context, communication_before, exc)
                 step_label = (
                     step_roles[0].value
@@ -405,6 +401,7 @@ class Coordinator:
 
             # Persist after step
             context.last_completed_step_index = step_index
+            context.metadata.pop(STEP_VERDICTS, None)
             self._context_store.save(context)
 
             # After triage (step 0): fire on-call escalation if configured
@@ -469,30 +466,23 @@ class Coordinator:
     async def _run_parallel_step(
         self, context: IncidentContext, roles: list[AgentRole], unfinished: list[AgentRole]
     ) -> None:
-        """Run the step's agents in parallel: first those with a verdict core has
-        not taken, then, once it has, the others.
+        """Run multiple agents in parallel via asyncio.gather.
 
         Each agent writes to a different field on context, so no data race.
         Investigation failure is critical; communication failure is non-blocking.
         """
-        # While core still does not take it the others wait too, rather than ask
-        # the model every cycle.
-        unsent = [r for r in roles if r.value in context.metadata.get(UNSENT_VERDICTS, {})]
-        results: dict[AgentRole, BaseException | None] = {}
-        for group in (unsent, [r for r in roles if r not in unsent]):
-            ended = await asyncio.gather(
-                *(self._run_agent(context, role, unfinished) for role in group),
-                return_exceptions=True)
-            results.update(zip(group, ended, strict=True))
-            if any(isinstance(result, StepMustWait) for result in ended):
-                break
+        tasks = [self._run_agent(context, role, unfinished) for role in roles]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+
         # A refusal first: it ends the incident, and what waits is handed over.
         for kind in (VerdictRefused, StepMustWait):
-            for result in results.values():
+            for result in results:
                 if isinstance(result, kind):
                     raise result
 
-        for role, result in results.items():
+        # strict=True: asyncio.gather preserves task order, so len(results)
+        # must equal len(roles) — surface any future drift loudly.
+        for role, result in zip(roles, results, strict=True):
             if isinstance(result, Exception):
                 if role == AgentRole.INVESTIGATION:
                     logger.error(

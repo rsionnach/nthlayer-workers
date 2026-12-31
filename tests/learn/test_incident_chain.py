@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 import structlog
 
@@ -815,6 +816,24 @@ async def test_a_snapshot_that_cannot_be_worked_does_not_stop_the_next(data):
     (event,) = [e for e in logs if e["event"] == "retrospective_failed"]
     assert (event["snapshot_id"], event["log_level"]) == ("csn-bad", "warning")
     assert isinstance(event["exc_info"], Exception)
+
+
+async def test_a_dropped_connection_gives_up_no_snapshot_however_old():
+    """It says nothing of the snapshot, which the next cycle can write up."""
+    core = FakeCore()
+    _incident(core, minutes_ago=2 * 24 * 60 + 1)
+    module = LearnRetrospectiveModule(client=core)
+    get_cases = core.get_cases
+
+    async def dropped(*args, **kwargs):
+        raise httpx.ReadError("dropped")
+    core.get_cases = dropped
+    with structlog.testing.capture_logs() as logs:
+        await module.process_cycle()
+    assert [e["log_level"] for e in logs if e["event"] == "retrospective_failed"] == ["warning"]
+    core.get_cases = get_cases
+    await module.process_cycle()
+    assert [r["data"]["correlation_snapshot_id"] for r in core.retrospectives] == ["csn-fraud-1"]
 
 
 async def test_a_snapshot_with_no_readable_age_that_cannot_be_worked_is_given_up():

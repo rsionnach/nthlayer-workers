@@ -956,8 +956,7 @@ inverts cutoff semantics). YAML key path `workers.respond.*`.
   approved_by or "human"}` — fixed 3-key shape on both `approve()`
   success and failure paths so downstream consumers pattern-match
   without defensive `in` checks.
-- `_run_parallel_step` runs up to two groups (see `verdict_submission.py`
-  below) and uses `zip(group, ended, strict=True)` on each
+- `_run_parallel_step` uses `zip(roles, results, strict=True)` on the
   `asyncio.gather` fan-in (opensrm-po23) — gather contractually
   preserves task order and count, so `strict=True` surfaces any
   future refactor that breaks the invariant loudly instead of
@@ -992,16 +991,16 @@ error_type="verdict_submit").inc()`. The caller adds to `verdict_chain` only
 what is `in_core`, so no `parent_ids` dangle.
 
 An incident never goes on from a verdict core does not hold [opensrm-nn18m].
-`AgentBase._send` keeps a verdict in `metadata["unsent_verdicts"]`, by role, from
-before it is sent until core has taken or refused it. When core could not take it
+`AgentBase._send` keeps each agent's verdict in `metadata["step_verdicts"]`, by
+role, from before it is sent until the step ends. When core could not take one
 (`FAILED`), `_require_in_core` raises `VerdictNotStored`, a `StepMustWait`: the
 coordinator logs `step_waits_for_core` and leaves the incident where it is. So it
-does when the step timeout ends a wait for core rather than for an agent, as the
-client's retries on a core that never answers outlast the step. Next cycle `execute` sends the kept verdict (`_resend`)
-and goes on from the answer in it, without the model. In the parallel step the
-agents with a kept verdict run first, and the other one only once core has taken
-it. A `REFUSED` verdict is dropped and the agent writes its degraded one; if that
-is refused too, `VerdictRefused` fails the incident and it is handed over.
+does when the step timeout runs out with every agent's answer in, since the
+client's retries on a core that never answers outlast the step. Next cycle
+`execute` sends each kept verdict again (`_resend`; core takes it once) and goes
+on from the answer in it, without the model. A `REFUSED` verdict is dropped and
+the agent writes its degraded one; if that is refused too, `VerdictRefused` fails
+the incident and it is handed over.
 Rejected: going on and sending the verdict late. It would then stand after later
 ones in `verdict_chain`, whose last entry `_settle_approval` takes for the
 proposal.
@@ -1012,11 +1011,12 @@ proposal.
 `_settle_approvals` → `_resolve_cases_of_resolved_incidents` →
 `_prune_terminal_incidents`.
 `_hand_over_failed_incidents` (opensrm-g8eaa) writes, for each agent in
-`metadata["handover_pending"]`, the verdict core has not taken yet, or else the
-degraded one it was cut off before writing (`AgentBase.hand_over`), since the Bench knows a failed agent only by
-that. It stops at the first one core does not take, tries again next cycle, and
-puts that incident last. It runs before `_create_pending_cases`, so a case
-without a breach verdict can anchor on it.
+`metadata["handover_pending"]`, the answer it gave in the step, or else the
+degraded one it was cut off before writing (`AgentBase.hand_over`), since the
+Bench knows a failed agent only by its verdict. It stops at the first one core
+does not take, tries again next cycle, and puts that incident last. It runs
+before `_create_pending_cases`, so a case without a breach verdict can anchor on
+it.
 `_settle_approvals` (opensrm-zcup) reads, for each AWAITING_APPROVAL
 incident, the decision under its remediation verdict (`approval.py`
 `read_decision`: `derived.reversed` → reject, an `approval` child with
@@ -1509,8 +1509,9 @@ opensrm-jmy.6.
   that cannot be read: a retrospective is never written from half a
   chain, and one that is still unreadable at twice the maximum age is
   given up (`retrospective_abandoned`). A snapshot that raises is treated the
-  same (`retrospective_failed`), and the others go on [opensrm-gvuvo]. Known limit: if respond does
-  not act within the quiet period, no case exists yet to hold the
+  same (`retrospective_failed`), and the others go on [opensrm-gvuvo]; a
+  dropped connection to core gives up none. Known limit: if respond does not
+  act within the quiet period, no case exists yet to hold the
   incident open, and it closes as `quiet` with its triggers alone.
   Retrospective data:
   `{correlation_snapshot_id, closed_by, duration_minutes,

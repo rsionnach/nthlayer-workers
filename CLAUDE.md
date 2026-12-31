@@ -136,8 +136,8 @@ verdict chain, or make module composition impossible.
     deployment_id) -> Submission` never raises: a failure is logged and
     counted (`errors_total(component="respond",
     error_type="verdict_submit")`). `FAILED` (core cannot take it now): the
-    verdict stays in `metadata["unsent_verdicts"]`, the step waits, and it is
-    sent again next cycle, the model not asked again. `REFUSED` (400, 413,
+    step waits and runs again next cycle, from the answers in
+    `metadata["step_verdicts"]`: no model is asked twice. `REFUSED` (400, 413,
     422): the agent writes its degraded verdict instead, and if core refuses
     that too the incident fails and is handed over. Only what is `in_core`
     enters `verdict_chain`, so no `parent_ids` dangle and its last entry is

@@ -20,7 +20,7 @@ from nthlayer_workers.llm_provider import provider_for_model
 from nthlayer_workers.respond.context_store import result_from_dict
 from nthlayer_workers.respond.types import AgentRole, IncidentContext
 from nthlayer_workers.respond.verdict_submission import (
-    UNSENT_VERDICTS,
+    STEP_VERDICTS,
     StepMustWait,
     StoredVerdictUnreadable,
     Submission,
@@ -267,35 +267,29 @@ class AgentBase(ABC):
     async def _send(self, context: IncidentContext, verdict: Verdict) -> Submission:
         """Submit to core, and add to the chain what core holds: a verdict it
         does not hold must not become the next one's parent. The verdict is kept
-        until core has taken or refused it, and from before it is sent, as the
-        step timeout may end the wait for core's answer."""
-        context.metadata.setdefault(UNSENT_VERDICTS, {})[self.role.value] = to_dict(verdict)
+        for the step from before it is sent, as the step timeout may end the wait
+        for core's answer. One core refuses is dropped."""
+        context.metadata.setdefault(STEP_VERDICTS, {})[self.role.value] = to_dict(verdict)
         sent = await submit_verdict_to_core(
             self._client, verdict, deployment_id=self._deployment_id)
-        if sent is not Submission.FAILED:
-            self._forget_unsent(context)
+        if sent is Submission.REFUSED:
+            del context.metadata[STEP_VERDICTS][self.role.value]
         # In the chain already when a step runs again.
         if sent.in_core and verdict.id not in context.verdict_chain:
             context.verdict_chain.append(verdict.id)
         return sent
 
-    def _forget_unsent(self, context: IncidentContext) -> None:
-        unsent = context.metadata[UNSENT_VERDICTS]
-        del unsent[self.role.value]
-        if not unsent:
-            del context.metadata[UNSENT_VERDICTS]
-
-    def _unsent_verdict(self, context: IncidentContext) -> Verdict | None:
-        """This agent's verdict that core has not taken yet, if there is one."""
-        kept = context.metadata.get(UNSENT_VERDICTS, {}).get(self.role.value)
+    def _kept_verdict(self, context: IncidentContext) -> Verdict | None:
+        """This agent's verdict in the current step, if it has answered."""
+        kept = context.metadata.get(STEP_VERDICTS, {}).get(self.role.value)
         if kept is None:
             return None
         try:
             return from_dict(kept)
         except Exception:  # noqa: BLE001 - restored damaged: the agent answers again
-            log.warning("unsent_verdict_unreadable", role=self.role.value,
+            log.warning("kept_verdict_unreadable", role=self.role.value,
                         incident=context.id, exc_info=True)
-            self._forget_unsent(context)
+            del context.metadata[STEP_VERDICTS][self.role.value]
             return None
 
     @staticmethod
@@ -498,11 +492,11 @@ class AgentBase(ABC):
 
     async def hand_over(self, context: IncidentContext, reason: str) -> bool:
         """Write the verdict this agent still owes for a step that was cut off:
-        the one core has not taken yet, else a degraded one [opensrm-g8eaa].
+        its answer when it has given one, else a degraded one [opensrm-g8eaa].
         False when core did not take it."""
-        unsent = self._unsent_verdict(context)
-        if unsent is not None:
-            sent = await self._send(context, unsent)
+        kept = self._kept_verdict(context)
+        if kept is not None:
+            sent = await self._send(context, kept)
             if sent is not Submission.REFUSED:
                 return sent.in_core
         _, sent = await self._degraded_verdict(context, reason)
@@ -650,13 +644,14 @@ class AgentBase(ABC):
         Template method — orchestrates the call sequence; subclasses
         provide judgment via build_prompt / parse_response / _apply_result.
 
-        An answer core has not taken yet is sent again, and the model not asked.
+        An agent that has answered in this step sends its answer again, which
+        core takes once, and the model is not asked.
         Raises StepMustWait when the step has to run again, and VerdictRefused
         when core takes neither this agent's answer nor its degraded verdict.
         """
-        unsent = self._unsent_verdict(context)
-        if unsent is not None:
-            return await self._resend(context, unsent)
+        kept = self._kept_verdict(context)
+        if kept is not None:
+            return await self._resend(context, kept)
         try:
             system, user = self.build_prompt(context)
             if self.response_model is not None:
@@ -700,7 +695,7 @@ class AgentBase(ABC):
         self._require_in_core(*await self._degraded_verdict(context, str(exc)))
 
     async def _resend(self, context: IncidentContext, verdict: Verdict) -> IncidentContext:
-        """Send again the verdict core has not taken yet, and go on from it as
+        """Send again the answer kept for this step, and go on from it as
         ``execute`` does. Only a worker with a client keeps a verdict, and it
         has no local store: the decision record and the Slack notification that
         need one have no place here."""

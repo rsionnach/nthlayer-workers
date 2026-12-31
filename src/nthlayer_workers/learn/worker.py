@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from enum import Enum
 from typing import Any
 
+import httpx
 import structlog
 from nthlayer_common.api_client import CoreAPIClient
 from nthlayer_common.cloudevents import wrap_assessment
@@ -925,6 +926,9 @@ class LearnRetrospectiveModule:
                     continue
                 # Never written from half a chain.
                 self._hold_or_give_up(now, snapshot_id, snapshot)
+            except httpx.HTTPError as exc:
+                # The connection to core, not the snapshot: no reason to give up.
+                logger.warning("retrospective_failed", snapshot_id=snapshot_id, exc_info=exc)
             except Exception as exc:  # noqa: BLE001
                 # Core stores a snapshot's data as it came, so one that cannot
                 # be worked must not stop those after it [opensrm-gvuvo].

@@ -18,7 +18,7 @@ from structlog.testing import capture_logs
 
 from nthlayer_workers.respond.coordinator import HANDOVER_PENDING
 from nthlayer_workers.respond.types import AgentRole, IncidentState
-from nthlayer_workers.respond.verdict_submission import UNSENT_VERDICTS, VerdictRefused
+from nthlayer_workers.respond.verdict_submission import STEP_VERDICTS, VerdictRefused
 from tests.respond.test_approval import _refused
 from tests.respond.test_failed_handover import _slow
 from tests.respond.test_takeover import _answers, _incident, _SharedCore, _worker
@@ -108,7 +108,7 @@ async def test_a_step_waits_until_core_takes_its_verdict(role):
     assert _calls(module, role) == 1
     assert sorted(core.held()) == sorted((r.value, "flag") for r in ROLES)
     assert incident.verdict_chain == list(core.verdicts)
-    assert UNSENT_VERDICTS not in incident.metadata
+    assert STEP_VERDICTS not in incident.metadata
     # What a person decides on is the newest, and it is in core.
     assert core.verdicts[incident.verdict_chain[-1]]["subject"]["type"] == "remediation"
     # The kept answer is used, not just stored.
@@ -158,20 +158,30 @@ async def test_a_kept_verdict_survives_a_restart():
         "proposed_action"] == "rollback"
 
 
+@pytest.mark.parametrize("second", ["answers", "errors", "slow"])
 @pytest.mark.parametrize("role", [INVESTIGATION, COMMUNICATION])
-async def test_the_other_agent_of_a_step_is_not_asked_while_core_is_away(role):
+async def test_an_agent_that_has_answered_is_not_asked_again(role, second):
+    """Whatever its model would do the second time, core holds its answer."""
     other = COMMUNICATION if role is INVESTIGATION else INVESTIGATION
     core = _DroppingCore()
     core.answers[(role.value, "flag")] = _refused(503, "unavailable")
     module = _worker(core, _answers("first"))
-    for _ in range(4):
+    await module.process_cycle()
+    assert core.held() == [("triage", "flag"), (other.value, "flag")]
+    model = module._agents[other]._call_model_structured
+    if second == "errors":
+        _failing(module, other)
+    if second == "slow":
+        _impatient(_slow(module, other))
+    for _ in range(2):
         await module.process_cycle()
-    assert _calls(module, other) == 1
     core.answers = {}
     await module.process_cycle()
-    # Once more when the step runs to its end: core's verdict stands.
-    assert _calls(module, other) == 2
-    assert len(core.verdicts) == 4
+    assert model.await_count == 1
+    assert _incident(module).state == IncidentState.AWAITING_APPROVAL
+    assert sorted(core.held()) == sorted((r.value, "flag") for r in ROLES)
+    assert len(_incident(module).verdict_chain) == 4
+    assert _incident(module).investigation.root_cause == "first"
     assert len(_incident(module).communication.updates_sent) == 2
 
 
@@ -191,7 +201,7 @@ async def test_a_degraded_verdict_core_did_not_take_is_sent_again(role):
     assert incident.state in {IncidentState.ESCALATED, IncidentState.RESOLVED}
     assert _calls(module, role) == 1
     assert len(core.sent_ids(role, "escalate")) == 3
-    assert UNSENT_VERDICTS not in incident.metadata
+    assert STEP_VERDICTS not in incident.metadata
 
 
 async def test_both_agents_of_a_step_keep_their_verdicts():
@@ -201,15 +211,15 @@ async def test_both_agents_of_a_step_keep_their_verdicts():
     module = _worker(core, _answers("first"))
     for _ in range(2):
         await module.process_cycle()
-    assert set(_incident(module).metadata[UNSENT_VERDICTS]) == {"investigation", "communication"}
+    assert set(_incident(module).metadata[STEP_VERDICTS]) == {"investigation", "communication"}
     del core.answers[("investigation", "flag")]
     await module.process_cycle()
-    assert set(_incident(module).metadata[UNSENT_VERDICTS]) == {"communication"}
+    assert core.held() == [("triage", "flag"), ("investigation", "flag")]
     core.answers = {}
     await module.process_cycle()
     assert _incident(module).state == IncidentState.AWAITING_APPROVAL
     assert len(core.verdicts) == 4
-    assert _calls(module, COMMUNICATION) == 1
+    assert _calls(module, INVESTIGATION) == _calls(module, COMMUNICATION) == 1
 
 
 async def test_what_follows_an_answer_follows_a_kept_one_too():
@@ -248,7 +258,7 @@ async def test_a_verdict_core_refuses_becomes_a_degraded_one(role, status):
     incident = _incident(module)
     assert (role.value, "escalate") in core.held()
     assert (role.value, "flag") not in core.held()
-    assert UNSENT_VERDICTS not in incident.metadata
+    assert STEP_VERDICTS not in incident.metadata
     assert incident.verdict_chain == list(core.verdicts)
     # The refused answer is not acted on.
     assert getattr(incident, role.value) is None
@@ -308,7 +318,7 @@ async def test_an_agent_core_takes_nothing_from_is_handed_over_until_it_does(rol
     assert incident.error == (
         f"verdict_refused: core refused verdict {core.sent_ids(role, 'escalate')[0]}")
     assert incident.metadata[HANDOVER_PENDING] == [role.value]
-    assert UNSENT_VERDICTS not in incident.metadata
+    assert role.value not in incident.metadata[STEP_VERDICTS]
     core.answers = {}
     await module.process_cycle()
     assert core.held()[-1] == (role.value, "escalate")
@@ -331,7 +341,7 @@ async def test_an_answer_kept_when_its_step_runs_out_of_time_is_handed_over(role
     assert set(core.held()) == {
         ("triage", "flag"), (role.value, "flag"), (other.value, "escalate")}
     assert HANDOVER_PENDING not in incident.metadata
-    assert UNSENT_VERDICTS not in incident.metadata
+    assert STEP_VERDICTS not in incident.metadata
 
 
 @pytest.mark.parametrize("role", [INVESTIGATION, COMMUNICATION])
@@ -376,7 +386,7 @@ async def test_a_kept_verdict_is_what_the_hand_over_sends_first(refused_now):
     await module.process_cycle()
     assert core.held()[1:] == [("investigation", "escalate" if refused_now else "flag"),
                                ("communication", "escalate")]
-    assert UNSENT_VERDICTS not in _incident(module).metadata
+    assert STEP_VERDICTS not in _incident(module).metadata
 
 
 async def test_a_hand_over_core_does_not_take_keeps_the_verdict_for_the_next_cycle():
@@ -388,7 +398,7 @@ async def test_a_hand_over_core_does_not_take_keeps_the_verdict_for_the_next_cyc
             await module.process_cycle()
             incident = _incident(module)
             assert incident.metadata[HANDOVER_PENDING] == ["investigation", "communication"]
-            assert list(incident.metadata[UNSENT_VERDICTS]) == ["investigation"]
+            assert list(incident.metadata[STEP_VERDICTS]) == ["investigation"]
             assert core.held() == [("triage", "flag")]
     # Core's answer is no error of the hand-over itself.
     assert "respond_handover_failed" not in [e["event"] for e in logs]
@@ -404,14 +414,14 @@ async def test_a_kept_verdict_restored_damaged_is_asked_for_again(damaged):
     module = _worker(core, _answers("first"))
     await module.process_cycle()
     core.answers = {}
-    _incident(module).metadata[UNSENT_VERDICTS]["triage"] = damaged
+    _incident(module).metadata[STEP_VERDICTS]["triage"] = damaged
     with capture_logs() as logs:
         await module.process_cycle()
-    (event,) = [e for e in logs if e["event"] == "unsent_verdict_unreadable"]
+    (event,) = [e for e in logs if e["event"] == "kept_verdict_unreadable"]
     assert (event["role"], event["incident"]) == ("triage", _incident(module).id)
     assert _calls(module, TRIAGE) == 2
     assert _incident(module).state == IncidentState.AWAITING_APPROVAL
-    assert UNSENT_VERDICTS not in _incident(module).metadata
+    assert STEP_VERDICTS not in _incident(module).metadata
 
 
 async def test_a_kept_verdict_another_worker_stored_is_read_back():
@@ -447,14 +457,14 @@ async def test_a_core_that_never_answers_is_waited_for(role, action):
         incident = _incident(module)
         assert (incident.state, incident.error) == (WAITING_IN[role], None)
         assert HANDOVER_PENDING not in incident.metadata
-        assert list(incident.metadata[UNSENT_VERDICTS]) == [role.value]
+        assert role.value in incident.metadata[STEP_VERDICTS]
         (waits,) = [e for e in logs if e["event"] == "step_waits_for_core"]
         assert (waits["incident"], waits["reason"]) == (incident.id, "TimeoutError")
     core.answers = {}
     await module.process_cycle()
     assert _calls(module, role) == 1
     assert core.held().count((role.value, action)) == 1
-    assert UNSENT_VERDICTS not in _incident(module).metadata
+    assert STEP_VERDICTS not in _incident(module).metadata
     updates = _incident(module).communication
     assert updates is None or len(updates.updates_sent) in (0, 2)
 
@@ -465,28 +475,30 @@ async def test_a_step_waits_for_core_while_one_kept_verdict_of_two_hangs():
         core.answers[(role, "flag")] = HANGS
     module = _impatient(_worker(core, _answers("first")))
     await module.process_cycle()
-    assert set(_incident(module).metadata[UNSENT_VERDICTS]) == {"investigation", "communication"}
+    assert set(_incident(module).metadata[STEP_VERDICTS]) == {"investigation", "communication"}
     del core.answers[("investigation", "flag")]
     await module.process_cycle()
     assert _incident(module).state == IncidentState.INVESTIGATING
-    assert list(_incident(module).metadata[UNSENT_VERDICTS]) == ["communication"]
+    assert core.held() == [("triage", "flag"), ("investigation", "flag")]
 
 
-@pytest.mark.parametrize("role", [INVESTIGATION, COMMUNICATION])
-async def test_an_agent_out_of_time_after_the_other_s_kept_verdict_is_taken_fails(role):
-    """Core has answered: it is the agent that took too long."""
-    other = COMMUNICATION if role is INVESTIGATION else INVESTIGATION
+async def test_a_core_that_hangs_on_reading_a_stored_verdict_is_waited_for():
     core = _DroppingCore()
-    core.answers[(role.value, "flag")] = _refused(503, "unavailable")
-    module = _worker(core, _answers("first"))
+    await _worker(core, _answers("second")).process_cycle()
+    module = _impatient(_worker(core, _answers("first")))
+    read = core.get_verdict
+
+    async def hangs(verdict_id):
+        await asyncio.sleep(0.6)
+        return _refused(0, "connection_failed")
+    core.get_verdict = hangs
     await module.process_cycle()
-    _impatient(_slow(module, other))
-    core.answers = {}
+    assert _incident(module).state == IncidentState.TRIAGING
+    core.get_verdict = read
     await module.process_cycle()
-    incident = _incident(module)
-    assert (incident.state, incident.error) == (
-        IncidentState.FAILED, "step_timeout: investigation+communication exceeded 0.2s")
-    assert core.held()[-2:] == [(role.value, "flag"), (other.value, "escalate")]
+    assert _incident(module).triage.assigned_team == "second"
+    assert _calls(module, TRIAGE) == 1
+    assert ("triage", "escalate") not in core.held()
 
 
 async def test_a_damaged_kept_verdict_does_not_make_a_slow_agent_wait_for_core():
@@ -495,7 +507,7 @@ async def test_a_damaged_kept_verdict_does_not_make_a_slow_agent_wait_for_core()
     module = _worker(core, _answers("first"))
     await module.process_cycle()
     core.answers = {}
-    _incident(module).metadata[UNSENT_VERDICTS]["triage"] = "text"
+    _incident(module).metadata[STEP_VERDICTS]["triage"] = "text"
     _slow(module, TRIAGE)
     await module.process_cycle()
     assert _incident(module).state == IncidentState.FAILED

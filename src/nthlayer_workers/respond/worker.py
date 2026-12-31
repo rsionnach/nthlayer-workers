@@ -51,6 +51,7 @@ from nthlayer_workers.respond.types import (
     IncidentContext,
     IncidentState,
 )
+from nthlayer_workers.respond.verdict_submission import STEP_VERDICTS
 from nthlayer_workers.respond.worker_helpers import (
     open_from_breach,
     open_from_snapshot,
@@ -540,6 +541,7 @@ class RespondModule:
                 incident_id=context.id, role=role, reason=context.error,
             )
         del context.metadata[HANDOVER_PENDING]
+        context.metadata.pop(STEP_VERDICTS, None)
         return True
 
     # ------------------------------------------------------------------ #

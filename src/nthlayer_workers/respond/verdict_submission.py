@@ -18,9 +18,10 @@ from nthlayer_common.verdicts import Verdict, to_dict
 
 logger = structlog.get_logger(__name__)
 
-# ``IncidentContext.metadata`` key: the verdicts core has not taken yet, by the
-# role of the agent whose they are.
-UNSENT_VERDICTS = "unsent_verdicts"
+# ``IncidentContext.metadata`` key: the verdict of each agent that has answered
+# in the current step, by role, until the step ends. A step that has to run again
+# goes on from these, and asks no model twice.
+STEP_VERDICTS = "step_verdicts"
 
 # The answers by which core refuses the verdict itself, so that sending it
 # again cannot help: not JSON or a bad envelope, too large, not a valid verdict.
@@ -54,7 +55,7 @@ class StoredVerdictUnreadable(StepMustWait):
 
 class VerdictNotStored(StepMustWait):
     """Core could not take this step's verdict. It is kept in
-    ``metadata[UNSENT_VERDICTS]``."""
+    ``metadata[STEP_VERDICTS]``."""
 
 
 class VerdictRefused(Exception):
