@@ -21,7 +21,8 @@ from nthlayer_workers.correlate import cli as correlate_cli
 from nthlayer_workers.correlate.config import SitRepConfig, load_config
 from nthlayer_workers.correlate.snapshot.model import ModelInterface
 from nthlayer_workers.measure.cli import _build_evaluator
-from nthlayer_workers.measure.config import EvaluatorConfig, MeasureConfig, TieringConfig
+from nthlayer_workers.measure.config import TieringConfig
+from nthlayer_workers.measure.config import load_config as load_measure_config
 from nthlayer_workers.measure.pipeline.evaluator import _MODEL_PRICING, _compute_cost
 from nthlayer_workers.respond import cli as respond_cli
 from nthlayer_workers.respond.config import RespondConfig
@@ -52,12 +53,15 @@ print(json.dumps({
     "correlate": correlate.load_config().model_name,
     "correlate, file without a model": correlate.load_config(str(file("c.yaml", "store: {path: x.db}"))).model_name,
     "correlate, file with an empty model": correlate.load_config(str(file("ce.yaml", "model: {model: }"))).model_name,
+    "correlate, file with a '' model": correlate.load_config(str(file("cb.yaml", "model: {model: ''}"))).model_name,
     "measure": measure.MeasureConfig().evaluator.model,
     "measure, file without a model": measure.load_config(file("m.yaml", "evaluator: {max_tokens: 10}")).evaluator.model,
     "measure, file with an empty model": measure.load_config(file("me.yaml", "evaluator: {model: }")).evaluator.model,
+    "measure, file with a '' model": measure.load_config(file("mb.yaml", "evaluator: {model: ''}")).evaluator.model,
     "measure, file with one tier": measure.load_config(file("t.yaml", "tiering: {models: {standard: a/b}}")).tiering.models,
     "respond": respond.RespondConfig().model,
     "respond, file without a model": respond.load_config(str(file("r.yaml", "agents: {max_tokens: 10}"))).model,
+    "respond, file with a '' model": respond.load_config(str(file("rb.yaml", "agents: {model: ''}"))).model,
     "respond, file with an empty model": respond.load_config(str(file("e.yaml", "agents: {model: }"))).model,
 }))
 """
@@ -85,7 +89,7 @@ def test_every_module_uses_the_shared_default(env_model, expected, tmp_path):
     # A tier is chosen for its cost and strength, so NTHLAYER_MODEL does not move one.
     tiers = defaults.pop("measure, file with one tier")
     assert tiers == {"standard": "a/b", "deep": BUILT_IN_MODEL, "critical": "anthropic/claude-opus-5"}
-    assert len(defaults) == 9
+    assert len(defaults) == 12
     assert defaults == dict.fromkeys(defaults, expected)
 
 
@@ -111,7 +115,7 @@ def test_a_tier_model_takes_a_structured_call_and_has_a_price(tier):
 def test_no_other_model_is_named_in_the_source():
     named = {
         found for path in SRC.rglob("*") if path.suffix in {".py", ".yaml"}
-        for found in re.findall(r"claude-[a-z]+-[0-9][0-9a-z-]*", path.read_text())
+        for found in re.findall(r"claude-(?:[a-z]+-)?[0-9][0-9a-z.-]*", path.read_text())
     }
     assert named == set(_MODEL_PRICING) == {"claude-sonnet-5", "claude-haiku-5-5", "claude-opus-5"}
 
@@ -119,9 +123,10 @@ def test_no_other_model_is_named_in_the_source():
 # --- The configured model is the one asked ---
 
 
-def test_measure_builds_its_evaluator_from_the_config():
-    config = MeasureConfig(evaluator=EvaluatorConfig(model="p/chosen", max_tokens=77))
-    evaluator = _build_evaluator(config)
+def test_measure_builds_its_evaluator_from_its_file(tmp_path):
+    path = tmp_path / "measure.yaml"
+    path.write_text("evaluator: {model: p/chosen, max_tokens: 77}")
+    evaluator = _build_evaluator(load_measure_config(path))
     assert (evaluator._model, evaluator._max_tokens) == ("p/chosen", 77)
 
 
@@ -136,7 +141,17 @@ def test_correlate_replay_asks_the_configured_model(config_text, expected, tmp_p
     with patch("nthlayer_common.llm.llm_call", side_effect=LLMError("stop here", "p", "m")) as call:
         correlate_cli.replay_command(str(SCENARIO), str(config), no_model=False, store_dir=str(tmp_path))
     assert call.call_count == 1
+    assert call.call_args.kwargs.get("timeout") is None  # NTHLAYER_LLM_TIMEOUT decides
     assert (call.call_args.kwargs["model"], call.call_args.kwargs["max_tokens"]) == expected
+
+
+def test_correlate_serve_asks_the_model_its_file_names(tmp_path):
+    config = tmp_path / "correlate.yaml"
+    config.write_text(f"model: {{model: p/chosen, max_tokens: 77}}\nstore: {{path: {tmp_path / 'events.db'}}}")
+    # Stops serve before it listens; serve_command answers 2 to any failure.
+    with patch.object(correlate_cli, "ModelInterface", side_effect=RuntimeError("stop here")) as model:
+        assert correlate_cli.serve_command(str(config)) == 2
+    model.assert_called_once_with("p/chosen", 77)
 
 
 def test_correlate_leaves_the_same_room_everywhere():

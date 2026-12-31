@@ -500,7 +500,7 @@ class TestCorrelateCommandReasoning:
         asked = []
 
         async def mock_reasoning(groups, dep_graph, **kwargs):
-            asked.append((kwargs.get("model"), kwargs.get("max_tokens")))
+            asked.append(kwargs)
             return {
                 "groups": [{
                     "group_id": groups[0].id,
@@ -530,7 +530,8 @@ class TestCorrelateCommandReasoning:
             )
 
         assert result == 0
-        assert asked == [("openai/the-chosen-model", 77)]
+        # No timeout: NTHLAYER_LLM_TIMEOUT decides.
+        assert asked == [{"model": "openai/the-chosen-model", "max_tokens": 77}]
         from nthlayer_workers.observe.sqlite_store import SQLiteAssessmentStore
         from nthlayer_workers.observe.store import AssessmentFilter
         asm_store = SQLiteAssessmentStore(store_path)
