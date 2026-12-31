@@ -225,9 +225,12 @@ SLO assessment, drift, discovery, gate, portfolio, verification.
   `create(kind, service, data, *, producer) -> id
   "asm-{date}-{uuid8}-{seq:05d}"`. `to_dict/from_dict` (created_at
   ↔ ISO string).
-- `cli.py` — `nthlayer-observe` CLI (10 commands: collect, drift,
-  verify, discover, dependencies, blast-radius, portfolio, scorecard,
-  check-deploy, explain). `_add_decision_store_args(parser)` adds
+- `cli.py` — `python -m nthlayer_workers.observe` (11 commands: collect,
+  drift, verify, discover, dependencies, blast-radius, portfolio, scorecard,
+  check-deploy, explain, verify-records). No console script: none of them
+  talks to core, and `REPLACED_BY` names the `serve` module or `gate` that
+  took over six of them. Those stay callable and say so on stderr
+  [opensrm-dhd5]. `_add_decision_store_args(parser)` adds
   `--decision-store` + `--no-legacy-store` flags to subcommands.
   `_write_decision_record(args, legacy, *, incident_id=None)`
   dual-writes content-addressed record when `--decision-store` set;
@@ -1290,8 +1293,18 @@ task. `slack_channel` step uses `backends["slack_dm"]` for
 
 ## `learn/` — LLM-powered retrospective + calibration + retention
 
-`cli.py` — `nthlayer-learn` CLI: `accuracy` / `list` /
-`retrospective`. Imports re-pointed to
+`cli.py` — `nthlayer-learn` CLI: `accuracy` / `list` / `retrospective` /
+`recommendations`. With `--core-url` the first three read core
+(`core_reads.py`), where `serve` writes; without it they read a SQLite file
+(`--db`) and say that `serve` does not write it. `recommendations --incident`
+always reads core. An incident is found by the id of the incident, its case,
+its snapshot, a breach in the snapshot or the retrospective
+(`find_retrospective`). Only `add_dependency` can come of a stored
+retrospective, since learn stores no SLO evaluations or classified root causes
+in one [opensrm-8e06]. Logs go to stderr (`cli_output.log_to_stderr`), so stdout
+holds only what the command prints. On a v2 manifest, `--apply-to` skips a
+recommendation for `spec.slos` or `spec.deployment`, which v2 does not have,
+and says what to do instead. Imports re-pointed to
 `nthlayer_common.verdicts.{serialise, sqlite_store, store}` (was
 `nthlayer_learn.*`; silently broken until opensrm-jmy.2 RM.7 fallout
 fix).
