@@ -1066,6 +1066,30 @@ class TestTheTerm:
         keeping.cancel()
         assert asked[4] - asked[0] < 4 * 0.5
 
+    @pytest.mark.parametrize("back", [False, True], ids=["core-stays-down", "core-is-back"])
+    async def test_a_renewal_that_fails_is_tried_once_more_before_the_end(self, back):
+        """The client does not retry a lease request, so this is what an outage
+        that ends just in time does not cost the lease [opensrm-ekl8]."""
+        core = _Core()
+        times = LeaseTimes(stop_after=1.0, renew_every=0.2, retry_every=60, last_try=0.4)
+        lease = await _held_lease(core, times)
+        renews, left = core.acquire_named_lease, []
+
+        async def fails_at_first(*args: Any) -> APIResult:
+            left.append(lease.time_left)
+            return await renews(*args) if back and len(left) > 1 else _UNREACHABLE
+
+        core.acquire_named_lease = fails_at_first
+        keeping = asyncio.create_task(lease.keep())
+        if back:
+            await _until(lambda: len(left) == 2 and lease.time_left > 0.5)
+            keeping.cancel()
+        else:
+            assert await asyncio.wait_for(keeping, BOUND) == "not_renewed"
+            assert len(left) == 2
+        assert 0.5 < left[0] <= 0.8
+        assert 0 < left[1] <= 0.4
+
     async def test_a_renewal_core_does_not_answer_is_named_so(self):
         lease = await _held_lease(_Core(), times=LeaseTimes(retry_every=0.1))
 
@@ -1131,7 +1155,8 @@ class TestTheTerm:
         # workers-module-leases.md, item 3. README promises a takeover within
         # 35 seconds: the TTL and one standby interval.
         times = LeaseTimes()
-        assert times == LeaseTimes(ttl=30, stop_after=25.0, renew_every=10.0, retry_every=5.0)
+        assert times == LeaseTimes(
+            ttl=30, stop_after=25.0, renew_every=10.0, retry_every=5.0, last_try=1.0)
         assert times.stop_after < times.ttl
         # Two renewals can fail before the module has to stop.
         assert times.renew_every + 2 * times.retry_every < times.stop_after

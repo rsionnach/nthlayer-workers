@@ -20,7 +20,7 @@ worker takes no lease, so the new one would run beside it.
 | the worker stops cleanly | nothing runs until it is started again | a standby takes over about 5 seconds after the final save |
 | the worker is killed | the same | a standby takes over within 35 seconds |
 | a killed worker is started again | runs at once | waits up to 35 seconds for its old lease to expire |
-| core is unreachable for more than 25 seconds | cycles go on and fail | modules stop, then start again from the state core has |
+| core is unreachable until 25 seconds after a lease was last renewed (an outage of 14 seconds can be enough) | cycles go on and fail | modules stop, then start again from the state core has |
 
 - **`--instance-id`** still names the process in the heartbeat, so give each
   process its own. Two that share a name are still two lease holders.
@@ -158,13 +158,17 @@ There is nothing to do, unless you alert on one of these events.
 - `feed_list_failed` is logged once for each type, and again when the error
   changes. It was logged at every attempt.
 - `feed_read_recovered` and `feed_list_recovered` are new. They say that the feed,
-  or a type's list, is read again, and in `was` what had failed.
+  or a type's list, is read again, and in `was` what had failed. An outage that
+  cost the module its lease ends with `lease_taken` instead: the module starts
+  again from its saved state, and neither event follows.
 - `feed_rows_without_record` names the first five rows (`seq`, `kind`, `id`) in
   `first`. Core had no record to send for them: it was pruned, or cannot be sent.
 
 **The leases** (opensrm-ekl8)
 
-- While core is down the lease requests no longer log a line for each retry.
+- While core is down the lease requests no longer log a line for each retry. A
+  renewal that keeps failing is tried once more a second before the module has to
+  stop, so an outage may last as long as before.
 - `lease_not_taken` and `lease_renewal_failed` say `connection_failed` or
   `timeout`, with the reason in `detail`. They said `TimeoutError()` for both.
 - `lease_unsupported` has the answer's `error` and `detail`. A 404 can also come

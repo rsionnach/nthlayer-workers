@@ -116,7 +116,8 @@ a module and one run it.
 - The holder is `<instance-id>/<random>`, new for each `run()`.
 - `LeaseTimes`: 30s in core, renewed every 10s by a task of its own (`keep`),
   asked for again every 5s after a failure or by a standby. `held` ends 25s
-  after the last good renewal was *sent*, before core lets another in.
+  after the last good renewal was *sent*, before core lets another in. A renewal
+  that still fails is tried once more 1s before that [opensrm-ekl8].
 - Lost (`lease_lost`, `reason` `taken`, `lapsed`, `not_renewed`): the cycle is
   cancelled, nothing is saved, and `register`'s `rebuild` makes the next
   instance, restored once the lease is back. A renewal core answers with
@@ -162,7 +163,8 @@ learn.outcome does not: its sweeps go by age, and page through everything.
   first run.
 - Every `feed_*` event has `module`, the name `ChangeFeed(..., module=)` was
   given. A failing feed or list is logged once until its error changes, and again
-  as `feed_read_recovered` or `feed_list_recovered` [opensrm-ok7qm].
+  as `feed_read_recovered` or `feed_list_recovered` [opensrm-ok7qm]. Not after a
+  lost lease, which drops the instance and what it had noted.
 - `settle(unfinished)` ends a cycle. `state()` is what a restart reads on from;
   it leaves out the ids in `unfinished` and any read since the last `settle`.
 - `start_from` takes up a timestamp cursor saved before 9.1.

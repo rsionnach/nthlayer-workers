@@ -52,6 +52,10 @@ class LeaseTimes:
     # How soon a failed renewal, or a standby, asks again; and how long core
     # has to answer.
     retry_every: float = 5.0
+    # How long before ``stop_after`` a renewal that still fails is asked for
+    # once more: without that, the last request goes out up to ``retry_every``
+    # before the end, and core may be back by then.
+    last_try: float = 1.0
 
 
 @dataclass
@@ -119,6 +123,8 @@ class ModuleLease:
             if self.held:
                 renewed = await self._renew()
                 wait = self.times.renew_every if renewed else self.times.retry_every
+                if self.time_left > self.times.last_try:
+                    wait = min(wait, self.time_left - self.times.last_try)
         return self.lost_because
 
     async def confirm(self) -> bool:
