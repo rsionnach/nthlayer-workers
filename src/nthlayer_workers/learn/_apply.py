@@ -12,22 +12,25 @@ Hidden directories excluded from the walk.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from io import StringIO
 from pathlib import Path
 from typing import Any
 
 import yaml as pyyaml  # lightweight read for the discovery walk only
+from nthlayer_common.manifest.parser.v2 import OpenSRMV2ParseError, parse_opensrm_v2
 
 from nthlayer_workers.learn._yaml import (
     LIST_APPEND_SIGIL,
     apply_at_path,
     classify_outcome,
+    entry_name,
     get_yaml_round_trip,
     resolve_path,
 )
 from nthlayer_workers.learn.recommendations import (
     OutcomeKind,
+    Recommendation,
     SpecRecommendation,
 )
 
@@ -170,6 +173,18 @@ def apply_recommendations(
         if manifest_path not in doc_cache:
             doc_cache[manifest_path] = yaml.load(manifest_path.read_text())
         doc = doc_cache[manifest_path]
+        rec = dependency_in_manifest_shape(doc, rec)
+        reason = reason_not_in_v2(doc, rec)
+        if reason is not None:
+            # Reported as a missing path: v2 has no place for what the plan holds.
+            result.skipped.append(RecOutcome(
+                id=rec.id,
+                service=rec.service,
+                field=rec.field,
+                outcome=OutcomeKind.TARGET_PATH_MISSING,
+                detail=reason,
+            ))
+            continue
 
         # Classify. The ``[+]`` sigil on rec.field is part of the
         # recommendation semantics (list-append); it is not part of the
@@ -232,6 +247,88 @@ def apply_recommendations(
         result.modified_files.append(path)
 
     return result
+
+
+_V2 = "opensrm.nthlayer.io/v2"
+
+# Where the recommendations for v1 manifests write, and what v2 has instead.
+_NOT_IN_V2 = {
+    "spec.slos": (
+        "a v2 manifest has no spec.slos: change the target by hand, "
+        "in spec.slo or spec.judgment_slo"
+    ),
+    "spec.deployment": (
+        "a v2 manifest has no spec.deployment, and nothing would read a gate "
+        "written there: run `nthlayer-workers gate` before a deploy instead"
+    ),
+}
+
+
+def reason_not_in_v2(doc: Any, rec: Recommendation) -> str | None:
+    """Why ``rec`` cannot go into ``doc``, a v2 manifest, or None when it can
+    be tried: v2 has no such field, or would not load a dependency in it."""
+    if not isinstance(doc, dict) or doc.get("apiVersion") != _V2:
+        return None
+    no_field = _NOT_IN_V2.get(".".join((rec.field or "").split(".")[:2]))
+    if no_field is not None or rec.type != "add_dependency":
+        return no_field
+    refused = _dependency_error(rec.proposed_value)
+    if refused is not None:
+        return f"v2 does not load the dependency: {refused}"
+    ref = rec.proposed_value["service"]
+    if ref.count("/") > 1:  # common loads it, as what follows the last one
+        return f"an entity ref holds one '/': {ref!r} would load under another name"
+    declared = resolve_path(doc, "spec.dependencies")
+    for entry in declared if isinstance(declared, list) else []:
+        # E.g. one learn itself wrote in the v1 shape, before opensrm-tct0.
+        if entry_name(entry) == entry_name(rec.proposed_value):
+            refused = _dependency_error(entry)
+            if refused is not None:
+                return f"the manifest already has this dependency, and does not load: {refused}"
+    return None
+
+
+def _dependency_error(entry: Any) -> str | None:
+    """What stops a v2 manifest that declares ``entry`` from loading it."""
+    if not isinstance(entry, dict):
+        return f"it is not a mapping: {entry!r}"
+    try:
+        parse_opensrm_v2({
+            "apiVersion": _V2, "kind": "ServiceManifest", "metadata": {"name": "any"},
+            "spec": {"owner": {"group": "group:default/any"},
+                     "service": {"name": "any", "type": "api"},
+                     "dependencies": [entry]},
+        })
+    except OpenSRMV2ParseError as exc:
+        return str(exc)
+    return None
+
+
+def _v1_entry(name: Any) -> dict[str, Any]:
+    """The dependency learn proposes for a v1 manifest."""
+    return {"name": name, "type": "unknown"}
+
+
+def _v2_entry(name: Any) -> dict[str, Any]:
+    """The dependency learn proposes for a v2 manifest."""
+    return {"service": f"component:default/{name}"}
+
+
+def dependency_in_manifest_shape(doc: Any, rec: Recommendation) -> Recommendation:
+    """``rec`` with a dependency entry in the shape ``doc``'s format has: v2
+    takes ``service: <entity ref>``, v1 ``name`` and ``type``. A plan can hold
+    either: one saved before opensrm-tct0 has the v1 shape. Any entry learn
+    did not write itself, and any file that names neither format, gets what
+    the plan says."""
+    name = entry_name(rec.proposed_value)
+    if rec.type != "add_dependency" or name is None or not isinstance(doc, dict):
+        return rec
+    api_version = doc.get("apiVersion")
+    if api_version == _V2 and rec.proposed_value == _v1_entry(name):
+        return replace(rec, proposed_value=_v2_entry(name))
+    if api_version == "srm/v1" and rec.proposed_value == _v2_entry(name):
+        return replace(rec, proposed_value=_v1_entry(name))
+    return rec
 
 
 def format_summary(result: ApplyResult) -> str:

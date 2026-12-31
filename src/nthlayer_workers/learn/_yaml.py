@@ -268,19 +268,25 @@ def _normalize_for_compare(value: Any) -> Any:
     return normalize_scalar(value)
 
 
+def entry_name(item: Any) -> Any:
+    """The name of a keyed list entry: the name in the entity ref a v2
+    dependency has under ``service`` (``kind:namespace/name`` or
+    ``kind:name``), or else its ``name``. None when it has neither."""
+    if not isinstance(item, dict):
+        return None
+    ref = item.get("service")
+    in_ref = ref.partition(":")[2].rpartition("/")[2].strip() if isinstance(ref, str) else ""
+    return in_ref or item.get("name")
+
+
 def _list_contains_proposed(manifest_list: list, proposed: Any) -> bool:
     """Membership check for the ``[+]`` append-rec already_applied branch.
 
-    If ``proposed`` is a dict carrying a ``"name"`` key, match any item
-    in ``manifest_list`` that is also a dict with the same ``"name"``
-    value — this is the OpenSRM convention for keyed list entries (e.g.
-    Dependency objects). Otherwise fall back to deep ``==`` equality
-    against each item.
+    An entry with a name (``entry_name``) matches any item with the same one,
+    whatever else either holds, and whatever kind or namespace a ref gives.
+    Otherwise fall back to deep ``==`` equality against each item.
     """
-    if isinstance(proposed, dict) and "name" in proposed:
-        proposed_name = proposed["name"]
-        for item in manifest_list:
-            if isinstance(item, dict) and item.get("name") == proposed_name:
-                return True
-        return False
+    name = entry_name(proposed)
+    if name is not None:
+        return any(entry_name(item) == name for item in manifest_list)
     return any(item == proposed for item in manifest_list)

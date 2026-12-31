@@ -11,9 +11,10 @@ in `CLAUDE.md` are canonical for runtime invariants — this file is the
 src/nthlayer_workers/
   __init__.py       # Package marker: "Tier 2 background computation modules"
   cli.py            # nthlayer-workers serve  + gate subcommand
-  cli_output.py     # warn_parse_failures(), warn_suffix_collisions() —
-                    #   operator-facing stderr shared by the observe and
-                    #   measure CLIs [opensrm-fxln, opensrm-j9wq]
+  cli_output.py     # warn_parse_failures(), warn_suffix_collisions(),
+                    #   log_to_stderr(): operator-facing stderr shared by the
+                    #   observe, measure and learn CLIs [opensrm-fxln,
+                    #   opensrm-j9wq, opensrm-8e06]
   data.py           # PACKAGE_DIR / PROMPTS_DIR / REGISTRY_DIR: where the
                     #   package-data files live [opensrm-tpxk]
   change_feed.py    # ChangeFeed: new records from core, each once (see below)
@@ -225,9 +226,12 @@ SLO assessment, drift, discovery, gate, portfolio, verification.
   `create(kind, service, data, *, producer) -> id
   "asm-{date}-{uuid8}-{seq:05d}"`. `to_dict/from_dict` (created_at
   ↔ ISO string).
-- `cli.py` — `nthlayer-observe` CLI (10 commands: collect, drift,
-  verify, discover, dependencies, blast-radius, portfolio, scorecard,
-  check-deploy, explain). `_add_decision_store_args(parser)` adds
+- `cli.py` — `python -m nthlayer_workers.observe` (11 commands: collect,
+  drift, verify, discover, dependencies, blast-radius, portfolio, scorecard,
+  check-deploy, explain, verify-records). No console script: none of them
+  talks to core, and `REPLACED_BY` names the `serve` module or `gate` that
+  took over five of them. Those stay callable and say so on stderr
+  [opensrm-dhd5]. `_add_decision_store_args(parser)` adds
   `--decision-store` + `--no-legacy-store` flags to subcommands.
   `_write_decision_record(args, legacy, *, incident_id=None)`
   dual-writes content-addressed record when `--decision-store` set;
@@ -1294,8 +1298,21 @@ task. `slack_channel` step uses `backends["slack_dm"]` for
 
 ## `learn/` — LLM-powered retrospective + calibration + retention
 
-`cli.py` — `nthlayer-learn` CLI: `accuracy` / `list` /
-`retrospective`. Imports re-pointed to
+`cli.py` — `nthlayer-learn` CLI: `accuracy` / `list` / `retrospective` /
+`recommendations`. With `--core-url` the first three read core
+(`core_reads.py`), where `serve` writes; without it they read a SQLite file
+(`--db`) and say that `serve` does not write it. `recommendations --incident`
+always reads core. An incident is found by the id of the incident, its case,
+its snapshot, a breach in the snapshot or the retrospective
+(`find_retrospective`). Only `add_dependency` can come of a stored
+retrospective, since learn stores no SLO evaluations or classified root causes
+in one [opensrm-8e06]. Logs go to stderr (`cli_output.log_to_stderr`), so stdout
+holds only what the command prints. On a v2 manifest, `--apply-to` skips a
+recommendation for `spec.slos` or `spec.deployment`, which v2 does not have,
+and says what to do instead; it also skips a dependency common's v2 parser
+would not load, whether the plan holds it or the manifest already does. A plan
+made from core is named by the incident's snapshot, so its recommendation ids
+and PR branch are the same whichever id was asked for. Imports re-pointed to
 `nthlayer_common.verdicts.{serialise, sqlite_store, store}` (was
 `nthlayer_learn.*`; silently broken until opensrm-jmy.2 RM.7 fallout
 fix).
@@ -1503,8 +1520,12 @@ opensrm-jmy.6.
   - `has_open_case(client, ids, service)`: whether core holds an
     unresolved case, for the service respond files the incident under
     (`incident_service`), whose `underlying_verdict` is in the chain
-    (respond anchors a case on a trigger). A failed read, or a full page of that
-    service's open cases, is "cannot tell".
+    (respond anchors a case on a trigger). It asks for `state=open`, every
+    unresolved case in one read (core 5.8.0), then for `pending` and
+    `leased`, because an older core answers `open` with an empty list. On
+    such a core a case that changes hands between the two reads can still be
+    missed (opensrm-si0p1). A failed read, an answer that is no list, or a
+    full page (1000) of that service's open cases, is "cannot tell".
   - `retrospective_closure(...)` decides: `max_age` once the snapshot
     is `--retrospective-max-age-hours` old (default 24), whatever the
     incident's state; `quiet` once no open case anchors on the chain
@@ -1593,6 +1614,7 @@ tests/
                                  # major (EXPECTED_MAJORS)
   observe/
     test_observe_worker.py       # All three modules + helpers
+    test_cli_notes.py            # opensrm-dhd5: what replaced each command
     test_gate_adapter.py
     test_slo_collector.py
     test_store.py
@@ -1643,6 +1665,9 @@ tests/
                                  # LearnRetrospectiveModule
     test_outcome_absent_key.py   # opensrm-eel4: real measure verdicts
                                  # (no outcome key) through learn
+    test_cli_core.py             # opensrm-8e06: the learn commands over a
+                                 #   real HTTP fake of core (http_core.py)
+    test_add_dependency_v2.py    # opensrm-tct0: what --apply-to writes to v2
     test_recommendations.py      # 22 tests, opensrm-jmy.2
     test_retrospective_financial.py  # 10 tests, opensrm-jmy.1
 ```
