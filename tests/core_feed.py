@@ -114,7 +114,10 @@ class FeedCore:
         if path in ("/verdicts", "/assessments"):
             found = (self._list("verdict", "type", params) if path == "/verdicts"
                      else self._list("assessment", "kind", params))
-            if any(record["id"] in self.unsendable for record in found):
+            # A test may put something else than records in _list's place.
+            if isinstance(found, list) and any(
+                    isinstance(record, dict) and record.get("id") in self.unsendable
+                    for record in found):
                 return httpx.Response(500, text="Internal Server Error")
             return httpx.Response(200, json=found)
         if path == "/changes":
@@ -130,7 +133,8 @@ class FeedCore:
         if (stored := self.records.get(("assessment", record["id"]))) is not None:
             if stored == record:
                 return httpx.Response(200, json={"id": record["id"], "duplicate": True})
-            return httpx.Response(409, json={"error": "conflict"})
+            # nthlayer-core server.py _conflict_response.
+            return httpx.Response(409, json={"error": "duplicate", "detail": {"id": record["id"]}})
         self._store("assessment", record)
         return httpx.Response(201, json={"id": record["id"]})
 

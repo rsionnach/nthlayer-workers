@@ -80,7 +80,7 @@ class CorrelateSessionModule:
             gap_seconds=self.gap_seconds,
             max_duration_seconds=self.max_duration_seconds,
         )
-        self._feed = ChangeFeed(self.client, _EVENT_TYPES)
+        self._feed = ChangeFeed(self.client, _EVENT_TYPES, module=self.name)
         # time.monotonic() since when core has refused the oldest unsent snapshot.
         self._refused_since: float | None = None
         # Snapshots core has not taken yet, oldest first.
