@@ -665,8 +665,9 @@ via `asyncio.to_thread` + `asyncio.wait_for(timeout+5s)`,
 `EvaluationResult(dimensions, confidence=0.0)` Pydantic models for
 Instructor. `_compute_cost`: `_MODEL_PRICING` lookup dict, with or
 without the `anthropic/` prefix, None when the price is not known (an
-unlisted model, or a Haiku 5.5 prompt over 100,000 tokens). Models that
-name no version come from `nthlayer_common.llm` [opensrm-s6f4m].
+unlisted model, or a Haiku 5.5 prompt over 100,000 tokens). The
+default model is `nthlayer_common.llm.DEFAULT_MODEL`; the tier models are
+in `measure/config.py` [opensrm-s6f4m].
 `_to_quality_score`: empty reasoning
 strings excluded from `QualityScore.reasoning` dict. Prompt path:
 `PROMPTS_DIR / "evaluator.yaml"` (`nthlayer_workers/data.py`).

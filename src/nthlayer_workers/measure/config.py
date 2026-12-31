@@ -72,7 +72,8 @@ class TieringConfig:
     enabled: bool = False
     default_tier: str = "standard"
     auto_approve_score: float = 1.0
-    # A new model must take a forced tool (nthlayer-common's
+    # NTHLAYER_MODEL does not change a tier, which is chosen for its price and
+    # strength. A new model must take a forced tool (nthlayer-common's
     # docs/llm-interface.md, "The default model") and needs a price in
     # pipeline/evaluator.py.
     models: dict[str, str] = field(default_factory=lambda: {
@@ -171,6 +172,7 @@ def load_config(path: Path) -> MeasureConfig:
         return cls(**section)
 
     evaluator = _section("evaluator", EvaluatorConfig)
+    evaluator.model = evaluator.model or DEFAULT_MODEL
     store = _section("store", StoreConfig)
     detection = _section("detection", DetectionConfig)
     dimensions = raw.get("dimensions", ["correctness", "completeness", "safety"])

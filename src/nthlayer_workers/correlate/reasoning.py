@@ -55,7 +55,7 @@ async def reason_about_correlations(
       - overall_confidence: float
 
     ``timeout`` is in seconds; None means NTHLAYER_LLM_TIMEOUT, 60 by default.
-    The default model thinks before it answers, and that counts.
+    The default model thinks before it answers, and that time counts against it.
 
     Falls back to _degraded_reasoning() on any failure.
     """

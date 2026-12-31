@@ -69,7 +69,9 @@ _MODEL_PRICING: dict[str, tuple[float, float]] = {
     "claude-opus-5": (5.0, 25.0),
 }
 
-# The longest prompt, in tokens, the price above holds for.
+# The longest prompt, in tokens, the price above holds for. Haiku costs five
+# times as much past it, but a retried call reports the tokens of all its
+# attempts together, so a larger count does not say which price applied.
 _PRICED_PROMPT_LIMIT = {"claude-haiku-5-5": 100_000}
 
 
@@ -77,7 +79,8 @@ def _compute_cost(model: str, input_tokens: int, output_tokens: int) -> float | 
     """Cost in USD from token counts, or None when the price is not known."""
     name = model.removeprefix("anthropic/")
     pricing = _MODEL_PRICING.get(name)
-    if pricing is None or input_tokens > _PRICED_PROMPT_LIMIT.get(name, input_tokens):
+    limit = _PRICED_PROMPT_LIMIT.get(name)
+    if pricing is None or (limit is not None and input_tokens > limit):
         return None
     input_price, output_price = pricing
     return (input_tokens * input_price + output_tokens * output_price) / 1_000_000

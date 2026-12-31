@@ -48,8 +48,10 @@ def file(name, text):
 print(json.dumps({
     "correlate": correlate.load_config().model_name,
     "correlate, file without a model": correlate.load_config(str(file("c.yaml", "store: {path: x.db}"))).model_name,
+    "correlate, file with an empty model": correlate.load_config(str(file("ce.yaml", "model: {model: }"))).model_name,
     "measure": measure.MeasureConfig().evaluator.model,
     "measure, file without a model": measure.load_config(file("m.yaml", "evaluator: {max_tokens: 10}")).evaluator.model,
+    "measure, file with an empty model": measure.load_config(file("me.yaml", "evaluator: {model: }")).evaluator.model,
     "measure, file with one tier": measure.load_config(file("t.yaml", "tiering: {models: {standard: a/b}}")).tiering.models,
     "respond": respond.RespondConfig().model,
     "respond, file without a model": respond.load_config(str(file("r.yaml", "agents: {max_tokens: 10}"))).model,
@@ -80,7 +82,7 @@ def test_every_module_uses_the_shared_default(env_model, expected, tmp_path):
     # A tier is chosen for its cost and strength, so NTHLAYER_MODEL does not move one.
     tiers = defaults.pop("measure, file with one tier")
     assert tiers == {"standard": "a/b", "deep": BUILT_IN_MODEL, "critical": "anthropic/claude-opus-5"}
-    assert len(defaults) == 7
+    assert len(defaults) == 9
     assert defaults == dict.fromkeys(defaults, expected)
 
 
@@ -187,9 +189,12 @@ def test_every_respond_agent_asks_the_configured_model(tmp_path, monkeypatch):
         assert {(a._model, a._max_tokens) for a in agents.values()} == {("p/chosen", 77)}
 
 
-@pytest.mark.parametrize("parser", [correlate_cli._build_parser(), respond_cli.build_parser()], ids=["correlate", "respond"])
-def test_the_help_names_the_current_default(parser):
+@pytest.mark.parametrize(
+    ("parser", "command_name"),
+    [(correlate_cli._build_parser(), "correlate"), (respond_cli.build_parser(), "respond")],
+    ids=["correlate", "respond"],
+)
+def test_the_help_names_the_current_default(parser, command_name):
     commands = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction)).choices
-    command = commands.get("correlate") or commands["respond"]
-    model = next(a for a in command._actions if a.dest == "model")
+    model = next(a for a in commands[command_name]._actions if a.dest == "model")
     assert f"'{BUILT_IN_MODEL}'" in model.help

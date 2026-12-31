@@ -98,7 +98,7 @@ class TestComputeCost:
     def test_another_provider_has_its_own_price(self):
         assert _compute_cost("openrouter/claude-sonnet-5", 1000, 500) is None
 
-    def test_haiku_costs_more_for_a_long_prompt(self):
+    def test_a_long_haiku_prompt_has_no_known_cost(self):
         assert _compute_cost("claude-haiku-5-5", 100_000, 0) == pytest.approx(0.01)
         assert _compute_cost("claude-haiku-5-5", 100_001, 0) is None
         assert _compute_cost("anthropic/claude-haiku-5-5", 100_001, 0) is None

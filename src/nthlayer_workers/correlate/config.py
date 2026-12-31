@@ -72,7 +72,7 @@ def load_config(path: str | None = None) -> SitRepConfig:
 
     model = data.get("model", {})
     if "model" in model:
-        kwargs["model_name"] = model["model"]
+        kwargs["model_name"] = model["model"] or DEFAULT_MODEL
     if "max_tokens" in model:
         kwargs["model_max_tokens"] = model["max_tokens"]
 

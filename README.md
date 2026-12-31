@@ -128,13 +128,20 @@ workers:
     expiry_threshold_days: 7
 ```
 
-The model is `NTHLAYER_MODEL`, by default the one nthlayer-common names
-(`nthlayer_common.BUILT_IN_MODEL`, now `anthropic/claude-sonnet-5`). A `model`
-in a `respond`, `measure` or `correlate` config file wins over it. measure's
-tiered evaluation, off by default, names a model per tier: Haiku 5.5
-(`standard`), the built-in default (`deep`) and Opus 5 (`critical`), changed
-under `tiering.models`. `NTHLAYER_LLM_TIMEOUT` (seconds, default 60) limits
-correlate's reasoning calls.
+`nthlayer-workers serve` asks the model in `NTHLAYER_MODEL`, by default the one
+nthlayer-common names (`nthlayer_common.BUILT_IN_MODEL`, now
+`anthropic/claude-sonnet-5`). `nthlayer.yaml` has no key for it. The commands
+run by hand start from the same default, and each can name another:
+
+| Command (`python -m ...`) | File, given with `--config` | Key |
+|---|---|---|
+| `nthlayer_workers.respond` | `respond.yaml` | `agents.model` |
+| `nthlayer_workers.measure` | `measure.yaml` | `evaluator.model` |
+| `nthlayer_workers.correlate.cli serve` and `replay` | no default | `model.model` |
+
+`respond respond --model` wins over the file. `correlate correlate` reads no
+file, only `--model`. `NTHLAYER_LLM_TIMEOUT` (seconds, default 60) limits
+correlate's reasoning call.
 
 ## Container image
 
