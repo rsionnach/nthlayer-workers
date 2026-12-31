@@ -22,6 +22,7 @@ from nthlayer_workers.respond.config import RespondConfig
 from nthlayer_workers.respond.context_store import SQLiteContextStore
 from nthlayer_workers.respond.coordinator import HANDOVER_PENDING
 from nthlayer_workers.respond.types import AgentRole, IncidentContext, IncidentState
+from nthlayer_workers.respond.verdict_submission import Submission
 from nthlayer_workers.respond.worker import CASE_PENDING, RespondModule
 from nthlayer_workers.respond.worker_helpers import open_from_breach
 from tests.respond.test_approval import _refused
@@ -330,9 +331,9 @@ async def test_a_handover_taken_in_part_goes_on_from_the_rest():
     agent = module._agents[COMMUNICATION]
     write = agent.hand_over
 
-    async def refused(_context, _reason):
-        return False
-    agent.hand_over = refused
+    async def not_taken(_context, _reason):
+        return Submission.FAILED
+    agent.hand_over = not_taken
     await module.process_cycle()
     assert _incident(module).metadata[HANDOVER_PENDING] == ["communication"]
     agent.hand_over = write

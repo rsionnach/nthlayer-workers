@@ -1014,7 +1014,8 @@ proposal.
 `metadata["handover_pending"]`, the answer it gave in the step, or else the
 degraded one it was cut off before writing (`AgentBase.hand_over`), since the
 Bench knows a failed agent only by its verdict. It stops at the first one core
-does not take, tries again next cycle, and puts that incident last. It runs
+cannot take, goes on past one core refuses, tries what is left again next cycle,
+and puts that incident last. It runs
 before `_create_pending_cases`, so a case without a breach verdict can anchor on
 it.
 `_settle_approvals` (opensrm-zcup) reads, for each AWAITING_APPROVAL

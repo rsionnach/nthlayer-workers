@@ -51,7 +51,7 @@ from nthlayer_workers.respond.types import (
     IncidentContext,
     IncidentState,
 )
-from nthlayer_workers.respond.verdict_submission import STEP_VERDICTS
+from nthlayer_workers.respond.verdict_submission import STEP_VERDICTS, Submission
 from nthlayer_workers.respond.worker_helpers import (
     open_from_breach,
     open_from_snapshot,
@@ -522,24 +522,28 @@ class RespondModule:
                 return
 
     async def _hand_over(self, context: IncidentContext) -> bool:
-        """Write the verdict each agent still pending owes. False at the first
-        that core did not take."""
+        """Write the verdict each agent still pending owes. False when one is
+        left: it stops at the first core could not take, and goes on past one
+        that core refuses, which says nothing of the next."""
         pending = context.metadata[HANDOVER_PENDING]
-        while pending:
-            role = pending[0]
+        for role in list(pending):
             try:
                 agent = self._ensure_agents()[AgentRole(role)]
-                stored = await agent.hand_over(context, str(context.error))
+                sent = await agent.hand_over(context, str(context.error))
             except Exception:  # noqa: BLE001 - the client can raise a transport error
                 logger.exception("respond_handover_failed", incident_id=context.id, role=role)
                 return False
-            if not stored:
+            if sent is Submission.FAILED:
                 return False
-            pending.pop(0)
+            if sent is Submission.REFUSED:
+                continue
+            pending.remove(role)
             logger.warning(
                 "respond_agent_handed_over",
                 incident_id=context.id, role=role, reason=context.error,
             )
+        if pending:
+            return False
         del context.metadata[HANDOVER_PENDING]
         context.metadata.pop(STEP_VERDICTS, None)
         return True

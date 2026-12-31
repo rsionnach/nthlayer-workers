@@ -359,6 +359,27 @@ async def test_a_kept_verdict_refused_later_fails_its_agent_alone(role):
     assert incident.metadata[HANDOVER_PENDING] == [role.value]
 
 
+async def test_an_agent_core_refuses_for_good_does_not_hold_back_the_other():
+    core = _DroppingCore()
+    for action in ("flag", "escalate"):
+        core.answers[("investigation", action)] = _refused(422, "verdict_invalid")
+    core.answers[("communication", "flag")] = _refused(503, "unavailable")
+    module = _worker(core, _answers("first"))
+    await module.process_cycle()
+    incident = _incident(module)
+    assert incident.metadata[HANDOVER_PENDING] == ["investigation", "communication"]
+    del core.answers[("communication", "flag")]
+    for _ in range(2):
+        await module.process_cycle()
+        assert core.held() == [("triage", "flag"), ("communication", "flag")]
+        assert incident.metadata[HANDOVER_PENDING] == ["investigation"]
+    core.answers = {}
+    await module.process_cycle()
+    assert core.held()[2:] == [("investigation", "escalate")]
+    assert HANDOVER_PENDING not in incident.metadata
+    assert STEP_VERDICTS not in incident.metadata
+
+
 async def test_a_step_with_one_verdict_refused_and_one_waiting_hands_over_both():
     core = _DroppingCore()
     for action in ("flag", "escalate"):

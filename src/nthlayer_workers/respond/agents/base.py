@@ -490,17 +490,16 @@ class AgentBase(ABC):
         log.warning("agent_summary_empty", role=role, incident=context.id)
         return "Agent response produced no summary — see raw output"
 
-    async def hand_over(self, context: IncidentContext, reason: str) -> bool:
+    async def hand_over(self, context: IncidentContext, reason: str) -> Submission:
         """Write the verdict this agent still owes for a step that was cut off:
-        its answer when it has given one, else a degraded one [opensrm-g8eaa].
-        False when core did not take it."""
+        its answer when it has given one, else a degraded one [opensrm-g8eaa]."""
         kept = self._kept_verdict(context)
         if kept is not None:
             sent = await self._send(context, kept)
             if sent is not Submission.REFUSED:
-                return sent.in_core
+                return sent
         _, sent = await self._degraded_verdict(context, reason)
-        return sent.in_core
+        return sent
 
     async def _degraded_verdict(
         self, context: IncidentContext, reason: str
