@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
 import time
+from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 
@@ -27,6 +29,7 @@ from nthlayer_workers.change_feed import (
     SHORT_LIST_SECONDS,
     SLO_STATUS,
     ChangeFeed,
+    RecordType,
 )
 from tests.core_feed import FeedCore, Refused
 
@@ -1674,6 +1677,137 @@ async def test_an_error_that_changes_is_logged_again(
         said += [(e["status_code"], e["error"]) for e in logs if e["event"] == event]
         answers.pop(0)
     assert said == [first, then]
+
+
+def _failure(status: int) -> APIResult:
+    """200 is a proxy's answer, 0 a connection that drops."""
+    return {200: APIResult(ok=True, status_code=200, data={"status": "ok"}),
+            0: APIResult(ok=False, status_code=0, error="ReadError('dropped')"),
+            }.get(status, APIResult(ok=False, status_code=status, error=f"http_{status}"))
+
+
+def _said(status: int) -> str:
+    return "200 not_a_list" if status == 200 else f"{status} {_failure(status).error}"
+
+
+class _LogRule:
+    """What a feed must log, from core's answers alone: a failure when it is not
+    the one said last, and the end of it, once. ``lists`` has, for each type, the
+    status its whole list and its short one fail with, None for a real answer;
+    ``feed`` is the same for the feed."""
+
+    def __init__(self, core: FeedCore, client: CoreAPIClient) -> None:
+        self.core, self.feed = core, None
+        self.lists: dict[RecordType, tuple[int | None, int | None]] = {}
+        self.list_error: dict[RecordType, str | None] = dict.fromkeys(TYPES)
+        self.feed_error: str | None = None
+        self.lists_due: list[tuple] = []
+        self._short_said: set[RecordType] = set()
+        self._asked: RecordType | None = None
+        client.get_verdicts = self._instead(QUALITY_BREACH, client.get_verdicts)
+        client.get_assessments = self._instead(SLO_STATUS, client.get_assessments)
+        one_row, rows = client.get_events, client.iter_events
+
+        async def get_events(**kwargs) -> APIResult:
+            if self.feed == 0:
+                raise httpx.ReadError("dropped")
+            return await one_row(**kwargs) if self.feed is None else _failure(self.feed)
+
+        async def iter_events(**kwargs):
+            if self.feed == 0:
+                raise httpx.ReadError("dropped")
+            if self.feed is not None:
+                raise CoreAPIError(_failure(self.feed))
+            async for row in rows(**kwargs):
+                yield row
+
+        client.get_events, client.iter_events = get_events, iter_events
+
+    def _instead(self, record_type: RecordType, ask):
+        async def answer(**kwargs) -> APIResult:
+            # The types take turns, so a second list of one is its short one.
+            short, self._asked = self._asked == record_type, record_type
+            status = self.lists[record_type][short]
+            (self._short if short else self._whole)(record_type, status)
+            return await ask(**kwargs) if status is None else _failure(status)
+        return answer
+
+    def _whole(self, record_type: RecordType, status: int | None) -> None:
+        error, last = None if status is None else _said(status), self.list_error[record_type]
+        if status != 500:
+            self._short_said.discard(record_type)
+        if error != last:
+            self.list_error[record_type] = error
+            self.lists_due.append(("feed_list_failed", str(record_type), error) if error
+                                  else ("feed_list_recovered", str(record_type), last))
+
+    def _short(self, record_type: RecordType, status: int | None) -> None:
+        if status is None and record_type not in self._short_said:
+            self._short_said.add(record_type)
+            self.lists_due.append(("feed_list_shortened", str(record_type), None))
+
+    def feed_due(self, after: int | None) -> list[tuple]:
+        """What the next read, from the row ``after``, must say of the feed."""
+        last = self.feed_error
+        if self.feed is not None:
+            self.feed_error = _said(self.feed)
+            return [] if self.feed_error == last else [
+                ("feed_not_served" if self.feed == 404 else "feed_read_failed", self.feed_error)]
+        if last is None or after is None or after > self.core.last_seq or (
+                sum(row["seq"] > after for row in self.core.rows) >= change_feed.MAX_ROWS_PER_READ):
+            return []  # nothing had failed, or it is not read to its end
+        self.feed_error = None
+        return [("feed_read_recovered", last)]
+
+
+async def test_each_failure_and_its_end_is_logged_once_whatever_else_happens(clock, monkeypatch):
+    """Reads in any order of failures, waits and new stores of core."""
+    monkeypatch.setattr(change_feed, "PAGE_LIMIT", 2)
+    monkeypatch.setattr(change_feed, "MAX_ROWS_PER_READ", 4)
+    while_failing: Counter[str] = Counter()  # what was logged while a list kept failing
+    for seed in range(80):
+        chance, core = random.Random(seed), FeedCore()
+        client = core.client()
+        rule, feed, after = _LogRule(core, client), ChangeFeed(client, TYPES, module="m"), None
+        lasting = chance.choice([0.05, 0.4])
+        for read in range(40):
+            if not read or chance.random() < lasting:
+                rule.lists = {t: (chance.choice([None, 200, 500, 500, 500, 503]),
+                                  chance.choice([None, 500, 503])) for t in TYPES}
+            if chance.random() < 0.3:
+                rule.feed = chance.choice([None, None, None, 0, 404, 500, 503])
+            for n in range(chance.choice([0, 0, 1, 5])):
+                core.verdict(f"v{read}.{n}", _ago(1))
+                if chance.random() < 0.3:  # pruned before it is read
+                    del core.records["verdict", f"v{read}.{n}"]
+                elif chance.random() < 0.2:  # only a list has it
+                    core.lose_row(f"v{read}.{n}")
+            if chance.random() < 0.05:
+                core.restore_backup(0)
+            clock.now += chance.choice([1, LIST_RETRY_SECONDS, PATIENCE_SECONDS,
+                                        SHORT_LIST_SECONDS, RESYNC_SECONDS,
+                                        MAX_LIST_SPAN_SECONDS])
+            rule.lists_due, feed_due = [], rule.feed_due(after)
+            failing = {t: e for t, e in rule.list_error.items() if e}
+            with capture_logs() as logs:
+                await _ids(feed)
+            after = feed.state()["after"]
+            said = [(e["event"], *([e["type"]] if "type" in e else []),
+                     f"{e['status_code']} {e['error']}" if "error" in e else e.get("was"))
+                    for e in logs]
+            where = f"seed {seed}, read {read}"
+            assert [s for s in said if s[0] in (
+                "feed_list_failed", "feed_list_recovered", "feed_list_shortened")] == (
+                    rule.lists_due), where
+            assert [s for s in said if s[0] in (
+                "feed_not_served", "feed_read_failed", "feed_read_recovered")] == feed_due, where
+            if any(rule.list_error[t] == e for t, e in failing.items()):
+                while_failing.update(_events_logged(logs))
+    assert set(while_failing) >= {
+        "feed_backlog", "feed_cursor_ahead", "feed_cursor_given_up", "feed_followed",
+        "feed_list_failed", "feed_list_recovered", "feed_list_shortened", "feed_not_served",
+        "feed_read_failed", "feed_read_recovered", "feed_resync_found_records",
+        "feed_rows_without_record"}
 
 
 async def test_a_proxys_page_is_not_an_empty_list(core, clock):

@@ -750,19 +750,23 @@ class TestTheLeaseClient:
 
     async def test_every_lease_request_goes_through_it_and_nothing_else_does(self):
         core, leases = _Core(), _Core()
-        module = _Module()
+        module, second = _Module(), _Module("second")
         runner = ModuleRunner(client=core, lease_client=leases, tick_interval=0.005,
                               heartbeat_interval=0.01, lease_times=QUICK)
         runner.register(module, interval_seconds=0.01, rebuild=_Module)
+        runner.register(second, interval_seconds=0.01, rebuild=lambda: _Module("second"))
+        names = {M, "workers:second"}
         task = asyncio.create_task(runner.run())
-        await _until(lambda: module.cycles > 0 and core.heartbeats > 0
-                     and ("renewed", M) in leases.lease_calls)
+        await _until(lambda: module.cycles > 0 and second.cycles > 0 and core.heartbeats > 0
+                     and {("renewed", name) for name in names} <= set(leases.lease_calls))
         runner.request_shutdown()
         await asyncio.wait_for(task, BOUND)
-        assert {what for what, _ in leases.lease_calls} == {"granted", "renewed", "released"}
+        assert set(leases.lease_calls) == {
+            (what, name) for what in ("granted", "renewed", "released") for name in names}
         assert core.lease_calls == []
         assert (leases.heartbeats, leases.state) == (0, {})
-        assert core.state["m"] == {"count": module.count}
+        assert core.state == {
+            "m": {"count": module.count}, "second": {"count": second.count}}
 
     @pytest.mark.parametrize("given", [False, True])
     async def test_a_runner_that_makes_its_own_client_makes_one_for_the_leases(
