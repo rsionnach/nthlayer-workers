@@ -84,9 +84,24 @@ class TestBuildPrompt:
 
 
 class TestComputeCost:
-    def test_known_model(self):
-        cost = _compute_cost("claude-sonnet-4-20250514", 1000, 500)
-        assert cost == pytest.approx(0.0105)
+    # Dollars per million tokens: https://platform.claude.com/docs/en/about-claude/pricing,
+    # read 2026-12-31.
+    @pytest.mark.parametrize(
+        ("model", "input_price", "output_price"),
+        [("claude-sonnet-5", 2.0, 10.0), ("claude-haiku-5-5", 0.10, 0.50), ("claude-opus-5", 5.0, 25.0)],
+    )
+    @pytest.mark.parametrize("prefix", ["", "anthropic/"])
+    def test_known_model(self, model, input_price, output_price, prefix):
+        assert _compute_cost(prefix + model, 1_000, 0) == pytest.approx(input_price / 1000)
+        assert _compute_cost(prefix + model, 0, 1_000) == pytest.approx(output_price / 1000)
+
+    def test_another_provider_has_its_own_price(self):
+        assert _compute_cost("openrouter/claude-sonnet-5", 1000, 500) is None
+
+    def test_haiku_costs_more_for_a_long_prompt(self):
+        assert _compute_cost("claude-haiku-5-5", 100_000, 0) == pytest.approx(0.01)
+        assert _compute_cost("claude-haiku-5-5", 100_001, 0) is None
+        assert _compute_cost("claude-sonnet-5", 100_001, 0) is not None
 
     def test_unknown_model(self):
         assert _compute_cost("unknown-model", 1000, 500) is None
@@ -160,7 +175,7 @@ class TestEvaluate:
         mock_spec.user_template = "{agent_name} {task_id} {output_type} {output_content} {dimensions_block}"
         mock_prompt.return_value = mock_spec
 
-        evaluator = ModelEvaluator(model="claude-sonnet-4-20250514")
+        evaluator = ModelEvaluator(model="anthropic/claude-sonnet-5")
         mock_call.return_value = StructuredCallResult(
             data=EvaluationResult(
                 dimensions={"x": DimensionScore(score=0.5)},
@@ -170,8 +185,7 @@ class TestEvaluate:
         )
 
         score = await evaluator.evaluate(sample_output, ["x"])
-        assert score.cost_usd is not None
-        assert score.cost_usd == pytest.approx(0.0105)
+        assert score.cost_usd == pytest.approx(0.007)
 
     @patch("nthlayer_workers.measure.pipeline.evaluator.load_prompt")
     @patch("nthlayer_workers.measure.pipeline.evaluator.structured_call_with_usage")
@@ -193,5 +207,5 @@ class TestEvaluate:
             usage=StructuredCallUsage(input_tokens=100, output_tokens=50),
         )
 
-        score = await evaluator.evaluate(sample_output, ["x"], model="anthropic/claude-haiku-4-20250414")
-        assert score.evaluator_model == "anthropic/claude-haiku-4-20250414"
+        score = await evaluator.evaluate(sample_output, ["x"], model="anthropic/claude-haiku-5-5")
+        assert score.evaluator_model == "anthropic/claude-haiku-5-5"

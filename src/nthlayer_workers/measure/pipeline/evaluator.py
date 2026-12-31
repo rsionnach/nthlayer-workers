@@ -61,18 +61,23 @@ class Evaluator(Protocol):
 # Cost computation
 # ---------------------------------------------------------------------------
 
-# Known model pricing per million tokens (input, output) in USD
+# Anthropic's prices per million tokens (input, output) in USD, read 2026-12-31:
+# https://platform.claude.com/docs/en/about-claude/pricing
 _MODEL_PRICING: dict[str, tuple[float, float]] = {
-    "claude-sonnet-4-20250514": (3.0, 15.0),
-    "claude-haiku-4-20250414": (0.80, 4.0),
-    "claude-opus-4-20250514": (15.0, 75.0),
+    "claude-sonnet-5": (2.0, 10.0),
+    "claude-haiku-5-5": (0.10, 0.50),
+    "claude-opus-5": (5.0, 25.0),
 }
+
+# The longest prompt, in tokens, the price above holds for.
+_PRICED_PROMPT_LIMIT = {"claude-haiku-5-5": 100_000}
 
 
 def _compute_cost(model: str, input_tokens: int, output_tokens: int) -> float | None:
-    """Compute cost in USD from token counts. Returns None for unknown models."""
-    pricing = _MODEL_PRICING.get(model)
-    if pricing is None:
+    """Cost in USD from token counts, or None when the price is not known."""
+    name = model.removeprefix("anthropic/")
+    pricing = _MODEL_PRICING.get(name)
+    if pricing is None or input_tokens > _PRICED_PROMPT_LIMIT.get(name, input_tokens):
         return None
     input_price, output_price = pricing
     return (input_tokens * input_price + output_tokens * output_price) / 1_000_000
