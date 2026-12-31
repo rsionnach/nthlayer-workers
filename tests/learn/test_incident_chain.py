@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 import structlog
+from nthlayer_common.api_client import APIResult
 
 from nthlayer_workers.learn.worker import (
     CLOSED_BY_MAX_AGE,
@@ -431,6 +432,17 @@ async def test_any_failed_case_read_cannot_rule_one_out(failing):
     assert len(asked) == failing
 
 
+async def test_a_failed_read_is_not_believed_whatever_it_carries():
+    core = FakeCore()
+
+    async def get_cases(**_filters):
+        return APIResult(ok=False, status_code=503, data=[])
+
+    core.get_cases = get_cases
+
+    assert await has_open_case(core, _ANCHORS, "fraud-detect") is None
+
+
 @pytest.mark.parametrize("body", [None, {}, {"error": "x"}, "[]"])
 async def test_an_answer_that_is_not_a_list_cannot_rule_one_out(body):
     core = FakeCore()
@@ -454,10 +466,13 @@ async def test_a_failed_case_read_cannot_rule_one_out():
     assert await has_open_case(core, _ANCHORS, "fraud-detect") is None
 
 
-async def test_a_full_page_of_open_cases_cannot_rule_one_out():
+@pytest.mark.parametrize("state", ["pending", "leased"])
+@pytest.mark.parametrize("knows_open", [True, False], ids=["core-5.8", "older-core"])
+async def test_a_full_page_of_open_cases_cannot_rule_one_out(state, knows_open):
     core = FakeCore()
+    core.knows_open = knows_open
     for n in range(100):
-        core.put_case(f"case-{n}", f"vrd-other-{n}", "pending")
+        core.put_case(f"case-{n}", f"vrd-other-{n}", state)
 
     assert await has_open_case(core, _ANCHORS, "fraud-detect") is None
 
