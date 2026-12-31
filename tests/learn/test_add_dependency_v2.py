@@ -1,0 +1,108 @@
+"""An add_dependency recommendation on a v2 manifest [opensrm-tct0].
+
+v2 names a dependency by entity ref under ``service:`` and has no ``type`` key
+(opensrm spec/v2/AUTHORING.md 7.5), so what is applied must load again with
+nthlayer-common's parser.
+"""
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+import pytest
+import yaml
+from nthlayer_common.manifest import load_manifest
+
+from nthlayer_workers.learn._apply import apply_recommendations
+from nthlayer_workers.learn.recommendations import (
+    OutcomeKind,
+    SpecRecommendation,
+    analyze_incident,
+    parse_plan_file,
+)
+
+# opensrm spec/v2/examples/minimal.yaml, under another name.
+V2 = """\
+apiVersion: opensrm.nthlayer.io/v2
+kind: ServiceManifest
+metadata:
+  name: payments-api
+spec:
+  owner:
+    group: "group:default/sre-payments"
+  service:
+    name: payments-api
+    type: api
+"""
+
+
+def _plan(*blast: str) -> SpecRecommendation:
+    return analyze_incident({"incident_custom": {
+        "trigger_service": "payments-api", "blast_radius": list(blast)}}, "INC-1")
+
+
+def _specs(tmp_path, *entries: str):
+    text = V2
+    if entries:
+        text += "  dependencies:\n" + "".join(f"    - {e}\n" for e in entries)
+    path = tmp_path / "payments-api.yaml"
+    path.write_text(text)
+    load_manifest(path)  # what an operator has loads before anything is applied
+    return path
+
+
+def _dependencies(path) -> list[str]:
+    return [d.name for d in load_manifest(path).dependencies]
+
+
+@pytest.mark.parametrize("existing", [(), ("service: component:default/auth",)], ids=["none", "one"])
+def test_an_applied_dependency_loads(tmp_path, existing):
+    path = _specs(tmp_path, *existing)
+    result = apply_recommendations(_plan("svc-new", "svc-other"), tmp_path)
+    assert result.exit_code == 0
+    assert _dependencies(path) == ["auth"] * len(existing) + ["svc-new", "svc-other"]
+    assert yaml.safe_load(path.read_text())["spec"]["dependencies"][-1] == {
+        "service": "component:default/svc-other"}
+
+
+@pytest.mark.parametrize("declared", [
+    "service: component:default/svc-new", "service: component:svc-new",
+    "service: component:shop/svc-new", "service: resource:default/svc-new",
+])
+def test_a_dependency_declared_in_any_form_is_not_added_again(tmp_path, declared):
+    path = _specs(tmp_path, "service: component:default/auth", declared)
+    before = path.read_text()
+    result = apply_recommendations(_plan("svc-new"), tmp_path)
+    assert [r.outcome for r in result.skipped] == [OutcomeKind.ALREADY_APPLIED]
+    assert path.read_text() == before
+
+
+def test_applying_twice_adds_it_once(tmp_path):
+    path = _specs(tmp_path)
+    apply_recommendations(_plan("svc-new"), tmp_path)
+    second = apply_recommendations(_plan("svc-new"), tmp_path)
+    assert (second.applied, second.exit_code) == ([], 0)
+    assert _dependencies(path) == ["svc-new"]
+
+
+def test_a_plan_saved_by_an_older_release_still_applies(tmp_path):
+    """Before this fix a plan held ``name`` and ``type``, which v2 refuses."""
+    plan = _plan("svc-new")
+    plan.recommendations[0].proposed_value = {"name": "svc-new", "type": "unknown"}
+    plan.generated_at = datetime(2026, 12, 1, tzinfo=UTC)
+    saved = tmp_path / "plan.yaml"
+    saved.write_text(plan.to_yaml())
+    specs = tmp_path / "specs"
+    specs.mkdir()
+    path = _specs(specs)
+    assert apply_recommendations(parse_plan_file(saved), specs).exit_code == 0
+    assert _dependencies(path) == ["svc-new"]
+
+
+def test_a_v1_manifest_gets_the_entry_it_got_before(tmp_path):
+    path = tmp_path / "payments-api.yaml"
+    path.write_text("apiVersion: srm/v1\nkind: ServiceReliabilityManifest\n"
+                    "metadata:\n  name: payments-api\nspec: {}\n")
+    for _ in range(2):
+        assert apply_recommendations(_plan("svc-new"), tmp_path).exit_code == 0
+    assert yaml.safe_load(path.read_text())["spec"]["dependencies"] == [
+        {"name": "svc-new", "type": "unknown"}]

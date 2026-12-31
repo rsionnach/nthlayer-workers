@@ -23,6 +23,7 @@ from nthlayer_workers.learn._yaml import (
     LIST_APPEND_SIGIL,
     apply_at_path,
     classify_outcome,
+    for_manifest,
     get_yaml_round_trip,
     resolve_path,
 )
@@ -170,6 +171,7 @@ def apply_recommendations(
         if manifest_path not in doc_cache:
             doc_cache[manifest_path] = yaml.load(manifest_path.read_text())
         doc = doc_cache[manifest_path]
+        rec = for_manifest(doc, rec)
 
         # Classify. The ``[+]`` sigil on rec.field is part of the
         # recommendation semantics (list-append); it is not part of the

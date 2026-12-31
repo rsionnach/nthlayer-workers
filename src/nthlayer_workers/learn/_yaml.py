@@ -6,6 +6,7 @@ helpers — no I/O — to enable focused unit-test coverage.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 from ruamel.yaml import YAML
@@ -268,19 +269,44 @@ def _normalize_for_compare(value: Any) -> Any:
     return normalize_scalar(value)
 
 
+def _entry_name(item: Any) -> Any:
+    """The name of a keyed list entry: its ``name``, or the name in the entity
+    ref a v2 dependency has under ``service`` (``kind:namespace/name`` or
+    ``kind:name``). None when it has neither."""
+    if not isinstance(item, dict):
+        return None
+    if "name" in item:
+        return item["name"]
+    ref = item.get("service")
+    if not isinstance(ref, str):
+        return None
+    return ref.split(":", 1)[-1].rsplit("/", 1)[-1].strip()
+
+
 def _list_contains_proposed(manifest_list: list, proposed: Any) -> bool:
     """Membership check for the ``[+]`` append-rec already_applied branch.
 
-    If ``proposed`` is a dict carrying a ``"name"`` key, match any item
-    in ``manifest_list`` that is also a dict with the same ``"name"``
-    value — this is the OpenSRM convention for keyed list entries (e.g.
-    Dependency objects). Otherwise fall back to deep ``==`` equality
-    against each item.
+    An entry with a name (``_entry_name``) matches any item with the same one,
+    whatever else either holds, and whatever kind or namespace a ref gives.
+    Otherwise fall back to deep ``==`` equality against each item.
     """
-    if isinstance(proposed, dict) and "name" in proposed:
-        proposed_name = proposed["name"]
-        for item in manifest_list:
-            if isinstance(item, dict) and item.get("name") == proposed_name:
-                return True
-        return False
+    name = _entry_name(proposed)
+    if name is not None:
+        return any(_entry_name(item) == name for item in manifest_list)
     return any(item == proposed for item in manifest_list)
+
+
+def for_manifest(doc: Any, rec: Recommendation) -> Recommendation:
+    """``rec`` with a dependency entry in the shape ``doc``'s format has: v2
+    takes ``service: <entity ref>``, v1 ``name`` and ``type``. A plan can hold
+    either, as one saved before 9.2 has the v1 shape. Any other recommendation,
+    and a file that names neither format, gets what the plan says."""
+    name = _entry_name(rec.proposed_value)
+    if rec.type != "add_dependency" or name is None or not isinstance(doc, dict):
+        return rec
+    api_version = doc.get("apiVersion")
+    if api_version == "opensrm.nthlayer.io/v2" and "service" not in rec.proposed_value:
+        return replace(rec, proposed_value={"service": f"component:default/{name}"})
+    if api_version == "srm/v1" and "name" not in rec.proposed_value:
+        return replace(rec, proposed_value={"name": name, "type": "unknown"})
+    return rec
