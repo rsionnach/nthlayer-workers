@@ -667,12 +667,13 @@ class LearnOutcomeModule:
 # The verdict type core gives the child it creates when an outcome is
 # resolved (POST /verdicts/{id}/outcome): id ``out-<id>``, parent_ids [<id>].
 _OUTCOME_RESOLUTION = "outcome_resolution"
-# What core is asked for, in turn, to find an open case. ``open`` (core 5.8.0)
-# is every case not resolved, in one read. A case whose lease is taken,
-# released or expires between a read of pending and one of leased can be in
-# neither [opensrm-si0p1]. An older core answers ``open`` with an empty list,
-# so the two states are read after it, as they were before.
-_OPEN_CASE_STATES = ("open", "pending", "leased")
+# The ``state`` filters core is asked for, in turn, to find an open case.
+# ``open`` (core 5.8.0) is every case not resolved, in one read. An older core
+# answers it with an empty list, which cannot be told from a true one, so
+# ``pending`` and ``leased`` are always read after it. On such a core one gap
+# stays: a case whose lease is released or expires between those two reads is
+# in neither [opensrm-si0p1].
+_OPEN_CASE_FILTERS = ("open", "pending", "leased")
 _CASE_PAGE_LIMIT = 100
 
 
@@ -799,9 +800,18 @@ async def has_open_case(
     Reading one service's cases keeps that page from filling with the rest
     of the fleet's.
     """
-    for state in _OPEN_CASE_STATES:
+    for state in _OPEN_CASE_FILTERS:
         result = await client.get_cases(state=state, service=service, limit=_CASE_PAGE_LIMIT)
-        if not result.ok or not isinstance(result.data, list):
+        if not result.ok:
+            return None
+        if not isinstance(result.data, list):
+            # The client logs a failed request; to it this one succeeded.
+            logger.warning(
+                "open_cases_unreadable",
+                service=service,
+                state=state,
+                status_code=result.status_code,
+            )
             return None
         for case in result.data:
             if isinstance(case, dict) and case.get("underlying_verdict") in anchor_ids:

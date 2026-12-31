@@ -128,11 +128,14 @@ There is nothing to do.
 
 ### 9.1.4: an open case is not missed
 
+**Upgrade core to 5.8.0 or later to get it.** These workers run with an older
+core too, but the first gap below stays.
+
 - **learn asks core for open cases in one read** (opensrm-si0p1). It read the
   pending cases and then the leased ones, so a case whose lease was released or
   expired between the two was in neither, and the incident's one retrospective
-  could be written while its case was open. It now asks for `state=open`, which
-  needs nthlayer-core 5.8.0. An older core has no such filter: learn then reads
-  the two states as before, and that gap stays.
-- **An answer about cases that is not a list** leaves the retrospective waiting.
-  Before, it counted as no open case.
+  could be written while its case was open. It now asks for `state=open` first.
+  When that finds nothing it still reads the two states, because an older core
+  answers `open` with an empty list.
+- **An answer about cases that is not a list** leaves the retrospective waiting,
+  and learn logs `open_cases_unreadable`. Before, it counted as no open case.
