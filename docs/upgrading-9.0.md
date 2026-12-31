@@ -115,10 +115,13 @@ There is nothing to do.
   and sends the same verdict again next cycle. Before, the verdict was dropped and
   the incident went on, so the Bench could wait for that agent for ever, or a
   proposal could wait for a decision nobody could see. While it waits respond logs
-  `step_waits_for_core`, which replaces `step_waits_for_stored_verdict`.
+  `step_waits_for_core`, which replaces `step_waits_for_stored_verdict`. There is
+  no limit to the wait.
 - **A verdict core refuses as invalid** (400, 413 or 422) becomes a degraded one,
   so a person takes over. If core refuses that too, the incident fails with
-  `verdict_refused: ...` and respond goes on trying to hand it over.
+  `verdict_refused: ...` and respond goes on trying to hand it over, for as long
+  as it keeps the incident. `respond_verdict_submit_failed` now logs core's
+  reason as `detail`.
 - **One snapshot that cannot be worked no longer stops the others**
   (opensrm-gvuvo). learn logs `retrospective_failed` for it, tries again each
   cycle, and gives it up at twice the maximum age.

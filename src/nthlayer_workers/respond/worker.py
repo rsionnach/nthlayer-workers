@@ -503,9 +503,9 @@ class RespondModule:
 
         An agent that fails writes a degraded verdict, by which the Bench names
         it and asks a person to take over. One cut off by the step timeout, or
-        by an error, wrote none, and the Bench would wait for it for ever. So
-        its degraded verdict is written here, from what the coordinator left in
-        ``metadata[HANDOVER_PENDING]``.
+        by an error, may have none in core, and the Bench would wait for it for
+        ever. So the verdict it owes is written here (``AgentBase.hand_over``),
+        from what the coordinator left in ``metadata[HANDOVER_PENDING]``.
 
         What core does not take is tried again next cycle, for as long as the
         incident is kept: a core that is slow or down may be what failed the
@@ -521,8 +521,8 @@ class RespondModule:
                 return
 
     async def _hand_over(self, context: IncidentContext) -> bool:
-        """Write the degraded verdict of each agent still pending. False at the
-        first that core did not take."""
+        """Write the verdict each agent still pending owes. False at the first
+        that core did not take."""
         pending = context.metadata[HANDOVER_PENDING]
         while pending:
             role = pending[0]

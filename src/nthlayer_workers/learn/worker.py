@@ -923,22 +923,26 @@ class LearnRetrospectiveModule:
                     if await self._write_up(now, snapshot, chain):
                         del self._pending[snapshot_id]
                     continue
-                error = None
+                # Never written from half a chain.
+                self._hold_or_give_up(now, snapshot_id, snapshot)
             except Exception as exc:  # noqa: BLE001
                 # Core stores a snapshot's data as it came, so one that cannot
                 # be worked must not stop those after it [opensrm-gvuvo].
-                error = exc
-            # Never written from half a chain. But not held forever
-            # either: at twice the maximum age it is given up.
-            created = _parse_timestamp(snapshot.get("created_at"))
-            max_age = timedelta(hours=self.max_age_hours)
-            if created is None or now - created >= 2 * max_age:
-                logger.error("retrospective_abandoned", snapshot_id=snapshot_id, exc_info=error)
-                del self._pending[snapshot_id]
-            elif error is not None:
-                logger.warning("retrospective_failed", snapshot_id=snapshot_id, exc_info=error)
-            else:
-                logger.warning("retrospective_chain_unreadable", snapshot_id=snapshot_id)
+                self._hold_or_give_up(now, snapshot_id, snapshot, error=exc)
+
+    def _hold_or_give_up(
+        self, now: datetime, snapshot_id: str, snapshot: dict, error: Exception | None = None
+    ) -> None:
+        """Leave a snapshot that could not be written up for the next cycle, but
+        not forever: at twice the maximum age it is given up."""
+        created = _parse_timestamp(snapshot.get("created_at"))
+        if created is None or now - created >= 2 * timedelta(hours=self.max_age_hours):
+            logger.error("retrospective_abandoned", snapshot_id=snapshot_id, exc_info=error)
+            del self._pending[snapshot_id]
+        elif error is not None:
+            logger.warning("retrospective_failed", snapshot_id=snapshot_id, exc_info=error)
+        else:
+            logger.warning("retrospective_chain_unreadable", snapshot_id=snapshot_id)
 
     async def _write_up(self, now: datetime, snapshot: dict, chain: IncidentChain) -> bool:
         """Write the snapshot's retrospective if its incident has run its

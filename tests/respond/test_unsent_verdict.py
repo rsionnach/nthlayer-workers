@@ -131,6 +131,8 @@ async def test_any_other_failure_than_a_refusal_is_waited_out(answer):
     assert core.held() == []
     (failed,) = [e for e in logs if e["event"] == "respond_verdict_submit_failed"]
     assert failed["verdict_id"] == core.sent[0][2]
+    assert failed["error"] == (
+        repr(answer) if isinstance(answer, Exception) else answer.error)
     (waits,) = [e for e in logs if e["event"] == "step_waits_for_core"]
     assert waits["incident"] == _incident(module).id
     core.answers = {}
@@ -306,6 +308,7 @@ async def test_an_agent_core_takes_nothing_from_is_handed_over_until_it_does(rol
     assert incident.error == (
         f"verdict_refused: core refused verdict {core.sent_ids(role, 'escalate')[0]}")
     assert incident.metadata[HANDOVER_PENDING] == [role.value]
+    assert UNSENT_VERDICTS not in incident.metadata
     core.answers = {}
     await module.process_cycle()
     assert core.held()[-1] == (role.value, "escalate")

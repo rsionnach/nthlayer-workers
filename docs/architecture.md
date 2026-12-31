@@ -956,7 +956,8 @@ inverts cutoff semantics). YAML key path `workers.respond.*`.
   approved_by or "human"}` — fixed 3-key shape on both `approve()`
   success and failure paths so downstream consumers pattern-match
   without defensive `in` checks.
-- `_run_parallel_step` uses `zip(roles, results, strict=True)` on the
+- `_run_parallel_step` runs up to two groups (see `verdict_submission.py`
+  below) and uses `zip(group, ended, strict=True)` on each
   `asyncio.gather` fan-in (opensrm-po23) — gather contractually
   preserves task order and count, so `strict=True` surfaces any
   future refactor that breaks the invariant loudly instead of
@@ -991,10 +992,12 @@ error_type="verdict_submit").inc()`. The caller adds to `verdict_chain` only
 what is `in_core`, so no `parent_ids` dangle.
 
 An incident never goes on from a verdict core does not hold [opensrm-nn18m].
-`AgentBase._require_in_core` keeps a `FAILED` one in
-`metadata["unsent_verdicts"]`, by role, and raises `VerdictNotStored`, a
-`StepMustWait`: the coordinator logs `step_waits_for_core` and leaves the
-incident where it is. Next cycle `execute` sends the kept verdict (`_resend`)
+`AgentBase._send` keeps a verdict in `metadata["unsent_verdicts"]`, by role, from
+before it is sent until core has taken or refused it. When core could not take it
+(`FAILED`), `_require_in_core` raises `VerdictNotStored`, a `StepMustWait`: the
+coordinator logs `step_waits_for_core` and leaves the incident where it is. So it
+does when the step timeout ends a wait for core rather than for an agent, as the
+client's retries on a core that never answers outlast the step. Next cycle `execute` sends the kept verdict (`_resend`)
 and goes on from the answer in it, without the model. In the parallel step the
 agents with a kept verdict run first, and the other one only once core has taken
 it. A `REFUSED` verdict is dropped and the agent writes its degraded one; if that
