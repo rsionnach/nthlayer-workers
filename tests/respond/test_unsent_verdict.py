@@ -179,7 +179,43 @@ async def test_a_degraded_verdict_core_did_not_take_is_sent_again(role):
     assert core.held().count((role.value, "escalate")) == 1
     assert incident.state in {IncidentState.ESCALATED, IncidentState.RESOLVED}
     assert _calls(module, role) == 1
+    assert len(core.sent_ids(role, "escalate")) == 3
     assert UNSENT_VERDICTS not in incident.metadata
+
+
+async def test_both_agents_of_a_step_keep_their_verdicts():
+    core = _DroppingCore()
+    for role in (INVESTIGATION, COMMUNICATION):
+        core.answers[(role.value, "flag")] = _refused(503, "unavailable")
+    module = _worker(core, _answers("first"))
+    for _ in range(2):
+        await module.process_cycle()
+    assert set(_incident(module).metadata[UNSENT_VERDICTS]) == {"investigation", "communication"}
+    del core.answers[("investigation", "flag")]
+    await module.process_cycle()
+    assert set(_incident(module).metadata[UNSENT_VERDICTS]) == {"communication"}
+    core.answers = {}
+    await module.process_cycle()
+    assert _incident(module).state == IncidentState.AWAITING_APPROVAL
+    assert len(core.verdicts) == 4
+    assert _calls(module, COMMUNICATION) == 1
+
+
+async def test_what_follows_an_answer_follows_a_kept_one_too():
+    answers = _answers("first")
+    answers[REMEDIATION]["autonomy_reduction"] = {
+        "recommended": True, "target_agent": "fraud-model", "reason": "drift"}
+    core = _DroppingCore()
+    core.answers[("remediation", "flag")] = _refused(503, "unavailable")
+    module = _worker(core, answers)
+    reported = []
+    module._agents[REMEDIATION]._autonomy_reduction_not_applied = (
+        lambda **said: reported.append((said["agent_name"], said["reason"])))
+    await module.process_cycle()
+    assert reported == []
+    core.answers = {}
+    await module.process_cycle()
+    assert reported == [("fraud-model", "drift")]
 
 
 @pytest.mark.parametrize("role", ROLES)
@@ -238,8 +274,7 @@ async def test_the_other_agent_of_a_step_ends_before_the_step_waits(role):
     answer = model.return_value
 
     async def slowly(*args, **kwargs):
-        for _ in range(20):
-            await asyncio.sleep(0)
+        await asyncio.sleep(0.05)
         return answer
     model.side_effect = slowly
     await module.process_cycle()

@@ -294,6 +294,8 @@ async def _record_approval_result(core, *, incident="INC-1", approval="vrd-appro
     await module._emit_approval_verdict(
         context, judgment_action=action, confidence=0.0, summary="s", reasoning="r",
         approval_id=approval, approved_by="operator-1", action="rollback", target=None)
+    if context.verdict_chain == list(chain):
+        return None
     *before, verdict_id = context.verdict_chain
     assert before == list(chain)
     return verdict_id
@@ -310,6 +312,16 @@ async def test_what_an_approval_led_to_is_recorded_once():
               await _record_approval_result(core, approval="vrd-approval-2"),
               await _record_approval_result(core, action="approve")]
     assert len({first, *others}) == 4
+
+
+@pytest.mark.parametrize("status", [422, 503])
+async def test_an_approval_result_core_does_not_hold_is_not_in_the_chain(status):
+    core = _SharedCore()
+
+    async def not_taken(_envelope):
+        return _refused(status, "x")
+    core.submit_verdict = not_taken
+    assert await _record_approval_result(core, chain=["vrd-triage", "vrd-rem-1"]) is None
 
 
 async def test_without_an_approval_the_remediation_verdict_sets_the_id():
