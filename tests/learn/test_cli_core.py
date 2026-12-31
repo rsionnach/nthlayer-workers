@@ -136,6 +136,15 @@ def test_list_filters(capsys, three, argv, expected):
     assert listed(capsys, three, *argv) == expected
 
 
+def test_json_is_the_verdicts_as_core_serves_them(capsys, three):
+    """The outcome in effect included, which core derives from a verdict's children."""
+    code, out, _ = run(capsys, "list", "--core-url", three.url, "--format", "json")
+    assert code == 0
+    served = [three.answer(f"/verdicts/{vid}", {})[1] for vid in ("new", "breach", "old")]
+    assert served[2]["outcome"]["status"] == "confirmed"
+    assert json.loads(out) == served
+
+
 def test_list_prints_one_line_a_verdict(capsys, three):
     code, out, _ = run(capsys, "list", "--core-url", three.url)
     assert code == 0
@@ -247,6 +256,19 @@ def test_later_pages_keep_to_the_window(capsys, core, monkeypatch):
     argv = ("accuracy", "--producer", "nthlayer-respond", "--core-url", core.url)
     assert "Total verdicts:    7\n" in run(capsys, *argv, "--window", "75m")[1]
     assert "Total verdicts:    10\n" in run(capsys, *argv)[1]
+
+
+@pytest.mark.parametrize("limit, requests", [(2, 1), (3, 1)])
+def test_no_more_is_read_than_the_limit_asks_for(capsys, core, monkeypatch, limit, requests):
+    """Core keeps verdicts for a year; and a full instant among the older ones,
+    which cannot be read past, is no reason to fail."""
+    monkeypatch.setattr(core_reads, "PAGE_LIMIT", 3)
+    for i in range(3):
+        verdict(core, f"new{i}", 10 + i)
+    for i in range(4):
+        verdict(core, f"old{i}", 60)
+    assert listed(capsys, core, "--limit", str(limit)) == ["new0", "new1", "new2"][:limit]
+    assert len(core.requests) == requests
 
 
 def test_a_page_of_outcomes_does_not_end_the_reading(capsys, core, monkeypatch):
