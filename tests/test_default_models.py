@@ -18,7 +18,7 @@ from nthlayer_common.verdicts import SQLiteVerdictStore, create
 
 import nthlayer_workers
 from nthlayer_workers.correlate import cli as correlate_cli
-from nthlayer_workers.correlate.config import SitRepConfig
+from nthlayer_workers.correlate.config import SitRepConfig, load_config
 from nthlayer_workers.correlate.snapshot.model import ModelInterface
 from nthlayer_workers.measure.cli import _build_evaluator
 from nthlayer_workers.measure.config import EvaluatorConfig, MeasureConfig, TieringConfig
@@ -171,6 +171,21 @@ def test_correlate_refuses_a_token_cap_no_model_takes(value, monkeypatch):
     code, command = _run_correlate(["--max-tokens", value], monkeypatch)
     assert code == 2
     command.assert_not_called()
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "many", "'77'", "1.5", "true", "''"])
+def test_correlate_s_file_refuses_a_token_cap_no_model_takes(value, tmp_path):
+    config = tmp_path / "correlate.yaml"
+    config.write_text(f"model: {{max_tokens: {value}}}")
+    with pytest.raises(ValueError):
+        load_config(str(config))
+
+
+@pytest.mark.parametrize(("value", "expected"), [("", 16_000), ("1", 1)], ids=["empty", "one"])
+def test_correlate_s_file_sets_the_token_cap(value, expected, tmp_path):
+    config = tmp_path / "correlate.yaml"
+    config.write_text(f"model: {{max_tokens: {value}}}")
+    assert load_config(str(config)).model_max_tokens == expected
 
 
 def test_correlate_takes_a_cap_of_one(monkeypatch):

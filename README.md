@@ -143,7 +143,8 @@ run by hand start from the same default, and each can name another:
 file, only `--model` and `--max-tokens` (default 16,000; lower it for a model
 with a small context window, or set `model.max_tokens` for `serve` and
 `replay`). `NTHLAYER_LLM_TIMEOUT` (seconds, default 60) limits
-correlate's reasoning call.
+each attempt at correlate's reasoning call, so one that is retried can take
+longer.
 
 ## Container image
 

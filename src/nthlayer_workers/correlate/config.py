@@ -78,8 +78,11 @@ def load_config(path: str | None = None) -> SitRepConfig:
     model = data.get("model", {})
     if "model" in model:
         kwargs["model_name"] = model["model"] or DEFAULT_MODEL
-    if "max_tokens" in model:
-        kwargs["model_max_tokens"] = model["max_tokens"]
+    max_tokens = model.get("max_tokens")
+    if max_tokens is not None:
+        if type(max_tokens) is not int or max_tokens < 1:  # a bool is an int
+            raise ValueError(f"model.max_tokens must be a whole number of at least 1, got {max_tokens!r}")
+        kwargs["model_max_tokens"] = max_tokens
 
     verdict = data.get("verdict", {}).get("store", {})
     if "path" in verdict:
