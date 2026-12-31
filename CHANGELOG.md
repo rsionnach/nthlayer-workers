@@ -6,6 +6,13 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [9.2.1](https://github.com/rsionnach/nthlayer-workers/compare/v9.2.0...v9.2.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* find an open case in one read of core [opensrm-si0p1] ([7eb682f](https://github.com/rsionnach/nthlayer-workers/commit/7eb682f98a857e83da0f366817aac58419763188))
+
 ## [9.2.0](https://github.com/rsionnach/nthlayer-workers/compare/v9.1.3...v9.2.0) (2026-12-31)
 
 
