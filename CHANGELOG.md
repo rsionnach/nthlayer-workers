@@ -6,6 +6,32 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [9.3.0](https://github.com/rsionnach/nthlayer-workers/compare/v9.2.1...v9.3.0) (2027-01-01)
+
+
+### Features
+
+* correlate correlate takes --max-tokens (opensrm-s6f4m) ([6bfa056](https://github.com/rsionnach/nthlayer-workers/commit/6bfa056df452a1a19c32a70ba69e6be46a7f41d9))
+* correlate correlate takes --max-tokens (opensrm-s6f4m) ([65fb94e](https://github.com/rsionnach/nthlayer-workers/commit/65fb94ef2b399f32342d97a4f787c86badc1c930))
+* correlate correlate takes --max-tokens (opensrm-s6f4m) ([9c73105](https://github.com/rsionnach/nthlayer-workers/commit/9c731058061dc328a8562c7b8e13b71e9ad9ad39))
+* correlate correlate takes --max-tokens (opensrm-s6f4m) ([6ee8009](https://github.com/rsionnach/nthlayer-workers/commit/6ee800942ca11fe02db138f4a1b019db8859ba14))
+
+
+### Bug Fixes
+
+* give correlate's model calls more time and room to answer (opensrm-s6f4m) ([6bfa056](https://github.com/rsionnach/nthlayer-workers/commit/6bfa056df452a1a19c32a70ba69e6be46a7f41d9))
+* give correlate's model calls more time and room to answer (opensrm-s6f4m) ([65fb94e](https://github.com/rsionnach/nthlayer-workers/commit/65fb94ef2b399f32342d97a4f787c86badc1c930))
+* give correlate's model calls more time and room to answer (opensrm-s6f4m) ([9c73105](https://github.com/rsionnach/nthlayer-workers/commit/9c731058061dc328a8562c7b8e13b71e9ad9ad39))
+* give correlate's model calls more time and room to answer (opensrm-s6f4m) ([6ee8009](https://github.com/rsionnach/nthlayer-workers/commit/6ee800942ca11fe02db138f4a1b019db8859ba14))
+* price the current models in measure's cost (opensrm-s6f4m) ([6bfa056](https://github.com/rsionnach/nthlayer-workers/commit/6bfa056df452a1a19c32a70ba69e6be46a7f41d9))
+* price the current models in measure's cost (opensrm-s6f4m) ([65fb94e](https://github.com/rsionnach/nthlayer-workers/commit/65fb94ef2b399f32342d97a4f787c86badc1c930))
+* price the current models in measure's cost (opensrm-s6f4m) ([9c73105](https://github.com/rsionnach/nthlayer-workers/commit/9c731058061dc328a8562c7b8e13b71e9ad9ad39))
+* price the current models in measure's cost (opensrm-s6f4m) ([6ee8009](https://github.com/rsionnach/nthlayer-workers/commit/6ee800942ca11fe02db138f4a1b019db8859ba14))
+* take the default model from nthlayer-common, the old one is retired (opensrm-s6f4m) ([6bfa056](https://github.com/rsionnach/nthlayer-workers/commit/6bfa056df452a1a19c32a70ba69e6be46a7f41d9))
+* take the default model from nthlayer-common, the old one is retired (opensrm-s6f4m) ([65fb94e](https://github.com/rsionnach/nthlayer-workers/commit/65fb94ef2b399f32342d97a4f787c86badc1c930))
+* take the default model from nthlayer-common, the old one is retired (opensrm-s6f4m) ([9c73105](https://github.com/rsionnach/nthlayer-workers/commit/9c731058061dc328a8562c7b8e13b71e9ad9ad39))
+* take the default model from nthlayer-common, the old one is retired (opensrm-s6f4m) ([6ee8009](https://github.com/rsionnach/nthlayer-workers/commit/6ee800942ca11fe02db138f4a1b019db8859ba14))
+
 ## [9.2.1](https://github.com/rsionnach/nthlayer-workers/compare/v9.2.0...v9.2.1) (2026-12-31)
 
 
