@@ -294,7 +294,10 @@ def test_a_fix_someone_pushed_is_not_overwritten(repo):
     assert repo.propose().returncode == 1
 
 
-BOT = ("-c", "user.name=x", "-c", f"user.email={proposer.EMAIL}")
+BOT = ("-c", f"user.name={proposer.AUTHOR}", "-c", f"user.email={proposer.EMAIL}")
+# The committer of what is done on GitHub's own pages.
+GITHUB = ("-c", "user.name=GitHub", "-c", "user.email=noreply@github.com")
+PERSON = ("-c", "user.name=x", "-c", "user.email=one@example.com")
 
 
 def _merge(repo: Repo, side: str, change=lambda: None, by: tuple[str, ...] = BOT) -> None:
@@ -391,13 +394,12 @@ def test_only_the_actions_bots_own_address_is_the_jobs(
     assert email in _refusal(repo, monkeypatch, pull_request)
 
 
-@pytest.mark.parametrize("pull_request, email", [
-    ("", proposer.EMAIL), ("7", proposer.EMAIL), ("7", "one@example.com"),
-    ("", "noreply@github.com"), ("7", "noreply@github.com")])  # merged on GitHub's pages
+@pytest.mark.parametrize("pull_request, by", [
+    ("", BOT), ("7", BOT), ("7", PERSON), ("", GITHUB), ("7", GITHUB)])
 @pytest.mark.parametrize("command", [
     "echo x > new.py", "echo x > old.py", "rm old.py", "mv old.py new.py", "chmod +x old.py",
     "ln -sf uv.lock old.py", "echo x > uv.lock", "mkdir 'a b' && echo x > 'a b/c.py'"])
-def test_any_change_made_in_a_merge_is_work(repo, monkeypatch, command, pull_request, email):
+def test_any_change_made_in_a_merge_is_work(repo, monkeypatch, command, pull_request, by):
     repo.commit("old\n" * 9, "one@example.com", name="old.py")
     repo.git("checkout", "-q", "--detach")
     repo.commit("x", proposer.EMAIL, name="bot.py")
@@ -406,7 +408,7 @@ def test_any_change_made_in_a_merge_is_work(repo, monkeypatch, command, pull_req
     repo.commit("more", "one@example.com", name="more.py")
     repo.git("checkout", "-q", "--detach", here)
     _merge(repo, "main", lambda: subprocess.run(command, shell=True, cwd=repo.clone, check=True),
-           by=("-c", "user.name=x", "-c", f"user.email={email}"))
+           by)
     assert _refusal(repo, monkeypatch, pull_request)
 
 
