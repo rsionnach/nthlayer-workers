@@ -1435,7 +1435,8 @@ opensrm-jmy.6.
   pass the expiry threshold: the lineage is re-read, a signal that
   arrived in between is recorded (late, at that age), and a verdict
   that still has none is expired, at most `--max-expiries-per-cycle`
-  (100) in a cycle. Each verdict examined costs one lineage read: a sweep
+  (100) in a cycle, and never more than the one page of 1000 a sweep
+  reads. Each verdict examined costs one lineage read: a sweep
   that made any logs `lineage_reads`, in `outcome_expiry_sweep` or
   `outcome_resolution_sweep`, to read beside the runner's
   `cycle_complete` and its `duration_ms`.

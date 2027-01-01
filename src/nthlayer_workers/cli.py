@@ -149,8 +149,9 @@ def build_parser() -> argparse.ArgumentParser:
                               help="Verdict expiry threshold in days (default: 7)")
     serve_parser.add_argument("--max-expiries-per-cycle", type=_at_least_one, default=100,
                               help="The most verdicts to expire in one learn outcome cycle, "
-                                   "each a write to core; the rest follow in the next. To "
-                                   "expire none, set --expiry-threshold-days 0 (default: 100)")
+                                   "each a write to core; the rest follow in the next. A cycle "
+                                   "reads at most 1000 verdicts for this, so a higher number "
+                                   "does no more. To expire none, set --expiry-threshold-days 0 (default: 100)")
     serve_parser.add_argument("--min-resolution-age-hours", type=int, default=1,
                               help="Minimum verdict age before resolution attempts in hours (default: 1)")
     serve_parser.add_argument("--respond-interval", type=int, default=30,

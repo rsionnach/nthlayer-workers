@@ -461,6 +461,18 @@ class TestExpiryCap:
         ]
 
 
+    async def test_a_cap_above_a_page_expires_what_the_page_holds(self, breach):
+        """A full page leaves its last instant to the next read, hence 999."""
+        verdicts = [_at(breach, f"vrd-{n:05d}", _T0 + timedelta(seconds=n)) for n in range(1100)]
+        core = _Core(verdicts)
+        module = _module(core, _Clock(_T0 + timedelta(days=8)), max_expiries_per_cycle=5000)
+
+        await module.process_cycle()
+        assert core.posted("expired") == [v["id"] for v in verdicts[:999]]
+        await module.process_cycle()
+        assert core.posted("expired") == [v["id"] for v in verdicts]
+
+
 class TestWhatASweepSaysItRead:
     """A sweep's time goes on its lineage reads, one request each: their count
     beside the runner's cycle_complete says why a cycle was slow [opensrm-sacr]."""
