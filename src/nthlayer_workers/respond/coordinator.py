@@ -383,7 +383,7 @@ class Coordinator:
                 self._context_store.save(context)
                 return context
             except TimeoutError as exc:
-                # With every agent's answer in, it was core that took too long.
+                # With every agent's answer in, it was core that took too long, or Slack.
                 answered = context.metadata.get(STEP_VERDICTS, {})
                 if all(role.value in answered for role in step_roles):
                     return self._wait_for_core(context, communication_before, exc)

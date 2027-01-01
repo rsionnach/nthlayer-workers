@@ -771,9 +771,11 @@ class AgentBase(ABC):
         except TimeoutError:
             log.warning("slack_notification_timed_out", role=self.role.value,
                         incident=context.id, verdict_id=verdict.id, seconds=SLACK_SEND_SECONDS)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            # No traceback: structlog prints its locals, and the webhook's URL, a
+            # secret, is one of them.
             log.warning("slack_notification_failed", role=self.role.value,
-                        incident=context.id, verdict_id=verdict.id, exc_info=True)
+                        incident=context.id, verdict_id=verdict.id, error=type(exc).__name__)
 
     # ------------------------------------------------------------------ #
     # Abstract judgment interface                                          #

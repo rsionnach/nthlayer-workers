@@ -219,7 +219,8 @@ async def test_a_message_that_cannot_be_built_does_not_stop_the_incident(webhook
     incident = _incident(module)
     assert failed == {
         "event": "slack_notification_failed", "log_level": "warning", "role": "triage",
-        "incident": incident.id, "verdict_id": incident.verdict_chain[0], "exc_info": True}
+        "incident": incident.id, "verdict_id": incident.verdict_chain[0],
+        "error": "ZeroDivisionError"}
     assert webhook.titles() == [REMEDIATION]
 
 
@@ -280,6 +281,26 @@ async def test_a_slack_that_hangs_holds_the_step_for_a_moment_only(webhook, monk
          "incident": _incident(module).id, "verdict_id": held[role], "seconds": 0.05}
         for role in ("triage", "remediation")]
     assert SECRET not in caplog.text + str(logs)
+
+
+@pytest.mark.parametrize("trouble, event", [
+    ("cannot be built", "slack_notification_failed"),
+    ("hangs", "slack_notification_timed_out"),
+    ("outlasts the step", "step_waits_for_core")])
+async def test_no_log_line_prints_the_webhook(webhook, monkeypatch, capsys, trouble, event):
+    """As serve prints them: a traceback would have the URL among its locals."""
+    module = _worker(_SharedCore(), _answers("first"))
+    webhook.hangs = True
+    if trouble == "cannot be built":
+        monkeypatch.setitem(base.NOTICES, "triage", lambda _verdict: 1 / 0)
+    if trouble == "outlasts the step":
+        module.config.step_timeout_seconds = 0.3
+    else:
+        monkeypatch.setattr(base, "SLACK_SEND_SECONDS", 0.05)
+    await module.process_cycle()
+    printed = "".join(capsys.readouterr())
+    assert event in printed
+    assert "/services/" not in printed  # a traceback cuts a long value short: not all of SECRET
 
 
 async def test_a_step_that_ends_during_the_send_does_not_repeat_it(webhook, monkeypatch):
