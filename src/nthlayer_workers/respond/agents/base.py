@@ -756,7 +756,9 @@ class AgentBase(ABC):
         builder = NOTICES.get(self.role.value)
         if builder is None or not os.environ.get("SLACK_WEBHOOK_URL"):
             return
-        told = context.metadata.setdefault(SLACK_TOLD, [])
+        told = context.metadata.get(SLACK_TOLD)
+        if not isinstance(told, list):  # none yet, or damaged in the saved state
+            told = context.metadata[SLACK_TOLD] = []
         if verdict.id in told:
             return
         # Before the send: the step timeout may end it, and the step then runs again.
@@ -771,6 +773,10 @@ class AgentBase(ABC):
         except TimeoutError:
             log.warning("slack_notification_timed_out", role=self.role.value,
                         incident=context.id, verdict_id=verdict.id, seconds=SLACK_SEND_SECONDS)
+        except asyncio.CancelledError:  # the step's time ran out, or the worker stops
+            log.warning("slack_notification_cut_off", role=self.role.value,
+                        incident=context.id, verdict_id=verdict.id)
+            raise
         except Exception as exc:  # noqa: BLE001
             # No traceback: structlog prints its locals, and the webhook's URL, a
             # secret, is one of them.

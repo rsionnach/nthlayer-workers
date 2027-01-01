@@ -175,6 +175,25 @@ async def test_an_answer_core_takes_late_is_told_then(webhook, role, told_before
     assert webhook.titles() == [TRIAGE, REMEDIATION]
 
 
+@pytest.mark.parametrize("marker", [None, "x", {}, 3, []])
+async def test_a_damaged_marker_costs_the_incident_nothing(webhook, marker):
+    core = _DroppingCore()
+    core.answers[("triage", "flag")] = _refused(503, "unavailable")
+    module = _worker(core, _answers("first"))
+    await module.process_cycle()
+    _incident(module).metadata[base.SLACK_TOLD] = marker
+    state = json.loads(json.dumps(await module.get_state()))
+    core.answers = {}
+    again = _worker(core, _answers("second"))
+    await again.restore_state(state)
+    await again.process_cycle()
+    incident = _incident(again)
+    assert incident.state == IncidentState.AWAITING_APPROVAL
+    assert webhook.titles() == [TRIAGE, REMEDIATION]
+    assert incident.metadata[base.SLACK_TOLD] == [
+        v["id"] for v in core.verdicts.values() if v["type"] in ("triage", "remediation")]
+
+
 async def test_a_worker_that_takes_over_repeats_no_message(webhook):
     """It starts without the first's state; what it answers, core holds from
     the first, which told Slack."""
@@ -286,7 +305,7 @@ async def test_a_slack_that_hangs_holds_the_step_for_a_moment_only(webhook, monk
 @pytest.mark.parametrize("trouble, event", [
     ("cannot be built", "slack_notification_failed"),
     ("hangs", "slack_notification_timed_out"),
-    ("outlasts the step", "step_waits_for_core")])
+    ("outlasts the step", "slack_notification_cut_off")])
 async def test_no_log_line_prints_the_webhook(webhook, monkeypatch, capsys, trouble, event):
     """As serve prints them: a traceback would have the URL among its locals."""
     module = _worker(_SharedCore(), _answers("first"))
@@ -309,8 +328,13 @@ async def test_a_step_that_ends_during_the_send_does_not_repeat_it(webhook, monk
     webhook.hangs = True
     module = _worker(_SharedCore(), _answers("first"))
     module.config.step_timeout_seconds = 0.3
-    await module.process_cycle()
-    assert _incident(module).state == IncidentState.TRIAGING
+    with capture_logs() as logs:
+        await module.process_cycle()
+    incident = _incident(module)
+    assert incident.state == IncidentState.TRIAGING
+    assert [e for e in logs if e["event"].startswith("slack_")] == [
+        {"event": "slack_notification_cut_off", "log_level": "warning", "role": "triage",
+         "incident": incident.id, "verdict_id": incident.verdict_chain[0]}]
     webhook.hangs = False
     state = json.loads(json.dumps(await module.get_state()))
     again = _worker(module.client, _answers("second"))

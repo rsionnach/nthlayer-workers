@@ -220,7 +220,8 @@ do not want them.
   and the Bench shows it.
 - A message is tried once, for 10 seconds at most, and never stops the incident.
   One that is not sent is logged: `Slack notification failed: HTTP 404`, or
-  `slack_notification_timed_out` or `slack_notification_failed` with the
+  `slack_notification_timed_out`, `slack_notification_cut_off` (the step's time
+  ran out, or the worker stopped) or `slack_notification_failed` with the
   `incident` and `verdict_id`. The webhook's URL is a secret and is not logged.
 - A worker killed between a message and its next save can send that message
   again, or leave out one it had not sent.
