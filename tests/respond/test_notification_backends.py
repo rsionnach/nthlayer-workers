@@ -180,7 +180,7 @@ class TestSlackBackend:
     @pytest.mark.parametrize("requires_ack", [True, False])
     @pytest.mark.parametrize("found", [
         {}, {"root_cause": None}, {"blast_radius": []}, {"root_cause": None, "blast_radius": []},
-        *({"severity": severity} for severity in (1, 2, 3, 4, 9)),
+        {"severity": 1}, {"severity": 2}, {"severity": 3}, {"severity": 4}, {"severity": 9},
     ])
     async def test_no_message_has_a_button(self, requires_ack, found):
         """No worker receives Slack's callbacks, so a button would do nothing
