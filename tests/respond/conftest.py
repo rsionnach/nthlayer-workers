@@ -8,6 +8,12 @@ from nthlayer_common.verdicts import MemoryStore
 from nthlayer_workers.respond.types import IncidentContext, IncidentState
 
 
+@pytest.fixture(autouse=True)
+def _no_real_slack(monkeypatch):
+    """A webhook in the developer's environment would get the tests' incidents."""
+    monkeypatch.delenv("SLACK_WEBHOOK_URL", raising=False)
+
+
 @pytest.fixture
 def verdict_store():
     return MemoryStore()

@@ -1031,6 +1031,13 @@ Rejected: going on and sending the verdict late. It would then stand after later
 ones in `verdict_chain`, whose last entry `_settle_approval` takes for the
 proposal.
 
+Slack is told of a triage or remediation verdict (`base.NOTICES`) when
+`SLACK_WEBHOOK_URL` is set [opensrm-c99de]: in `execute` or `_resend`, once core
+has answered `STORED`. `ALREADY_STORED` is another run's verdict, which that run
+told. The verdict's id goes into `metadata["slack_told"]` before the send, which
+`SLACK_SEND_SECONDS` (10) bounds: a step that times out during it runs again and
+must not repeat the message. No error of the send reaches the incident.
+
 `worker.py` — P3-E.1 implemented. `RespondModule(WorkerModule)`:
 `process_cycle()` = `_ingest_triggers` → `_drive_active_incidents` →
 `_hand_over_failed_incidents` → `_create_pending_cases` →

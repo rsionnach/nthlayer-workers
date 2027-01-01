@@ -205,3 +205,25 @@ There is nothing to do, unless you alert on one of these events.
 
 `--modules` lists the component names (`observe`, `correlate`, `learn`) too, in its
 help and when it refuses a name.
+
+## 9.6: respond tells Slack
+
+**If `SLACK_WEBHOOK_URL` is set for `serve`, messages start with this version**
+(opensrm-c99de). It was read before, but nothing was ever sent. Unset it if you
+do not want them.
+
+- `respond` posts two messages for an incident: one when triage has assessed it,
+  one when remediation has a proposal. Each is sent once core holds the verdict
+  it names, and stands alone: an incoming webhook cannot start a thread.
+- An agent that gives no answer posts nothing. Its incident waits for a person,
+  and the Bench shows it.
+- A message is tried once, for 10 seconds at most, and never stops the incident.
+  One that is not sent is logged: `Slack notification failed: HTTP 404`, or
+  `slack_notification_timed_out` with the `verdict_id`. The webhook's URL is a
+  secret and is not logged.
+- A worker killed between a message and its next save can send that message
+  again, or leave out one it had not sent.
+
+nthlayer-common 6.7.2 or later is needed, and pip installs it. With it, a core
+connection that breaks is logged as `connection_failed`, where the log had the
+exception (`ReadError`).

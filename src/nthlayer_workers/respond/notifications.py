@@ -1,23 +1,37 @@
 """Slack block builders for nthlayer-respond incident lifecycle verdicts."""
 from __future__ import annotations
 
+import html
 import logging
 import os
 
 logger = logging.getLogger(__name__)
 
+# Slack refuses a whole message when one section is over 3000 characters.
+_LINE_MAX = 300
+
+
+def first_sentence(text: str) -> str:
+    """Up to the first full stop that ends a word, so not the one in "0.12"."""
+    return " ".join(text.split()).partition(". ")[0].removesuffix(".")
+
+
+def _line(summary: str | None, otherwise: str) -> str:
+    """The summary's first sentence as Slack text. Escaped, as Slack asks: in a
+    model's words "<" would start a link or a mention."""
+    return html.escape((first_sentence(summary or "") or otherwise)[:_LINE_MAX], quote=False)
+
 
 def build_triage_blocks(verdict, context=None) -> tuple[list[dict], str]:
     """Build Slack blocks for incident triage notification."""
-    summary = verdict.subject.summary or ""
-    first_sentence = summary.split(".")[0] if summary else "Incident opened"
+    line = _line(verdict.subject.summary, "Incident opened")
     confidence = verdict.judgment.confidence
 
-    text = f"\U0001f6a8 {first_sentence}"
+    text = f"\U0001f6a8 {line}"
 
     blocks = [
         {"type": "section", "text": {"type": "mrkdwn", "text": "*\U0001f6a8 INCIDENT OPENED*"}},
-        {"type": "section", "text": {"type": "mrkdwn", "text": first_sentence}},
+        {"type": "section", "text": {"type": "mrkdwn", "text": line}},
         {"type": "context", "elements": [
             {"type": "mrkdwn", "text": f"nthlayer-respond \u00b7 confidence {confidence:.2f} \u00b7 {verdict.id}"},
         ]},
@@ -27,15 +41,14 @@ def build_triage_blocks(verdict, context=None) -> tuple[list[dict], str]:
 
 def build_remediation_blocks(verdict, context=None) -> tuple[list[dict], str]:
     """Build Slack blocks for remediation proposal."""
-    summary = verdict.subject.summary or "Remediation proposed"
-    first_sentence = summary.split(".")[0] if summary else "Remediation proposed"
+    line = _line(verdict.subject.summary, "Remediation proposed")
     confidence = verdict.judgment.confidence
 
-    text = f"\U0001f527 {first_sentence}"
+    text = f"\U0001f527 {line}"
 
     blocks = [
         {"type": "section", "text": {"type": "mrkdwn", "text": "*\U0001f527 REMEDIATION*"}},
-        {"type": "section", "text": {"type": "mrkdwn", "text": first_sentence}},
+        {"type": "section", "text": {"type": "mrkdwn", "text": line}},
         {"type": "context", "elements": [
             {"type": "mrkdwn", "text": f"nthlayer-respond \u00b7 confidence {confidence:.2f} \u00b7 {verdict.id}"},
         ]},
@@ -199,7 +212,7 @@ async def send_slack_notification(
     new_ts = await notifier.send(blocks, text, thread_ts=thread_ts)
 
     # Store thread_ts if we started a new thread
-    if new_ts and not thread_ts:
+    if new_ts and not thread_ts and verdict_store is not None:
         try:
             custom = getattr(verdict.metadata, "custom", None)
             if custom is not None:
