@@ -148,7 +148,7 @@ There is nothing to do.
   (opensrm-dhd5), on stderr. No command or exit code changed.
 - **Logs of both go to stderr**, so stdout holds only what the command prints.
 
-## 9.3: clearer logs
+## 9.4: clearer logs
 
 There is nothing to do, unless you alert on one of these events.
 
