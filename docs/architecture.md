@@ -1608,7 +1608,7 @@ src/nthlayer_workers/registry/
                      # Python — this file is policy only.
 ```
 
-## Tests (1873 passed, 1 skipped baseline)
+## Tests
 
 Test layout broadly mirrors `src/` per-module:
 

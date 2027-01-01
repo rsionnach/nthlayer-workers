@@ -1,7 +1,7 @@
 """The actions the workflows run, and what may change them [opensrm-j31lx].
 
-Copied from nthlayer-bench (opensrm-8js76), which has it from nthlayer-core
-(opensrm-sut3q). The lists of actions, jobs and permissions are this repo's.
+Copied from nthlayer-bench (opensrm-8js76). The lists of actions, jobs and
+permissions are this repo's.
 
 A tag or a branch can be moved to other code, and some of these jobs publish to
 PyPI or are given the release App's key. So an action from outside GitHub is

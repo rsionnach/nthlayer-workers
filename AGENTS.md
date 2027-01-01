@@ -22,7 +22,7 @@ exclusively via HTTP — never touches the SQLite store directly.
 ```bash
 uv sync --extra dev                    # set up .venv
 uv pip install -e .                    # editable install (one-shot)
-uv run pytest -q                       # full suite (1873 passed, 1 skipped)
+uv run pytest -q                       # full suite
 uv run pytest tests/test_<name>.py -v  # single file
 uv run pytest -k "<expr>" -v           # single test by name
 uv run ruff check src/ tests/          # lint
@@ -124,12 +124,15 @@ Ecosystem testing conventions: [../nthlayer/docs/testing.md](../nthlayer/docs/te
   fails rather than overwrite it for as long as it is open. It never moves
   the nthlayer-common floor (CLAUDE.md, "A declared dependency range must
   admit exactly the versions tested"). `scripts/propose_lock.py` is
-  nthlayer-bench's, byte for byte: change both [opensrm-5bnjc].
+  nthlayer-bench's, byte for byte, as in every consumer that has it: change
+  them all [opensrm-5bnjc].
 - **GitHub Actions:** an action from outside GitHub is pinned to a commit,
   with its version in a comment; GitHub's own `actions/*` stay on a major
   tag. Dependabot (`.github/dependabot.yml`) proposes updates on Mondays,
   and nothing merges them by itself. Before merging one, read the action's
   changes and check that its new commit is what the version's tag names
-  (`gh api repos/<owner>/<repo>/commits/<tag> --jq .sha`): no test can
-  [opensrm-j31lx]. `dependabot.yml` has no Python entry: Dependabot cannot
+  (`gh api repos/<owner>/<repo>/commits/<tag> --jq .sha`): no test can.
+  `tests/test_workflow_actions.py` holds the rest, and lists the steps and
+  permissions of each job that can write or is given a secret: a new one is
+  added there [opensrm-j31lx]. `dependabot.yml` has no Python entry: Dependabot cannot
   read a path source outside this repo.
