@@ -1608,7 +1608,7 @@ src/nthlayer_workers/registry/
                      # Python — this file is policy only.
 ```
 
-## Tests (1873 passed, 1 skipped baseline)
+## Tests
 
 Test layout broadly mirrors `src/` per-module:
 
@@ -1619,6 +1619,11 @@ tests/
   test_runner_tasks.py           # a task per module, heartbeat task [opensrm-xko6]
   test_change_feed.py            # ChangeFeed over a fake core 5.7.0 (core_feed.py)
   test_runner_shutdown.py        # SIGTERM drain / final-save bounds [opensrm-c07l]
+  test_workflow_actions.py       # opensrm-j31lx: outside actions pinned to a
+                                 # commit, no workflow merges, and the jobs
+                                 # that may write or read a secret
+  test_propose_lock.py           # opensrm-5bnjc: scripts/propose_lock.py over
+                                 # local git remotes, and lock-refresh.yml
   release-smoke/                 # Walks every module via pkgutil,
                                  # asserts every __all__ resolves;
                                  # pins the resolved nthlayer-common
@@ -1688,7 +1693,7 @@ tests/
 
 ## Runtime dependencies
 
-- `nthlayer-common>=0.1.8` (editable local, path
+- `nthlayer-common` (range in `pyproject.toml`; editable local, path
   `../nthlayer-common`) — shared utilities, verdict model, decision
   records, LLM wrapper, CoreAPIClient.
 - `httpx>=0.27` — HTTP client.
