@@ -6,6 +6,21 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [9.4.0](https://github.com/rsionnach/nthlayer-workers/compare/v9.3.0...v9.4.0) (2027-01-01)
+
+
+### Features
+
+* quieter lease requests that say why they failed (opensrm-ekl8) ([d4ce2a7](https://github.com/rsionnach/nthlayer-workers/commit/d4ce2a78f181e862e0402a200ce4af94054ccac4))
+* the change feed's log names the module, and says each failure and its end once (opensrm-ok7qm) ([ef8058a](https://github.com/rsionnach/nthlayer-workers/commit/ef8058ac297269beff0879ae8a96419c4f8058a7))
+
+
+### Bug Fixes
+
+* a dropped read of a stored verdict waits, and is not handed to a person (opensrm-t21p) ([0dc440c](https://github.com/rsionnach/nthlayer-workers/commit/0dc440ccba02fd9aad0cbdc20302ebca88f91d15))
+* a proxy's page is no longer read as an empty list (opensrm-ok7qm) ([7a900ae](https://github.com/rsionnach/nthlayer-workers/commit/7a900aea81aa41fe7b6872bcad5d25a0093853a0))
+* a snapshot core already holds is not logged as a failure, and --modules names the components (opensrm-oo4t) ([c86ed8b](https://github.com/rsionnach/nthlayer-workers/commit/c86ed8bc2faef8ab069019dbf22424d8ec7bd4bb))
+
 ## [9.3.0](https://github.com/rsionnach/nthlayer-workers/compare/v9.2.1...v9.3.0) (2027-01-01)
 
 
