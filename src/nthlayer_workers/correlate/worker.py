@@ -173,7 +173,7 @@ class CorrelateSessionModule:
             try:
                 result = await self.client.submit_assessment(
                     wrap_assessment(assessment, component="correlate"))
-            except Exception as exc:  # noqa: BLE001 - e.g. httpx.ReadError
+            except Exception as exc:  # noqa: BLE001 - e.g. httpx.DecodingError
                 result = APIResult(ok=False, status_code=0, error=repr(exc))
             domain = assessment["data"]["domain"]
             domain_name = f"{domain['service']}:{domain['environment']}"

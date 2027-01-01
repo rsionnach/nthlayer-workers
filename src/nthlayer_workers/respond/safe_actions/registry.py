@@ -205,18 +205,32 @@ class SafeActionRegistry:
         }
 
 
-def run_failure(result: dict) -> str | None:
-    """Why an executed action does not count as done, or None when it does.
+RUN_FAILED = "failed"
+RUN_UNVERIFIED = "unverified"
+
+
+def run_shortfall(result: dict) -> tuple[str, str] | None:
+    """What keeps an executed action from counting as done: ``RUN_FAILED`` or
+    ``RUN_UNVERIFIED``, and why ("" when a failed call gave no reason). None
+    when it is done.
 
     Done means the call succeeded AND its verify check passed (actuation
     decision rule 2, opensrm-7vt9): a call that returned 200 and changed
     nothing is the case the check exists for, and a handler with no check
     (``verified`` None) is not verified [opensrm-hhyd].
     """
-    detail = str(result.get("detail") or "")
     if result.get("success") is not True:
-        return f"Action failed: {detail}" if detail else "Action failed"
+        return RUN_FAILED, str(result.get("detail") or "")
     if result.get("verified") is not True:
-        why = str(result.get("verification_detail") or "no verify check result")
-        return f"Action ran, not verified: {why}"
+        return RUN_UNVERIFIED, str(result.get("verification_detail") or "no verify check result")
     return None
+
+
+def run_failure(result: dict) -> str | None:
+    """``run_shortfall`` in a sentence, for a record a person reads."""
+    shortfall = run_shortfall(result)
+    if shortfall is None:
+        return None
+    kind, why = shortfall
+    said = "Action failed" if kind == RUN_FAILED else "Action ran, not verified"
+    return f"{said}: {why}" if why else said

@@ -408,13 +408,12 @@ class TestRestoreRetryCadence:
 
 
 class TestRestoreTransportError:
-    """httpx errors CoreAPIClient._request does not catch: it handles only
-    ConnectError, ConnectTimeout, OSError and TimeoutException, and a reset
-    mid-response is httpx.ReadError / RemoteProtocolError, neither an OSError."""
+    """httpx errors CoreAPIClient._request does not catch: it answers for a
+    TransportError or an OSError, and these are neither."""
 
-    @pytest.mark.parametrize("error", [httpx.ReadError("reset"),
-                                       httpx.RemoteProtocolError("closed")],
-                             ids=["read-error", "protocol-error"])
+    @pytest.mark.parametrize("error", [httpx.DecodingError("damaged body"),
+                                       httpx.TooManyRedirects("20 redirects")],
+                             ids=["decoding-error", "too-many-redirects"])
     async def test_a_raised_fetch_defers_the_module(self, error):
         client = mock_client()
         client.get_component_state.side_effect = error
@@ -428,12 +427,12 @@ class TestRestoreTransportError:
         assert (event["status_code"], event["error"]) == (None, repr(error))
 
     async def test_a_raised_retry_does_not_stop_the_runner(self):
-        """Core flapping: the startup fetch fails, a retry is reset, the next
+        """Core flapping: the startup fetch fails, a retry raises, the next
         one answers. The module still restores and runs."""
         saved = {"cursor": "c-9", "component": "measure"}
         client = mock_client()
         client.get_component_state.side_effect = [
-            _UNREACHABLE, httpx.ReadError("reset"),
+            _UNREACHABLE, httpx.DecodingError("damaged body"),
             APIResult(ok=True, status_code=200, data=saved)]
         client.put_component_state.return_value = _STORED
         module = _Counting()

@@ -16,7 +16,7 @@ import httpx
 import pytest
 import structlog
 import yaml
-from nthlayer_common.api_client import CoreAPIClient
+from nthlayer_common.api_client import APIResult, CoreAPIClient
 from nthlayer_common.verdicts.core import create, resolve
 from nthlayer_common.verdicts.sqlite_store import SQLiteVerdictStore
 
@@ -637,8 +637,9 @@ def test_a_core_url_with_a_plan_file_is_refused(capsys, tmp_path):
 ])
 @pytest.mark.parametrize("answer, why", [
     ((401, {"error": "unauthorized"}), "unauthorized (status 401)"),
+    ((422, {"error": "invalid", "detail": {"message": "m"}}), "invalid (status 422)"),
     ((200, "not a record"), "unexpected answer"),
-], ids=["refused", "unreadable"])
+], ids=["refused", "invalid", "unreadable"])
 def test_a_core_that_does_not_answer_is_an_error(capsys, core, path, argv, what, answer, why):
     incident(core)
     core.answers[path] = answer
@@ -646,11 +647,17 @@ def test_a_core_that_does_not_answer_is_an_error(capsys, core, path, argv, what,
     assert (code, out, err) == (1, "", f"error: could not read {what} from core: {why} (core: {core.url})")
 
 
+def test_no_answer_and_no_account_of_it_is_an_error():
+    with pytest.raises(core_reads.CoreReadError, match="^could not read it from core: timeout$"):
+        core_reads._data(APIResult(ok=False, status_code=0, error="timeout"), "it", list)
+
+
 def test_a_core_that_is_not_there_is_an_error(capsys, monkeypatch):
     monkeypatch.setattr("nthlayer_common.api_client.CoreAPIClient", partial(CoreAPIClient, max_retries=0))
     url = "http://127.0.0.1:9"
     assert run(capsys, "list", "--core-url", url)[2] == (
-        f"error: could not read verdicts from core: connection_failed (core: {url})")
+        "error: could not read verdicts from core: connection_failed: All 1 attempts failed: "
+        f"ConnectError: All connection attempts failed (core: {url})")
 
 
 @pytest.mark.parametrize("argv", [
@@ -683,10 +690,9 @@ def test_an_address_only_the_client_refuses_is_an_error(capsys):
 
 
 @pytest.mark.parametrize("error", [
-    httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError, httpx.DecodingError,
-    httpx.TooManyRedirects])
-def test_a_connection_that_breaks_is_an_error(capsys, monkeypatch, error):
-    """The client retries a failed connection or a timeout, and lets these through."""
+    httpx.DecodingError, httpx.TooManyRedirects])
+def test_an_error_the_client_lets_through_is_an_error(capsys, monkeypatch, error):
+    """It answers for every other one (nthlayer-common 6.7.2 ``_request``)."""
     async def broken(*_args, **_kwargs):
         raise error("it broke")
 
@@ -713,7 +719,8 @@ def test_an_address_that_does_not_speak_http_is_an_error(capsys):
         server.shutdown(socket.SHUT_RDWR)
         thread.join()
     assert (code, out) == (1, "")
-    assert err.startswith(f"error: could not read core at {url}: ")
+    assert err.startswith("error: could not read verdicts from core: connection_failed: ")
+    assert "RemoteProtocolError" in err and err.endswith(f" (core: {url})")
 
 
 def test_a_token_core_could_never_accept_is_an_error(capsys, monkeypatch):

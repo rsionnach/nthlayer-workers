@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import os
 import re
 from abc import ABC, abstractmethod
 from typing import Any
@@ -21,6 +22,12 @@ from nthlayer_common.verdicts import create as verdict_create
 from nthlayer_workers.derived_ids import derived_id
 from nthlayer_workers.llm_provider import provider_for_model
 from nthlayer_workers.respond.context_store import result_from_dict
+from nthlayer_workers.respond.notifications import (
+    build_remediation_blocks,
+    build_triage_blocks,
+    first_sentence,
+    send_slack_notification,
+)
 from nthlayer_workers.respond.types import AgentRole, IncidentContext
 from nthlayer_workers.respond.verdict_submission import (
     STEP_VERDICTS,
@@ -33,6 +40,16 @@ from nthlayer_workers.respond.verdict_submission import (
 )
 
 log = structlog.get_logger(__name__)
+
+# The agents that tell Slack of their verdict, by role, and how it reads.
+NOTICES = {
+    "triage": build_triage_blocks,
+    "remediation": build_remediation_blocks,
+}
+# ``IncidentContext.metadata`` key: the verdicts Slack has been told of.
+SLACK_TOLD = "slack_told"
+# The send is part of the step, so it must stay short of ``step_timeout_seconds``.
+SLACK_SEND_SECONDS = 10.0
 
 
 class AgentBase(ABC):
@@ -449,9 +466,9 @@ class AgentBase(ABC):
             sev = getattr(result, "severity", None)
             blast = getattr(result, "blast_radius", None) or []
             team = getattr(result, "assigned_team", None)
-            first_sentence = reasoning.split(".")[0].strip() if reasoning else ""
-            if first_sentence:
-                return f"SEV-{sev}: {first_sentence}"
+            said = first_sentence(reasoning)
+            if said:
+                return f"SEV-{sev}: {said}"
             if sev is not None:
                 parts = [f"SEV-{sev}"]
                 if blast:
@@ -491,7 +508,7 @@ class AgentBase(ABC):
         # If we got here, the agent-specific fields were empty.
         # Use first sentence of reasoning as last resort from actual output.
         if reasoning:
-            return reasoning.split(".")[0].strip()[:90]
+            return first_sentence(reasoning)[:90]
 
         # Genuinely empty — mark as unparseable
         log.warning("agent_summary_empty", role=role, incident=context.id)
@@ -686,8 +703,7 @@ class AgentBase(ABC):
                 result = await self._stored_result(verdict.id)
             context = self._apply_result(context, result)
             self._write_decision_verdict(context, verdict, system, user, response)
-            # Slack notification (fail-open, opt-in via SLACK_WEBHOOK_URL)
-            await self._notify_slack(context)
+            await self._notify_slack(context, verdict, sent)
             context = await self._post_execute(context, result)
         except StepMustWait:
             raise
@@ -703,8 +719,8 @@ class AgentBase(ABC):
     async def _resend(self, context: IncidentContext, verdict: Verdict) -> IncidentContext:
         """Send again the answer kept for this step, and go on from it as
         ``execute`` does. Only a worker with a client keeps a verdict, and it
-        has no local store: the decision record and the Slack notification that
-        need one have no place here."""
+        has no local store: the decision record that needs one has no place
+        here."""
         try:
             sent = await self._send(context, verdict)
             self._require_in_core(verdict, sent)
@@ -715,6 +731,7 @@ class AgentBase(ABC):
             else:
                 result = result_from_dict(self.role, verdict.metadata.custom["result"])
             context = self._apply_result(context, result)
+            await self._notify_slack(context, verdict, sent)
             return await self._post_execute(context, result)
         except StepMustWait:
             raise
@@ -728,40 +745,43 @@ class AgentBase(ABC):
         """Hook called after a successful execute cycle. No-op by default."""
         return context
 
-    async def _notify_slack(self, context: IncidentContext) -> None:
-        """Send Slack notification for this agent's verdict. Fail-open."""
-        import os
-        if not os.environ.get("SLACK_WEBHOOK_URL"):
+    async def _notify_slack(
+        self, context: IncidentContext, verdict: Verdict, sent: Submission
+    ) -> None:
+        """Tell Slack of this agent's verdict, once, when SLACK_WEBHOOK_URL is
+        set and the agent is one that tells (``NOTICES``). Nothing that goes
+        wrong here stops the incident."""
+        if sent is not Submission.STORED:  # another run's verdict, and its to tell
             return
+        builder = NOTICES.get(self.role.value)
+        if builder is None or not os.environ.get("SLACK_WEBHOOK_URL"):
+            return
+        told = context.metadata.get(SLACK_TOLD)
+        if not isinstance(told, list):  # none yet, or damaged in the saved state
+            told = context.metadata[SLACK_TOLD] = []
+        if verdict.id in told:
+            return
+        # Before the send: the step timeout may end it, and the step then runs again.
+        told.append(verdict.id)
         try:
-            from nthlayer_workers.respond.notifications import (
-                build_remediation_blocks,
-                build_triage_blocks,
-                send_slack_notification,
-            )
-
-            role = self.role.value
-            builders = {
-                "triage": build_triage_blocks,
-                "remediation": build_remediation_blocks,
-            }
-            builder = builders.get(role)
-            if not builder or not context.verdict_chain:
-                return
-
-            # Get the most recent verdict (just emitted)
-            last_vid = context.verdict_chain[-1]
-            v = self._verdict_store.get(last_vid) if self._verdict_store else None
-            if not v:
-                return
-
-            await send_slack_notification(
-                v, builder,
-                verdict_store=self._verdict_store,
-                trigger_verdict_ids=context.trigger_verdict_ids,
-            )
-        except Exception:
-            log.warning("Slack notification failed", role=self.role.value, exc_info=True)
+            async with asyncio.timeout(SLACK_SEND_SECONDS):
+                await send_slack_notification(
+                    verdict, builder,
+                    verdict_store=self._verdict_store,
+                    trigger_verdict_ids=context.trigger_verdict_ids,
+                )
+        except TimeoutError:
+            log.warning("slack_notification_timed_out", role=self.role.value,
+                        incident=context.id, verdict_id=verdict.id, seconds=SLACK_SEND_SECONDS)
+        except asyncio.CancelledError:  # the step's time ran out, or the worker stops
+            log.warning("slack_notification_cut_off", role=self.role.value,
+                        incident=context.id, verdict_id=verdict.id)
+            raise
+        except Exception as exc:  # noqa: BLE001
+            # No traceback: structlog prints its locals, and the webhook's URL, a
+            # secret, is one of them.
+            log.warning("slack_notification_failed", role=self.role.value,
+                        incident=context.id, verdict_id=verdict.id, error=type(exc).__name__)
 
     # ------------------------------------------------------------------ #
     # Abstract judgment interface                                          #

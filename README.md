@@ -184,6 +184,8 @@ docker run --rm -e NTHLAYER_LLM_STUB=canned nthlayer-workers \
   period is enough (serve has no flag to change these). A second SIGTERM stops it at once without saving. One
   exception: a blocking call already running in a thread, such as an LLM
   request, finishes before the process exits.
+- Set `SLACK_WEBHOOK_URL` to have `respond` post each new incident and each
+  proposed action to Slack (see `docs/upgrading-9.0.md`, "9.6").
 - It runs as the non-root uid/gid 10001, the same as the `nthlayer-core`
   image.
 - No credentials are baked in. Pass `ANTHROPIC_API_KEY` (or the key for your

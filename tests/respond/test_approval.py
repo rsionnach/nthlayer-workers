@@ -596,8 +596,8 @@ async def test_an_unstamped_approval_beside_a_stamped_one_is_not_logged():
 
 
 def _raise_on_first_submit(core: _Core) -> None:
-    """The first verdict submission raises, as an httpx.ReadError escapes
-    CoreAPIClient._request (it catches connect errors and timeouts only)."""
+    """The first verdict submission raises, as an httpx.DecodingError escapes
+    CoreAPIClient._request (it answers for every transport error)."""
     import httpx
 
     original = core.submit_verdict
@@ -606,7 +606,7 @@ def _raise_on_first_submit(core: _Core) -> None:
     async def submit(envelope):
         if not raised:
             raised.append(True)
-            raise httpx.ReadError("connection reset")
+            raise httpx.DecodingError("damaged body")
         return await original(envelope)
 
     core.submit_verdict = submit  # type: ignore[method-assign]
@@ -632,7 +632,8 @@ async def test_a_raise_after_a_successful_run_never_reruns_it(cooldown_seconds):
     ({"success": True, "detail": "ok", "verified": None,
       "verification_detail": "No data for query: x"}, "ok; No data for query: x"),
     ({"success": True, "detail": "ok"}, "ok; no verify check result"),  # no check
-], ids=["check-failed", "no-data", "no-check"])
+    ({"success": True, "detail": None}, "no verify check result"),
+], ids=["check-failed", "no-data", "no-check", "no-detail"])
 async def test_a_run_that_is_not_verified_escalates(result, detail):
     """Success means verified [opensrm-7vt9, rule 2]: the call returned and
     the incident still goes back to an operator, with no confirmed outcome."""
@@ -986,13 +987,18 @@ async def test_stub_binding_is_not_an_execution():
     assert _outcome_children(core) == []
 
 
-@pytest.mark.parametrize("result", [
-    {"success": False, "detail": "argocd said no"},
-    {"success": "yes", "detail": "truthy is not success"},
-    {"detail": "no success key"},
-    RuntimeError("webhook host not allowlisted"),
+@pytest.mark.parametrize(("result", "detail"), [
+    ({"success": False, "detail": "argocd said no"}, "argocd said no"),
+    # What the check said of a call that failed changes nothing.
+    ({"success": False, "detail": "no", "verified": True, "verification_detail": "ok"}, "no"),
+    ({"success": False, "detail": "no", "verified": False, "verification_detail": "x"}, "no"),
+    ({"success": "yes", "detail": "truthy is not success"}, "truthy is not success"),
+    ({"detail": "no success key"}, "no success key"),
+    ({"success": False, "detail": None}, ""),
+    ({"success": False}, ""),
+    (RuntimeError("webhook host not allowlisted"), "RuntimeError: webhook host not allowlisted"),
 ])
-async def test_failed_run_escalates_and_leaves_the_outcome_pending(result):
+async def test_failed_run_escalates_and_leaves_the_outcome_pending(result, detail):
     core = _Core()
     module, handler = _module(core, handler_result=result)
     context = _waiting(core, module)
@@ -1001,6 +1007,9 @@ async def test_failed_run_escalates_and_leaves_the_outcome_pending(result):
     assert handler.calls == [TARGET]
     assert context.state == IncidentState.ESCALATED
     assert context.metadata[APPROVAL_DECISION]["reason"] == "execution_failed"
+    assert context.metadata[APPROVAL_DECISION]["detail"] == detail
+    execution = context.metadata[APPROVAL_EXECUTION]
+    assert (execution["state"], execution["detail"]) == ("failed", detail)
     assert _outcome_children(core) == []
 
 
