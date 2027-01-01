@@ -11,6 +11,7 @@ the real one.
 from __future__ import annotations
 
 import importlib.util
+import itertools
 import json
 import os
 import subprocess
@@ -154,6 +155,8 @@ def test_these_tests_stay_out_of_the_callers_repo(tmp_path):
 
 
 def test_an_upgraded_lock_becomes_one_pull_request(repo):
+    # Another's, which git lists first for the short name.
+    repo.git("push", "-q", "origin", "main:refs/heads/a/lock-refresh")
     repo.upgrade(textual="8.2.8", rich="15.0.0")
     main = repo.git("ls-remote", "origin", "refs/heads/main")
     assert repo.propose().returncode == 0
@@ -269,6 +272,7 @@ def test_a_run_that_only_pushed_is_finished_by_the_next(repo):
     done = repo.propose()
     assert done.returncode == 1
     assert "gh pr create" in done.stderr
+    assert "HTTP 502" in done.stderr, "what gh itself said"
     assert repo.branch()
     repo.pull_requests()
     repo.upgrade(textual="8.2.8", rich="14.3.4")
@@ -283,29 +287,82 @@ def test_a_fix_someone_pushed_is_not_overwritten(repo):
     repo.git("checkout", "-q", "--detach", "origin/lock-refresh")
     repo.commit("fixed", "one@example.com", name="fix.py")
     assert_kept(repo)
-    # Nor without a pull request, when nothing else would hold it.
-    repo.git("push", "-q", "origin", ":refs/pull/7/head")
+    # Nor without a pull request, when nothing else would hold it: 6 held other work.
+    repo.git("push", "-q", "origin", ":refs/pull/7/head", "main:refs/pull/6/head")
     repo.pull_requests()
     repo.upgrade(textual="8.2.8", rich="14.3.4")
     assert repo.propose().returncode == 1
 
 
-def test_a_fix_under_a_commit_of_the_actions_bot_is_not_overwritten(repo):
-    """Another workflow may commit on top of it, as the same bot: each commit counts."""
-    repo.upgrade(textual="8.2.6", rich="14.3.4")
-    assert repo.propose().returncode == 0
-    repo.git("fetch", "-q", "origin")
-    repo.git("checkout", "-q", "--detach", "origin/lock-refresh")
-    repo.commit("fixed", "one@example.com", name="fix.py")
-    repo.commit("formatted", proposer.EMAIL, name="fix.py")
-    assert_kept(repo)
+def _add(repo: Repo, step: str, number: int) -> str:
+    """One step of a branch's history on HEAD; who or what the refusal must name."""
+    fix, person = f"fix{number}.py", f"person{number}@example.com"
+    if step == "bot":
+        repo.commit("x", proposer.EMAIL, name=f"bot{number}.py")
+        return ""
+    if step == "fix":
+        repo.commit("x", person, name=fix)
+        return person
+    here, side = repo.git("rev-parse", "HEAD"), "main"
+    if step == "side branch":
+        repo.commit("x", person, name=fix)
+        side = repo.git("rev-parse", "HEAD")
+    else:  # main moves on, and is merged in as GitHub's "Update branch" does
+        repo.git("checkout", "-q", "main")
+        repo.commit("x", "one@example.com", name=f"main{number}.py")
+    repo.git("checkout", "-q", "--detach", here)
+    bot = ("-c", "user.name=x", "-c", f"user.email={proposer.EMAIL}")
+    repo.git(*bot, "merge", "-q", "--no-ff", "--no-commit", side)
+    if step == "fix in a merge":
+        (repo.clone / fix).write_text("x")
+        repo.git("add", fix)
+    repo.git(*bot, "commit", "-qm", "merge")
+    return {"side branch": person, "fix in a merge": fix}.get(step, "")
+
+
+def test_someones_work_is_seen_wherever_it_is_on_the_branch(repo, monkeypatch):
+    """Each history of three steps in which nobody, or one person, added something."""
+    ours, theirs = ("bot", "update"), ("fix", "fix in a merge", "side branch")
+    histories = [steps for steps in itertools.product(ours + theirs, repeat=3)
+                 if sum(step in theirs for step in steps) <= 1]
+    assert len(histories) == 8 + 3 * 3 * 4
+    start = repo.git("rev-parse", "main")
+    for steps in histories:
+        repo.git("checkout", "-q", "-B", "main", start)
+        repo.git("checkout", "-q", "--detach")
+        named = [name for number, step in enumerate(steps) if (name := _add(repo, step, number))]
+        repo.git("push", "-qf", "origin", "main", "HEAD:refs/heads/lock-refresh")
+        head = repo.git("rev-parse", "HEAD")
+        repo.git("checkout", "-q", "main")
+        monkeypatch.chdir(repo.clone)
+        try:
+            proposer._refuse_others_work(head, "7")
+            said = ""
+        except proposer.RefusedError as refused:
+            said = str(refused)
+        assert bool(said) == bool(named), steps
+        assert all(name in said for name in named), (steps, said)
+
+
+def test_everyones_work_is_named(repo, monkeypatch):
+    repo.git("checkout", "-q", "--detach")
+    named = [_add(repo, step, number) for number, step in enumerate(
+        ("fix", "fix in a merge", "side branch", "fix", "fix in a merge"))]
+    repo.git("push", "-q", "origin", "main", "HEAD:refs/heads/lock-refresh")
+    head = repo.git("rev-parse", "HEAD")
+    repo.git("checkout", "-q", "main")
+    monkeypatch.chdir(repo.clone)
+    with pytest.raises(proposer.RefusedError) as refused:
+        proposer._refuse_others_work(head, "7")
+    assert [name for name in named if name not in str(refused.value)] == []
 
 
 def test_a_branch_whose_pull_request_ended_is_replaced(repo):
     """Merged (squashed, even) or closed: GitHub keeps what it held, fixes and all."""
     repo.git("checkout", "-q", "--detach")
     repo.commit("fixed", "one@example.com", name="fix.py")
-    repo.git("push", "-q", "origin", "HEAD:refs/heads/lock-refresh", "HEAD:refs/pull/7/head")
+    repo.git("push", "-q", "origin", "HEAD:refs/heads/lock-refresh", "HEAD:refs/pull/7/head",
+             "main:refs/pull/6/head", "main:refs/pull/8/head")
     theirs = repo.branch()
     repo.upgrade(textual="8.2.8", rich="14.3.4")
     assert repo.propose().returncode == 0
@@ -393,6 +450,44 @@ def test_a_push_that_came_in_between_is_not_overwritten(repo, monkeypatch):
         proposer.propose()
     assert failed.value.cmd[:2] == ("git", "push")
     assert (repo.asked(), repo.branch()) == ([], theirs)
+
+
+@pytest.mark.parametrize("pull_request", ["", "7"])
+def test_a_push_during_the_run_is_not_overwritten(repo, monkeypatch, pull_request):
+    """The branch was the job's own when it looked; a fix came before its push."""
+    repo.upgrade(textual="8.2.6", rich="14.3.4")
+    assert repo.propose().returncode == 0
+    repo.git("fetch", "-q", "origin")
+    repo.git("checkout", "-q", "--detach", "origin/lock-refresh")
+    repo.commit("fixed", "one@example.com", name="fix.py")
+    describe = proposer.describe
+
+    def describe_while_someone_pushes(old, new):
+        repo.git("push", "-q", "origin", "HEAD:refs/heads/lock-refresh")
+        return describe(old, new)
+
+    repo.upgrade(textual="8.2.8", rich="14.3.4")
+    monkeypatch.chdir(repo.checkout())
+    monkeypatch.setattr(proposer, "_open_pull_request", lambda: pull_request)
+    monkeypatch.setattr(proposer, "describe", describe_while_someone_pushes)
+    with pytest.raises(subprocess.CalledProcessError) as failed:
+        proposer.propose()
+    assert failed.value.cmd[:2] == ("git", "push")
+    assert repo.branch() == repo.git("rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("upgraded", [True, False])
+def test_a_changed_file_of_the_repo_is_refused(repo, upgraded):
+    """One git lists before the lock, and whose name ends as the lock's does."""
+    repo.commit("old", "one@example.com", name="an-uv.lock")
+    repo.git("push", "-q", "origin", "main")
+    if upgraded:
+        repo.upgrade(textual="8.2.8", rich="14.3.4")
+    repo.new["an-uv.lock"] = "new"
+    done = repo.propose()
+    assert done.returncode == 1
+    assert "an-uv.lock" in done.stderr
+    assert repo.branch() == ""
 
 
 def test_another_changed_file_is_refused(repo):
