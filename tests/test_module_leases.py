@@ -1131,15 +1131,15 @@ class TestTheTerm:
     async def test_an_error_the_client_raises_is_not_called_a_timeout(self):
         lease = await _held_lease(_Core())
 
-        async def dropped(*args: Any) -> APIResult:
-            raise httpx.DecodingError("reset")  # the client lets it through
+        async def damaged(*args: Any) -> APIResult:
+            raise httpx.DecodingError("damaged body")  # the client lets it through
 
-        lease.client.acquire_named_lease = dropped
+        lease.client.acquire_named_lease = damaged
         with capture_logs() as logs:
             assert await lease.confirm() is False
         (said,) = _named(logs, "lease_renewal_failed")
         assert (said["status_code"], said["error"], said["detail"]) == (
-            0, "DecodingError('reset')", None)
+            0, "DecodingError('damaged body')", None)
 
     async def test_what_core_says_to_a_renewal_or_a_release_is_logged_whole(self):
         core = _Core()
@@ -1161,14 +1161,14 @@ class TestTheTerm:
     async def test_an_error_that_escapes_the_client_is_no_answer(self):
         core = _Core()
 
-        async def reset(*args: Any) -> APIResult:
-            raise httpx.DecodingError("reset")
+        async def damaged(*args: Any) -> APIResult:
+            raise httpx.DecodingError("damaged body")
 
-        core.acquire_named_lease = core.release_named_lease = reset
+        core.acquire_named_lease = core.release_named_lease = damaged
         lease = ModuleLease(core, "m", "one/1")
         assert (await lease.take()).ok is False
         lease = await _held_lease(_Core())
-        lease.client.release_named_lease = reset
+        lease.client.release_named_lease = damaged
         with capture_logs() as logs:
             await lease.release()
         assert len(_named(logs, "lease_release_failed")) == 1

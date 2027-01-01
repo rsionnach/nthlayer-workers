@@ -347,9 +347,9 @@ class ModuleRunner:
             )
             return
         whoami = result.data
-        # Mode is not consulted: an open core answers its anonymous caller
-        # with every role, so only a token without a write role is refused:
-        # every module writes assessments, verdicts or component_state.
+        # Every module writes assessments, verdicts or component_state. An open
+        # core answers its anonymous caller with every role, so this refuses
+        # only a token without a write role, and the mode is not consulted.
         if not whoami.can_write:
             logger.error(
                 "core_auth_refused", status_code=result.status_code, error="no_write_role",

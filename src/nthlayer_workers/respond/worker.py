@@ -111,6 +111,7 @@ _CASE_RESOLUTION_BY_STATUS = {
 # "started" is written to core BEFORE the handler is called; restored with no
 # result, it means the run may have happened, and it is never repeated.
 APPROVAL_EXECUTION = "approval_execution"
+# A run's shortfall (``run_shortfall``) is saved as it is, hence the two aliases.
 EXECUTION_STARTED = "started"
 EXECUTION_SUCCEEDED = "succeeded"
 EXECUTION_FAILED = RUN_FAILED
@@ -150,8 +151,8 @@ APPROVED_ACTIONS_ENV = "RESPOND_APPROVED_ACTIONS"
 
 # Why a run that does not count as done escalates.
 _SHORTFALL_REASON = {
-    EXECUTION_FAILED: "execution_failed",
-    EXECUTION_UNVERIFIED: "verification_failed",
+    RUN_FAILED: "execution_failed",
+    RUN_UNVERIFIED: "verification_failed",
 }
 
 # What an escalation's verdict says happened to the action, by reason.

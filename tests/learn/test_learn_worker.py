@@ -376,7 +376,7 @@ class TestRetrospectiveCycle:
         async def fails(kind, **kwargs):
             if kind == "retrospective":
                 if failure == "raises":
-                    raise httpx.DecodingError("reset")  # the client lets it through
+                    raise httpx.DecodingError("damaged body")  # the client lets it through
                 return APIResult(ok=True, status_code=200, data=[{"id": "r", "data": ["x"]}])
             return await get_assessments(kind=kind, **kwargs)
 

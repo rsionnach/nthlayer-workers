@@ -317,12 +317,12 @@ async def test_an_unsent_snapshot_is_sent_after_a_restart(no_llm):
 
 
 async def test_a_submit_that_raises_loses_no_snapshot(no_llm):
-    # httpx.ReadError and the like pass through CoreAPIClient: core going
-    # away with 25 windows closed, more than one round of summaries.
+    # httpx.DecodingError and the like pass through CoreAPIClient: a damaged
+    # answer with 25 windows closed, more than one round of summaries.
     core = _Core()
     module = CorrelateSessionModule(client=core)
     core.add(*[{**_verdict(f"v{n:02}", _now()), "service": f"s{n:02}"} for n in range(25)])
-    core.submit.side_effect = httpx.ReadError("core went away")
+    core.submit.side_effect = httpx.DecodingError("damaged body")
     await module.process_cycle()
     core.submit.side_effect = None
     await module.process_cycle()

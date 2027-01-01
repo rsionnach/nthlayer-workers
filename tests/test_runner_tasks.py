@@ -406,18 +406,18 @@ class TestHeartbeat:
             lambda: any(h["a"]["consecutive_failures"] == 1 for h in core.heartbeats))
 
     async def test_a_send_that_raises_stops_nothing(self):
-        async def reset_the_first(count: int) -> None:
+        async def damage_the_first(count: int) -> None:
             if count == 1:
-                raise httpx.DecodingError("reset")
+                raise httpx.DecodingError("damaged body")
 
         module = _Module("a")
-        core = _Core(on_heartbeat=reset_the_first)
+        core = _Core(on_heartbeat=damage_the_first)
         await _run_until(_runner(core, module), lambda: len(core.heartbeats) >= 3)
         assert module.finished >= 2
 
     @pytest.mark.parametrize("answer", [
         _UNREACHABLE, APIResult(ok=False, status_code=503, error="http_503"),
-        httpx.DecodingError("reset"),
+        httpx.DecodingError("damaged body"),
     ], ids=["unreachable", "503", "raises"])
     async def test_one_core_did_not_take_is_logged_and_sent_again(self, answer):
         # The only heartbeat this runner has to send: its one module will

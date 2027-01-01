@@ -703,8 +703,7 @@ class AgentBase(ABC):
                 result = await self._stored_result(verdict.id)
             context = self._apply_result(context, result)
             self._write_decision_verdict(context, verdict, system, user, response)
-            if sent is Submission.STORED:  # else another run's, which told Slack
-                await self._notify_slack(context, verdict)
+            await self._notify_slack(context, verdict, sent)
             context = await self._post_execute(context, result)
         except StepMustWait:
             raise
@@ -732,8 +731,7 @@ class AgentBase(ABC):
             else:
                 result = result_from_dict(self.role, verdict.metadata.custom["result"])
             context = self._apply_result(context, result)
-            if sent is Submission.STORED:
-                await self._notify_slack(context, verdict)
+            await self._notify_slack(context, verdict, sent)
             return await self._post_execute(context, result)
         except StepMustWait:
             raise
@@ -747,10 +745,14 @@ class AgentBase(ABC):
         """Hook called after a successful execute cycle. No-op by default."""
         return context
 
-    async def _notify_slack(self, context: IncidentContext, verdict: Verdict) -> None:
+    async def _notify_slack(
+        self, context: IncidentContext, verdict: Verdict, sent: Submission
+    ) -> None:
         """Tell Slack of this agent's verdict, once, when SLACK_WEBHOOK_URL is
         set and the agent is one that tells (``NOTICES``). Nothing that goes
         wrong here stops the incident."""
+        if sent is not Submission.STORED:  # another run's verdict, and its to tell
+            return
         builder = NOTICES.get(self.role.value)
         if builder is None or not os.environ.get("SLACK_WEBHOOK_URL"):
             return
@@ -768,10 +770,10 @@ class AgentBase(ABC):
                 )
         except TimeoutError:
             log.warning("slack_notification_timed_out", role=self.role.value,
-                        verdict_id=verdict.id, seconds=SLACK_SEND_SECONDS)
+                        incident=context.id, verdict_id=verdict.id, seconds=SLACK_SEND_SECONDS)
         except Exception:  # noqa: BLE001
             log.warning("slack_notification_failed", role=self.role.value,
-                        verdict_id=verdict.id, exc_info=True)
+                        incident=context.id, verdict_id=verdict.id, exc_info=True)
 
     # ------------------------------------------------------------------ #
     # Abstract judgment interface                                          #

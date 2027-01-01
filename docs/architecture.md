@@ -1033,8 +1033,8 @@ proposal.
 
 Slack is told of a triage or remediation verdict (`base.NOTICES`) when
 `SLACK_WEBHOOK_URL` is set [opensrm-c99de]: in `execute` or `_resend`, once core
-has answered `STORED`. `ALREADY_STORED` is another run's verdict, which that run
-told. The verdict's id goes into `metadata["slack_told"]` before the send, which
+has answered `STORED`. `ALREADY_STORED` is another run's verdict, and that run's
+to tell. The verdict's id goes into `metadata["slack_told"]` before the send, which
 `SLACK_SEND_SECONDS` (10) bounds: a step that times out during it runs again and
 must not repeat the message. No error of the send reaches the incident.
 

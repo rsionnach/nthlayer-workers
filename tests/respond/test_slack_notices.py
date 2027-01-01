@@ -78,7 +78,7 @@ class _Webhook:
     (build_remediation_blocks, "\U0001f527", "Remediation proposed")])
 def test_what_a_message_says(summary, line, builder, emoji, otherwise):
     verdict = verdict_create(
-        subject={"type": "triage", "ref": "INC-1", "summary": summary},
+        subject={"type": "triage", "ref": "INC-A&B-1", "summary": summary},
         judgment={"action": "flag", "confidence": 0.5}, producer={"system": "nthlayer-respond"})
     blocks, text = builder(verdict)
     title = TRIAGE if builder is build_triage_blocks else REMEDIATION
@@ -87,7 +87,8 @@ def test_what_a_message_says(summary, line, builder, emoji, otherwise):
         {"type": "section", "text": {"type": "mrkdwn", "text": title}},
         {"type": "section", "text": {"type": "mrkdwn", "text": line or otherwise}},
         {"type": "context", "elements": [{
-            "type": "mrkdwn", "text": f"nthlayer-respond \u00b7 confidence 0.50 \u00b7 {verdict.id}"}]},
+            "type": "mrkdwn",
+            "text": f"nthlayer-respond \u00b7 INC-A&amp;B-1 \u00b7 confidence 0.50 \u00b7 {verdict.id}"}]},
     ]
 
 
@@ -137,13 +138,14 @@ async def test_an_incident_and_its_proposal_are_told_once_each(webhook):
         await module.process_cycle()
     assert _incident(module).state == IncidentState.AWAITING_APPROVAL
     held = {v["type"]: v for v in core.verdicts.values()}
+    incident = _incident(module).id
     assert [(post["text"], [b.get("text", {}).get("text") for b in post["blocks"]],
              post["blocks"][-1]["elements"][0]["text"]) for post in webhook.posts] == [
         ("\U0001f6a8 SEV-1: first", [TRIAGE, "SEV-1: first", None],
-         f"nthlayer-respond · confidence 0.90 · {held['triage']['id']}"),
+         f"nthlayer-respond · {incident} · confidence 0.90 · {held['triage']['id']}"),
         (f"\U0001f527 {held['remediation']['subject']['summary']}",
          [REMEDIATION, held["remediation"]["subject"]["summary"], None],
-         f"nthlayer-respond · confidence 0.80 · {held['remediation']['id']}"),
+         f"nthlayer-respond · {incident} · confidence 0.80 · {held['remediation']['id']}"),
     ]
     assert all("thread_ts" not in post for post in webhook.posts)
 
@@ -157,21 +159,20 @@ async def test_nothing_is_sent_without_a_webhook(webhook, monkeypatch):
     assert base.SLACK_TOLD not in _incident(module).metadata
 
 
-@pytest.mark.parametrize("role, told", [
-    (AgentRole.TRIAGE, [TRIAGE, REMEDIATION]), (AgentRole.REMEDIATION, [TRIAGE, REMEDIATION])])
-async def test_an_answer_core_takes_late_is_told_then(webhook, role, told):
+@pytest.mark.parametrize("role, told_before", [
+    (AgentRole.TRIAGE, []), (AgentRole.REMEDIATION, [TRIAGE])])
+async def test_an_answer_core_takes_late_is_told_then(webhook, role, told_before):
     """Not while core does not hold it: the message names the verdict."""
     core = _DroppingCore()
     core.answers[(role.value, "flag")] = _refused(503, "unavailable")
     module = _worker(core, _answers("first"))
     await module.process_cycle()
     await module.process_cycle()
-    assert webhook.titles() == told[:told.index(
-        TRIAGE if role is AgentRole.TRIAGE else REMEDIATION)]
+    assert webhook.titles() == told_before
     core.answers = {}
     await module.process_cycle()
     await module.process_cycle()
-    assert webhook.titles() == told
+    assert webhook.titles() == [TRIAGE, REMEDIATION]
 
 
 async def test_a_worker_that_takes_over_repeats_no_message(webhook):
@@ -215,8 +216,10 @@ async def test_a_message_that_cannot_be_built_does_not_stop_the_incident(webhook
         await module.process_cycle()
     assert _incident(module).state == IncidentState.AWAITING_APPROVAL
     (failed,) = [e for e in logs if e["event"] == "slack_notification_failed"]
-    assert (failed["role"], failed["verdict_id"], failed["log_level"], failed["exc_info"]) == (
-        "triage", _incident(module).verdict_chain[0], "warning", True)
+    incident = _incident(module)
+    assert failed == {
+        "event": "slack_notification_failed", "log_level": "warning", "role": "triage",
+        "incident": incident.id, "verdict_id": incident.verdict_chain[0], "exc_info": True}
     assert webhook.titles() == [REMEDIATION]
 
 
@@ -271,11 +274,11 @@ async def test_a_slack_that_hangs_holds_the_step_for_a_moment_only(webhook, monk
     with capture_logs() as logs, caplog.at_level(logging.DEBUG):
         await asyncio.wait_for(module.process_cycle(), 5)
     assert _incident(module).state == IncidentState.AWAITING_APPROVAL
-    assert [(e["role"], e["verdict_id"], e["log_level"]) for e in logs
-            if e["event"] == "slack_notification_timed_out"] == [
-        (role, vid, "warning") for role, vid in (
-            (v["type"], v["id"]) for v in module.client.verdicts.values())
-        if role in ("triage", "remediation")]
+    held = {v["type"]: v["id"] for v in module.client.verdicts.values()}
+    assert [e for e in logs if e["event"] == "slack_notification_timed_out"] == [
+        {"event": "slack_notification_timed_out", "log_level": "warning", "role": role,
+         "incident": _incident(module).id, "verdict_id": held[role], "seconds": 0.05}
+        for role in ("triage", "remediation")]
     assert SECRET not in caplog.text + str(logs)
 
 

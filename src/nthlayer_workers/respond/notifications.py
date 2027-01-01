@@ -7,7 +7,8 @@ import os
 
 logger = logging.getLogger(__name__)
 
-# Slack refuses a whole message when one section is over 3000 characters.
+# Slack refuses a whole message when one section is over 3000 characters, and
+# escaping, done after the cut, can make a line five times as long.
 _LINE_MAX = 300
 
 
@@ -22,6 +23,11 @@ def _line(summary: str | None, otherwise: str) -> str:
     return html.escape((first_sentence(summary or "") or otherwise)[:_LINE_MAX], quote=False)
 
 
+def _incident(verdict) -> str:
+    """The incident's id: without a thread, all that ties its messages together."""
+    return html.escape(verdict.subject.ref, quote=False)
+
+
 def build_triage_blocks(verdict, context=None) -> tuple[list[dict], str]:
     """Build Slack blocks for incident triage notification."""
     line = _line(verdict.subject.summary, "Incident opened")
@@ -33,7 +39,7 @@ def build_triage_blocks(verdict, context=None) -> tuple[list[dict], str]:
         {"type": "section", "text": {"type": "mrkdwn", "text": "*\U0001f6a8 INCIDENT OPENED*"}},
         {"type": "section", "text": {"type": "mrkdwn", "text": line}},
         {"type": "context", "elements": [
-            {"type": "mrkdwn", "text": f"nthlayer-respond \u00b7 confidence {confidence:.2f} \u00b7 {verdict.id}"},
+            {"type": "mrkdwn", "text": f"nthlayer-respond \u00b7 {_incident(verdict)} \u00b7 confidence {confidence:.2f} \u00b7 {verdict.id}"},
         ]},
     ]
     return blocks, text
@@ -50,7 +56,7 @@ def build_remediation_blocks(verdict, context=None) -> tuple[list[dict], str]:
         {"type": "section", "text": {"type": "mrkdwn", "text": "*\U0001f527 REMEDIATION*"}},
         {"type": "section", "text": {"type": "mrkdwn", "text": line}},
         {"type": "context", "elements": [
-            {"type": "mrkdwn", "text": f"nthlayer-respond \u00b7 confidence {confidence:.2f} \u00b7 {verdict.id}"},
+            {"type": "mrkdwn", "text": f"nthlayer-respond \u00b7 {_incident(verdict)} \u00b7 confidence {confidence:.2f} \u00b7 {verdict.id}"},
         ]},
     ]
     return blocks, text

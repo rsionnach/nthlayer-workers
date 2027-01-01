@@ -29,11 +29,12 @@ class CoreReadError(Exception):
 def _data(result: APIResult, what: str, shape: type) -> Any:
     """The body of an answer that must be a ``shape``."""
     if not result.ok:
-        status = f" (status {result.status_code})" if result.status_code else ""  # 0: no answer
-        # Without an answer, the client's own account of what went wrong.
-        why = result.detail.get("message") if isinstance(result.detail, dict) and not status else None
-        raise CoreReadError(
-            f"could not read {what} from core: {result.error}{status}" + (f": {why}" if why else ""))
+        if result.status_code:
+            more = f" (status {result.status_code})"
+        else:  # no answer, but the client may say what went wrong
+            detail = result.detail if isinstance(result.detail, dict) else {}
+            more = f": {detail['message']}" if detail.get("message") else ""
+        raise CoreReadError(f"could not read {what} from core: {result.error}{more}")
     if not isinstance(result.data, shape):
         raise CoreReadError(f"could not read {what} from core: unexpected answer")
     return result.data
