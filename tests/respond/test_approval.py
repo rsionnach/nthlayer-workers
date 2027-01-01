@@ -632,7 +632,8 @@ async def test_a_raise_after_a_successful_run_never_reruns_it(cooldown_seconds):
     ({"success": True, "detail": "ok", "verified": None,
       "verification_detail": "No data for query: x"}, "ok; No data for query: x"),
     ({"success": True, "detail": "ok"}, "ok; no verify check result"),  # no check
-], ids=["check-failed", "no-data", "no-check"])
+    ({"success": True, "detail": None}, "no verify check result"),
+], ids=["check-failed", "no-data", "no-check", "no-detail"])
 async def test_a_run_that_is_not_verified_escalates(result, detail):
     """Success means verified [opensrm-7vt9, rule 2]: the call returned and
     the incident still goes back to an operator, with no confirmed outcome."""

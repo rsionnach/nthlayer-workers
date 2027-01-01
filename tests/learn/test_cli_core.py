@@ -16,7 +16,7 @@ import httpx
 import pytest
 import structlog
 import yaml
-from nthlayer_common.api_client import CoreAPIClient
+from nthlayer_common.api_client import APIResult, CoreAPIClient
 from nthlayer_common.verdicts.core import create, resolve
 from nthlayer_common.verdicts.sqlite_store import SQLiteVerdictStore
 
@@ -637,13 +637,19 @@ def test_a_core_url_with_a_plan_file_is_refused(capsys, tmp_path):
 ])
 @pytest.mark.parametrize("answer, why", [
     ((401, {"error": "unauthorized"}), "unauthorized (status 401)"),
+    ((422, {"error": "invalid", "detail": {"message": "m"}}), "invalid (status 422)"),
     ((200, "not a record"), "unexpected answer"),
-], ids=["refused", "unreadable"])
+], ids=["refused", "invalid", "unreadable"])
 def test_a_core_that_does_not_answer_is_an_error(capsys, core, path, argv, what, answer, why):
     incident(core)
     core.answers[path] = answer
     code, out, err = run(capsys, *argv, "--core-url", core.url)
     assert (code, out, err) == (1, "", f"error: could not read {what} from core: {why} (core: {core.url})")
+
+
+def test_no_answer_and_no_account_of_it_is_an_error():
+    with pytest.raises(core_reads.CoreReadError, match="^could not read it from core: timeout$"):
+        core_reads._data(APIResult(ok=False, status_code=0, error="timeout"), "it", list)
 
 
 def test_a_core_that_is_not_there_is_an_error(capsys, monkeypatch):
