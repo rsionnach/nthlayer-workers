@@ -462,7 +462,7 @@ class TestCoreUnavailable:
         with structlog.testing.capture_logs() as logs:
             await module.process_cycle()
 
-        assert [e["event"] for e in logs] == ["override_signal_refused"]
+        assert [e["event"] for e in logs] == ["override_signal_refused", "outcome_resolution_sweep"]
         assert "vrd-2" in core.lineage_reads
 
     @pytest.mark.parametrize("status_code", [503, 0])
@@ -488,7 +488,7 @@ class TestCoreUnavailable:
 
         assert core.assessment_ids == []
         assert "vrd-2" in core.lineage_reads
-        assert [e["event"] for e in logs] == ["override_target_refused"]
+        assert [e["event"] for e in logs] == ["override_target_refused", "outcome_resolution_sweep"]
 
     async def test_an_original_read_that_is_not_a_verdict_halts_the_sweep(self, breach):
         core, _clock, module = await self._child_in_window(breach)
@@ -508,5 +508,5 @@ class TestCoreUnavailable:
         with structlog.testing.capture_logs() as logs:
             await module.process_cycle()
 
-        assert [e["event"] for e in logs] == ["override_signal_failed"]
+        assert [e["event"] for e in logs] == ["override_signal_failed", "outcome_resolution_sweep"]
         assert "vrd-2" in core.lineage_reads

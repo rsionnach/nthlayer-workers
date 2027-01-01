@@ -139,13 +139,11 @@ def _outcome_in_effect_id(verdict: dict) -> str | None:
 # Asked for more, core answers with this many; it is also the size of a page
 # of verdicts [opensrm-6imd] or of cases that learn reads.
 _PAGE_LIMIT = 1000
-# A page cut part way through an instant ends this far before it. Core compares
-# created_at as text, as its producer wrote it, and a stamp like 13:00:00.5+00:00
-# sorts below 13:00:00.500000+00:00, the bound that instant renders to: a
-# bound at the instant itself would pass over such a tail for good. In ISO 8601
-# with a T separator, a rendering of an earlier instant sorts below every
-# rendering of a later one; a stamp written with a space (str(datetime)) sorts
-# below any T-form bound on its date and is not covered.
+# A page cut part way through an instant ends this far before it. Before 5.1.1
+# core compared created_at as text, as its producer wrote it, and a stamp like
+# 13:00:00.5+00:00 sorts below 13:00:00.500000+00:00, the bound that instant
+# renders to. Core compares instants now, so a bound at the instant itself
+# would do as well [opensrm-urxy].
 _BEFORE_TAIL = timedelta(microseconds=1)
 
 # Core's answer to a write whose id it already holds.
@@ -308,6 +306,7 @@ class LearnOutcomeModule:
             return cursor
         page, window_end = window
 
+        looked_at = 0  # verdicts whose lineage was read, one request each
         expired = 0
         capped = False
         stopped_at: dict | None = None
@@ -352,6 +351,7 @@ class LearnOutcomeModule:
                 stopped_at = verdict
                 break
 
+            looked_at += 1
             try:
                 step = await self._examine(verdict, expire=expire)
             except Exception:
@@ -365,8 +365,10 @@ class LearnOutcomeModule:
             if step is _Step.EXPIRED:
                 expired += 1
 
-        if expired or capped:
-            logger.info("outcome_expiry_sweep", expired=expired, capped=capped)
+        if looked_at and expire:
+            logger.info("outcome_expiry_sweep", examined=looked_at, expired=expired, capped=capped)
+        elif looked_at:
+            logger.info("outcome_resolution_sweep", examined=looked_at)
         if stopped_at is None:
             return window_end
         # The bounds core applies are inclusive, so the verdict stopped at is
@@ -387,8 +389,7 @@ class LearnOutcomeModule:
         full is the whole window and ends at ``cutoff``. A full page may have
         stopped part way through the verdicts of its last ``created_at``: they
         are left for the next read, and the page ends just before their
-        instant (``_BEFORE_TAIL``), so the next read, inclusive, starts below
-        them in any ISO 8601 form with a T separator.
+        instant (``_BEFORE_TAIL``), and the next read, inclusive, has them.
 
         None when core did not answer, did not apply the order (a core older
         than the parameter: ``order_not_applied``), or a full page cannot move
@@ -415,8 +416,8 @@ class LearnOutcomeModule:
         if len(page) < _PAGE_LIMIT:
             return page, cutoff
 
-        # Core compares and orders created_at as text, so the verdicts that
-        # share the last verdict's created_at are the page's tail.
+        # The verdicts that share the last verdict's created_at are the page's
+        # tail. One written otherwise for the same instant is read twice.
         last = page[-1].get("created_at") if isinstance(page[-1], dict) else None
         tail_at = _parse_timestamp(last)
         try:

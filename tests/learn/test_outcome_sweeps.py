@@ -282,7 +282,7 @@ class TestAResolvedVerdictIsLeftAlone:
 
         assert core.posted("confirmed") == ["vrd-2"]
         assert [s["data"]["verdict_id"] for s in core.signals] == ["vrd-2"]
-        assert logs == []
+        assert logs == [{"event": "outcome_resolution_sweep", "log_level": "info", "examined": 2}]
 
     async def test_resolved_after_the_page_was_read_is_left_alone(self, breach):
         """Core's read of the page said pending; by the lineage read another
@@ -455,10 +455,54 @@ class TestExpiryCap:
 
         assert counts == [100, 100, 50, 0]
         assert core.posted("expired") == [v["id"] for v in verdicts]
-        assert [(e[0]["expired"], e[0]["capped"]) for e in logged[:3]] == [
-            (100, True), (100, True), (50, False),
+        assert [[(e["examined"], e["expired"], e["capped"]) for e in cycle] for cycle in logged] == [
+            [(100, 100, True)], [(100, 100, True)], [(50, 50, False)], [],
         ]
-        assert logged[3] == []
+
+
+class TestWhatASweepSaysItRead:
+    """One lineage read for each verdict examined, so the count beside the
+    runner's cycle_complete duration says why a cycle was slow [opensrm-sacr]."""
+
+    @staticmethod
+    async def _said(core: _Core, clock: _Clock, **kwargs) -> tuple[int, list[dict]]:
+        """The lineage reads of one cycle, and what its sweeps logged."""
+        before = len(core.lineage_reads)
+        with structlog.testing.capture_logs() as logs:
+            await _module(core, clock, **kwargs).process_cycle()
+        said = [{k: v for k, v in e.items() if k != "log_level"} for e in logs
+                if e["event"] in ("outcome_expiry_sweep", "outcome_resolution_sweep")]
+        return len(core.lineage_reads) - before, said
+
+    async def test_each_sweep_counts_its_own(self, breach):
+        """Three past expiry, one with an execution; two past the minimum age only."""
+        old = [_at(breach, f"vrd-old{n}", _T0 + timedelta(seconds=n)) for n in range(3)]
+        new = [_at(breach, f"vrd-new{n}", _T0 + timedelta(days=8, seconds=n)) for n in range(2)]
+        core = _Core([*old, *new, _execution("vrd-exec", "vrd-old1", _T0 + timedelta(days=1))])
+
+        reads, said = await self._said(core, _Clock(_T0 + timedelta(days=9)))
+
+        assert said == [
+            {"event": "outcome_expiry_sweep", "examined": 3, "expired": 2, "capped": False},
+            {"event": "outcome_resolution_sweep", "examined": 2},
+        ]
+        assert reads == 5
+
+    async def test_a_sweep_with_nothing_to_examine_says_nothing(self, breach):
+        core = _Core([_at(breach, "vrd-1", _T0)])
+        assert await self._said(core, _Clock(_T0 + timedelta(minutes=1))) == (0, [])
+
+    async def test_a_verdict_whose_lineage_core_refuses_is_counted(self, breach):
+        core = _Core([_at(breach, f"vrd-{n}", _T0 + timedelta(seconds=n)) for n in range(2)])
+        core.lineage_down, core.down_with = True, APIResult(ok=False, status_code=404, error="x")
+        _, said = await self._said(core, _Clock(_T0 + timedelta(days=8)))
+        assert said == [{"event": "outcome_expiry_sweep", "examined": 2, "expired": 0, "capped": False}]
+
+    async def test_the_verdict_a_sweep_stops_at_is_counted(self, breach):
+        core = _Core([_at(breach, f"vrd-{n}", _T0 + timedelta(seconds=n)) for n in range(2)])
+        core.lineage_down = True
+        _, said = await self._said(core, _Clock(_T0 + timedelta(days=1)))
+        assert said == [{"event": "outcome_resolution_sweep", "examined": 1}]
 
 
 # nthlayer-common api_client.py: a transport failure comes back as status_code
@@ -997,4 +1041,7 @@ class TestLineageSignals:
         assert core.posts == []
         assert _instant((await module.get_state())["expiry_cursor"]) == _T0
         # Once per sweep: both stop at this verdict.
-        assert [(e["event"], e["verdict_id"]) for e in logs] == [("outcome_lineage_unreadable", "vrd-1")] * 2
+        assert [(e["event"], e.get("verdict_id")) for e in logs] == [
+            ("outcome_lineage_unreadable", "vrd-1"), ("outcome_expiry_sweep", None),
+            ("outcome_lineage_unreadable", "vrd-1"), ("outcome_resolution_sweep", None),
+        ]

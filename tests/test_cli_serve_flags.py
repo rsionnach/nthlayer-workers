@@ -69,6 +69,24 @@ def test_a_retrospective_flag_must_be_a_number(flag):
     assert exc_info.value.code == 2
 
 
+def test_the_expiry_cap_is_100_unless_set():
+    assert _serve().modules["learn.outcome"].max_expiries_per_cycle == 100
+
+
+def test_the_expiry_cap_can_be_one():
+    assert _serve("--max-expiries-per-cycle", "1").modules[
+        "learn.outcome"].max_expiries_per_cycle == 1
+
+
+@pytest.mark.parametrize("cap", ["0", "-1", "1.5", "all"])
+def test_an_expiry_cap_that_expires_nothing_is_refused(cap, capsys):
+    with pytest.raises(SystemExit) as exc_info:
+        _serve("--max-expiries-per-cycle", cap)
+
+    assert exc_info.value.code == 2
+    assert "--max-expiries-per-cycle" in capsys.readouterr().err
+
+
 # ---------------------------------------------------------------------------
 # --modules [opensrm-xko6]
 # ---------------------------------------------------------------------------
@@ -201,6 +219,7 @@ def test_every_flag_reaches_its_own_module():
         "--tempo-endpoint", "http://tempo:3", "--instance-id", "split-a",
         "--change-lookback-seconds", "201", "--change-skew-seconds", "202",
         "--expiry-threshold-days", "203", "--min-resolution-age-hours", "204",
+        "--max-expiries-per-cycle", "205",
     )
     modules = runner.modules
     assert runner.intervals == {name: seconds for name, (_, seconds) in intervals.items()}
@@ -214,6 +233,7 @@ def test_every_flag_reaches_its_own_module():
     session, outcome = modules["correlate"], modules["learn.outcome"]
     assert (session.change_lookback_seconds, session.change_skew_seconds) == (201, 202)
     assert (outcome.expiry_threshold_days, outcome.minimum_resolution_age_hours) == (203, 204)
+    assert outcome.max_expiries_per_cycle == 205
     assert modules["respond"].config.cycle_interval_seconds == 110
 
 
