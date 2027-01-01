@@ -35,10 +35,6 @@ from nthlayer_workers.leases import LEASES_SINCE_CORE, LeaseTimes, ModuleLease, 
 
 logger = structlog.get_logger()
 
-# Roles that may write to core (core's auth.WRITE_ROLES): every module writes
-# assessments, verdicts or component_state, so a token with neither is refused.
-CORE_WRITE_ROLES = frozenset({"writer", "operator"})
-
 
 class CoreAuthRefused(RuntimeError):
     """Core refused the worker's credentials at startup [opensrm-u9wc].
@@ -352,8 +348,9 @@ class ModuleRunner:
             return
         whoami = result.data
         # Mode is not consulted: an open core answers its anonymous caller
-        # with every role, so only a token without a write role is refused.
-        if not whoami.roles & CORE_WRITE_ROLES:
+        # with every role, so only a token without a write role is refused:
+        # every module writes assessments, verdicts or component_state.
+        if not whoami.can_write:
             logger.error(
                 "core_auth_refused", status_code=result.status_code, error="no_write_role",
                 principal=whoami.principal, roles=sorted(whoami.roles),
