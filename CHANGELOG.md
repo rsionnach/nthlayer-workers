@@ -6,6 +6,24 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [9.6.0](https://github.com/rsionnach/nthlayer-workers/compare/v9.5.0...v9.6.0) (2027-01-01)
+
+
+### Features
+
+* **respond:** tell Slack of incidents under serve (opensrm-c99de) ([034adcc](https://github.com/rsionnach/nthlayer-workers/commit/034adcc0ae277b08238c13d5df70811ade825db0))
+
+
+### Bug Fixes
+
+* **learn:** say why core did not answer (opensrm-c99de) ([590d721](https://github.com/rsionnach/nthlayer-workers/commit/590d721d13ae5598c2282e66ab6244c0f4e854cc))
+
+
+### Code Refactoring
+
+* ask common whether core lets us write (opensrm-rjzj) ([da157d5](https://github.com/rsionnach/nthlayer-workers/commit/da157d58a0fd3ec6d26e9b58a38ab86bfab5871e))
+* **respond:** one rule for when a run is done (opensrm-g0ov) ([a0331c9](https://github.com/rsionnach/nthlayer-workers/commit/a0331c9c871caaf8e19bacf838b9e7b49d8490f7))
+
 ## [9.5.0](https://github.com/rsionnach/nthlayer-workers/compare/v9.4.0...v9.5.0) (2027-01-01)
 
 
