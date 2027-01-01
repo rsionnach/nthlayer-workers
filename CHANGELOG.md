@@ -11,25 +11,15 @@ was being done. This narrative is the honest substitute.
 
 ### Features
 
-* quieter lease requests that say why they failed (opensrm-ekl8) ([5bca342](https://github.com/rsionnach/nthlayer-workers/commit/5bca342c23d1ff9ea90315185c2f8fbb5236a3e0))
-* quieter lease requests that say why they failed (opensrm-ekl8) ([f49cbc7](https://github.com/rsionnach/nthlayer-workers/commit/f49cbc75a0b9f4a59fd4df25dcc95e7f3ed7dda3))
-* quieter lease requests that say why they failed (opensrm-ekl8) ([470731e](https://github.com/rsionnach/nthlayer-workers/commit/470731eeae9cebdd501c2d85510d0ad74bb1040a))
-* the change feed's log names the module, and says each failure and its end once (opensrm-ok7qm) ([5bca342](https://github.com/rsionnach/nthlayer-workers/commit/5bca342c23d1ff9ea90315185c2f8fbb5236a3e0))
-* the change feed's log names the module, and says each failure and its end once (opensrm-ok7qm) ([f49cbc7](https://github.com/rsionnach/nthlayer-workers/commit/f49cbc75a0b9f4a59fd4df25dcc95e7f3ed7dda3))
-* the change feed's log names the module, and says each failure and its end once (opensrm-ok7qm) ([470731e](https://github.com/rsionnach/nthlayer-workers/commit/470731eeae9cebdd501c2d85510d0ad74bb1040a))
+* quieter lease requests that say why they failed (opensrm-ekl8) ([d4ce2a7](https://github.com/rsionnach/nthlayer-workers/commit/d4ce2a78f181e862e0402a200ce4af94054ccac4))
+* the change feed's log names the module, and says each failure and its end once (opensrm-ok7qm) ([ef8058a](https://github.com/rsionnach/nthlayer-workers/commit/ef8058ac297269beff0879ae8a96419c4f8058a7))
 
 
 ### Bug Fixes
 
-* a dropped read of a stored verdict waits, and is not handed to a person (opensrm-t21p) ([5bca342](https://github.com/rsionnach/nthlayer-workers/commit/5bca342c23d1ff9ea90315185c2f8fbb5236a3e0))
-* a dropped read of a stored verdict waits, and is not handed to a person (opensrm-t21p) ([f49cbc7](https://github.com/rsionnach/nthlayer-workers/commit/f49cbc75a0b9f4a59fd4df25dcc95e7f3ed7dda3))
-* a dropped read of a stored verdict waits, and is not handed to a person (opensrm-t21p) ([470731e](https://github.com/rsionnach/nthlayer-workers/commit/470731eeae9cebdd501c2d85510d0ad74bb1040a))
-* a proxy's page is no longer read as an empty list (opensrm-ok7qm) ([5bca342](https://github.com/rsionnach/nthlayer-workers/commit/5bca342c23d1ff9ea90315185c2f8fbb5236a3e0))
-* a proxy's page is no longer read as an empty list (opensrm-ok7qm) ([f49cbc7](https://github.com/rsionnach/nthlayer-workers/commit/f49cbc75a0b9f4a59fd4df25dcc95e7f3ed7dda3))
-* a proxy's page is no longer read as an empty list (opensrm-ok7qm) ([470731e](https://github.com/rsionnach/nthlayer-workers/commit/470731eeae9cebdd501c2d85510d0ad74bb1040a))
-* a snapshot core already holds is not logged as a failure, and --modules names the components (opensrm-oo4t) ([5bca342](https://github.com/rsionnach/nthlayer-workers/commit/5bca342c23d1ff9ea90315185c2f8fbb5236a3e0))
-* a snapshot core already holds is not logged as a failure, and --modules names the components (opensrm-oo4t) ([f49cbc7](https://github.com/rsionnach/nthlayer-workers/commit/f49cbc75a0b9f4a59fd4df25dcc95e7f3ed7dda3))
-* a snapshot core already holds is not logged as a failure, and --modules names the components (opensrm-oo4t) ([470731e](https://github.com/rsionnach/nthlayer-workers/commit/470731eeae9cebdd501c2d85510d0ad74bb1040a))
+* a dropped read of a stored verdict waits, and is not handed to a person (opensrm-t21p) ([0dc440c](https://github.com/rsionnach/nthlayer-workers/commit/0dc440ccba02fd9aad0cbdc20302ebca88f91d15))
+* a proxy's page is no longer read as an empty list (opensrm-ok7qm) ([7a900ae](https://github.com/rsionnach/nthlayer-workers/commit/7a900aea81aa41fe7b6872bcad5d25a0093853a0))
+* a snapshot core already holds is not logged as a failure, and --modules names the components (opensrm-oo4t) ([c86ed8b](https://github.com/rsionnach/nthlayer-workers/commit/c86ed8bc2faef8ab069019dbf22424d8ec7bd4bb))
 
 ## [9.3.0](https://github.com/rsionnach/nthlayer-workers/compare/v9.2.1...v9.3.0) (2027-01-01)
 
