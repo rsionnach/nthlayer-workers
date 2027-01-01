@@ -812,11 +812,13 @@ class TestRegisteredWithoutRebuild:
     @pytest.mark.parametrize("rebuild", [None, _Module])
     def test_it_is_said_at_once(self, rebuild):
         with capture_logs() as logs:
-            ModuleRunner().register(_Module("a"), interval_seconds=1, rebuild=rebuild)
+            runner = ModuleRunner()
+            for name in ("a", "b"):
+                runner.register(_Module(name), interval_seconds=1, rebuild=rebuild)
         said = _named(logs, "module_registered_without_rebuild")
         assert [(e["module"], e["log_level"], "rebuild" in e["remedy"]) for e in said] == (
-            [("a", "warning", True)] if rebuild is None else [])
-        assert len(_named(logs, "module_registered")) == 1
+            [("a", "warning", True), ("b", "warning", True)] if rebuild is None else [])
+        assert len(_named(logs, "module_registered")) == 2
 
 
 class TestConfirm:

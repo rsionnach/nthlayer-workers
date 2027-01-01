@@ -1835,6 +1835,32 @@ async def test_a_proxys_page_is_not_an_empty_list(core, clock):
                     for record_type in TYPES]
 
 
+async def test_a_row_without_its_record_is_named_though_the_read_then_fails(core, monkeypatch):
+    """The next read starts after it, so it is named now or never."""
+    monkeypatch.setattr(change_feed, "PAGE_LIMIT", 1)
+    feed = _feed(core)
+    await _ids(feed)
+    core.verdict("v0", _ago(1))
+    core.verdict("v1", _ago(1))
+    del core.records["verdict", "v0"]
+    events = core._events
+
+    async def one_page(params):
+        if int(params["after"]) >= 1:
+            raise Refused(503)
+        return await events(params)
+
+    core._events = one_page
+    with capture_logs() as logs:
+        assert await _ids(feed) == []
+    assert _events_logged(logs) == ["feed_rows_without_record", "feed_read_failed"]
+    assert logs[0]["first"] == [{"seq": 1, "kind": "verdict", "id": "v0"}]
+    core._events = events
+    with capture_logs() as logs:
+        assert await _ids(feed) == ["v1"]
+    assert _events_logged(logs) == ["feed_read_recovered"]
+
+
 async def test_a_cursor_ahead_that_cannot_be_confirmed_is_kept(core):
     core.verdict("v", _ago(5))
     feed = _feed(core)
