@@ -250,6 +250,19 @@ def test_the_same_proposal_is_not_pushed_again(repo):
     assert [call[:2] for call in repo.asked()] == [["pr", "list"], ["pr", "edit"]]
 
 
+def test_the_same_lock_is_pushed_again_when_main_moved(repo):
+    """Else CI on the pull request goes on testing the old main."""
+    repo.upgrade(textual="8.2.8", rich="14.3.4")
+    assert repo.propose().returncode == 0
+    repo.commit("more", "one@example.com", name="more.py")
+    repo.git("push", "-q", "origin", "main")
+    repo.pull_requests(7)
+    repo.upgrade(textual="8.2.8", rich="14.3.4")
+    assert repo.propose().returncode == 0
+    repo.git("fetch", "-q", "origin")
+    assert repo.git("rev-parse", "origin/lock-refresh^") == repo.git("rev-parse", "main")
+
+
 def test_a_run_that_only_pushed_is_finished_by_the_next(repo):
     repo.pull_requests(create_fails=True)
     repo.upgrade(textual="8.2.8", rich="14.3.4")
@@ -428,6 +441,11 @@ def test_the_body_names_only_the_kinds_of_change_there_are():
     rewritten = proposer.describe({"a": "1.0"}, {"a": "1.0"})
     assert "**" not in rewritten
     assert len(rewritten.split("\n\n")) == len(said.split("\n\n"))
+    # A package only added or only removed is a change as well.
+    added = proposer.describe({"a": "1.0"}, {"a": "1.0", "b": "1.0"})
+    removed = proposer.describe({"a": "1.0", "b": "1.0"}, {"a": "1.0"})
+    last = [text.split("\n\n")[-1] for text in (added, removed)]
+    assert last == ["**Added**\n- b 1.0\n", "**Removed**\n- b 1.0\n"]
 
 
 def test_it_reads_the_lock_uv_writes():
@@ -517,6 +535,13 @@ def test_dependabot_is_not_asked_for_what_it_cannot_read():
     assert (entry["package-ecosystem"], entry["directory"]) == ("github-actions", "/")
     # Without these two it proposes nothing, and the pinned actions only grow older.
     assert (config["version"], entry["schedule"]["interval"]) == (2, "weekly")
+    # A new setting could stop it as well: a limit of 0, an ignore.
+    assert config.keys() == {"version", "updates"}
+    assert entry.keys() == {"package-ecosystem", "directory", "schedule", "labels", "groups"}
+    # Together the groups' update types are every kind, for every action.
+    assert sorted((group["patterns"], group["update-types"])
+                  for group in entry["groups"].values()) == [
+        (["*"], ["major"]), (["*"], ["patch", "minor"])]
 
 
 def test_the_lint_rules_are_named():
