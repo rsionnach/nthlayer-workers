@@ -52,12 +52,18 @@ def test_id_part_gives_a_part_the_path_carries(name):
 
 
 @pytest.mark.parametrize("name, part", [
-    ("payment-api", "payment-api"), ("Payment_API.v2", "Payment_API.v2"), ("équipe9", "équipe9"),
+    ("payment-api", "payment-api"), ("Payment_API.v2", "Payment_API.v2"), ("équipe9", "équipe9"), ("支付", "支付"), ("a→b", "a-b"),
     ("team/pay", "team-pay"), ("team pay", "team-pay"), ("a?b#c%d", "a-b-c-d"), ("a:b", "a-b"),
     ("a\\b", "a-b"), ("a\nb\x00", "a-b-"), ("a\ud800", "a-"), ("../a", "..-a"), (99, "99"), ("", ""),
 ])
 def test_id_part(name, part):
     assert id_part(name) == part
+
+
+def test_every_ascii_character():
+    kept = "-.0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz"
+    every = "".join(map(chr, range(128)))
+    assert id_part(every) == "".join(c if c in kept else "-" for c in every)
 
 
 async def _measured(service: str, slo: str) -> tuple[list[dict], list[dict]]:

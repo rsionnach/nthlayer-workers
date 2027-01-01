@@ -151,20 +151,51 @@ class TestSlackBackend:
         assert "INC-FRAUD-20260413" in header_text
 
     @pytest.mark.asyncio
+    async def test_the_whole_message(self):
+        """What a responder reads: a channel post, a reply, and one with nothing found."""
+        def section(text):
+            return {"type": "section", "text": {"type": "mrkdwn", "text": text}}
+
+        mock_client = AsyncMock()
+        mock_client.post_message.return_value = "ts123"
+        backend = SlackNotificationBackend(client=mock_client)
+        found = _make_payload(severity=2, title="t" * 200, summary="What happened",
+                              root_cause="A bad model", blast_radius=["pay", "search"])
+        await backend.send_to_channel("#incidents", found)
+        await backend.send_to_channel("#incidents", found)
+        await backend.send(_make_recipient(), _make_payload(
+            severity=9, title="Down", summary="What happened", root_cause=None, blast_radius=[]))
+
+        header = {"type": "header", "text": {
+            "type": "plain_text", "text": f"\U0001f7e0 {found.incident_id}: {'t' * 200}"[:150]}}
+        rest = [section("What happened"), section("*Root cause:* A bad model"),
+                section("*Blast radius:* `pay`, `search`")]
+        assert [call.kwargs["blocks"] for call in mock_client.post_message.await_args_list] == [
+            [header, section("<!here>"), *rest], [header, *rest],
+            [{"type": "header", "text": {
+                "type": "plain_text", "text": f" {found.incident_id}: Down"}}, section("What happened")],
+        ]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("requires_ack", [True, False])
-    async def test_no_message_has_a_button(self, requires_ack):
+    @pytest.mark.parametrize("found", [
+        {}, {"root_cause": None}, {"blast_radius": []}, {"root_cause": None, "blast_radius": []},
+        *({"severity": severity} for severity in (1, 2, 3, 4, 9)),
+    ])
+    async def test_no_message_has_a_button(self, requires_ack, found):
         """No worker receives Slack's callbacks, so a button would do nothing
         when a responder pressed it [opensrm-yrvt]."""
         mock_client = AsyncMock()
         mock_client.post_message.return_value = "ts123"
         backend = SlackNotificationBackend(client=mock_client)
-        payload = _make_payload(requires_ack=requires_ack)
+        payload = _make_payload(requires_ack=requires_ack, **found)
 
-        await backend.send(_make_recipient(), payload)
-        await backend.send_to_channel("#incidents", payload)
+        for _ in range(2):  # the second of each goes into the first's thread
+            await backend.send(_make_recipient(), payload)
+            await backend.send_to_channel("#incidents", payload)
 
         sent = [call.kwargs["blocks"] for call in mock_client.post_message.await_args_list]
-        assert [{block["type"] for block in blocks} for blocks in sent] == [{"header", "section"}] * 2
+        assert [{block["type"] for block in blocks} for blocks in sent] == [{"header", "section"}] * 4
         # A section can carry a button too, as its accessory.
         assert {key for blocks in sent for block in blocks for key in block} == {"type", "text"}
 

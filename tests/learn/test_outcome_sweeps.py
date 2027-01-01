@@ -460,7 +460,6 @@ class TestExpiryCap:
             [(100, 100, True)], [(100, 100, True)], [(50, 50, False)], [],
         ]
 
-
     async def test_a_cap_above_a_page_expires_what_the_page_holds(self, breach):
         """A full page leaves its last instant to the next read, hence 999."""
         verdicts = [_at(breach, f"vrd-{n:05d}", _T0 + timedelta(seconds=n)) for n in range(1100)]
@@ -501,6 +500,23 @@ class TestWhatASweepSaysItRead:
         ]
         assert reads == 5
 
+    async def test_a_verdict_passed_over_unread_is_not_counted(self, breach):
+        """Core answers the expiry sweep with one too young for it."""
+        now = _T0 + timedelta(days=8)
+        core = _Core([_at(breach, "vrd-old", _T0), _at(breach, "vrd-young", now - timedelta(days=1))])
+        normal, core.get_verdicts = core.get_verdicts, None
+
+        async def _whatever_is_asked(**query):
+            return await normal(**{**query, "created_before": now.isoformat()})
+
+        core.get_verdicts = _whatever_is_asked
+        reads, said = await self._said(core, _Clock(now))
+        assert said == [
+            {"event": "outcome_expiry_sweep", "lineage_reads": 1, "expired": 1, "capped": False},
+            {"event": "outcome_resolution_sweep", "lineage_reads": 1},
+        ]
+        assert reads == 2
+
     async def test_a_sweep_with_nothing_to_examine_says_nothing(self, breach):
         core = _Core([_at(breach, "vrd-1", _T0)])
         assert await self._said(core, _Clock(_T0 + timedelta(minutes=1))) == (0, [])
@@ -524,6 +540,10 @@ class TestWhatASweepSaysItRead:
     async def test_a_verdict_whose_lineage_read_raises_is_counted(self, breach, monkeypatch):
         core = _Core([_at(breach, f"vrd-{n}", _T0 + timedelta(seconds=n)) for n in range(2)])
         monkeypatch.setattr(core, "get_descendants", AsyncMock(side_effect=httpx.ReadError("gone")))
+        with structlog.testing.capture_logs() as logs:
+            await _module(core, _Clock(_T0 + timedelta(days=8))).process_cycle()
+        assert [(e["event"], e["verdict_id"]) for e in logs if e["log_level"] == "warning"] == [
+            ("outcome_resolution_failed", "vrd-0"), ("outcome_resolution_failed", "vrd-1")]
         _, said = await self._said(core, _Clock(_T0 + timedelta(days=8)))
         assert said == [{"event": "outcome_expiry_sweep", "lineage_reads": 2, "expired": 0, "capped": False}]
 
@@ -857,6 +877,20 @@ class TestTheCursorNeverMovesBack:
 
         assert len(core.queries) == 1
         assert await module.get_state() == {"cursor": cursor.isoformat()}
+
+
+    async def test_a_halt_at_a_verdict_with_no_time_leaves_the_cursor(self, breach):
+        """Core keeps a created_at that does not parse as it was sent, and it
+        sorts as text: "2026-11-01Tnoon" comes after the cursor."""
+        core = _Core([{**breach, "id": "vrd-x", "created_at": "2026-11-01Tnoon"}])
+        core.lineage_down = True
+        module = _module(core, _Clock(_T0 + timedelta(days=1)), expiry_threshold_days=0)
+        await module.restore_state({"cursor": _T0.isoformat()})
+
+        await module.process_cycle()
+
+        assert len(core.queries) == 1
+        assert await module.get_state() == {"cursor": _T0.isoformat()}
 
 
 class TestFullPages:
