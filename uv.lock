@@ -940,7 +940,7 @@ wheels = [
 
 [[package]]
 name = "nthlayer-common"
-version = "6.7.0"
+version = "6.7.1"
 source = { editable = "../nthlayer-common" }
 dependencies = [
     { name = "anthropic" },
@@ -993,7 +993,7 @@ provides-extras = ["otel", "dev"]
 
 [[package]]
 name = "nthlayer-workers"
-version = "9.2.0"
+version = "9.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },

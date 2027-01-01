@@ -19,14 +19,14 @@ def test_tiering_config_defaults():
 def test_tiering_config_from_yaml(tmp_path):
     yaml_content = """
 evaluator:
-  model: claude-sonnet-4-20250514
+  model: claude-sonnet-5
 tiering:
   enabled: true
   default_tier: minimal
   models:
-    standard: anthropic/claude-haiku-4-20250414
-    deep: anthropic/claude-sonnet-4-20250514
-    critical: anthropic/claude-opus-4-20250514
+    standard: anthropic/claude-haiku-5-5
+    deep: anthropic/claude-sonnet-5
+    critical: anthropic/claude-opus-5
   sampling_rate: 0.10
   promotion_threshold: 0.05
 """
@@ -38,7 +38,7 @@ tiering:
     assert config.tiering.default_tier == "minimal"
     assert config.tiering.sampling_rate == 0.10
     assert config.tiering.promotion_threshold == 0.05
-    assert config.tiering.models["standard"] == "anthropic/claude-haiku-4-20250414"
+    assert config.tiering.models["standard"] == "anthropic/claude-haiku-5-5"
 
 
 def test_tiering_disabled_by_default(tmp_path):

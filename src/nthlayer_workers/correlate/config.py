@@ -5,6 +5,12 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import yaml
+from nthlayer_common.llm import DEFAULT_MODEL
+
+# For correlate's free-text calls. The default model's thinking counts against
+# it, and a reply cut short is not valid JSON, so the whole answer is lost.
+# gpt-4o takes no more than 16,384.
+DEFAULT_MAX_TOKENS = 16_000
 
 
 @dataclass
@@ -18,8 +24,8 @@ class SitRepConfig:
     )
     token_budget: int = 4000
     cache_ttl_minutes: int = 15
-    model_name: str = "claude-sonnet-4-20250514"
-    model_max_tokens: int = 4096
+    model_name: str = DEFAULT_MODEL
+    model_max_tokens: int = DEFAULT_MAX_TOKENS
     verdict_store_path: str = "verdicts.db"
     manifests_dir: str | None = None
     watching_interval: int = 300
@@ -71,9 +77,12 @@ def load_config(path: str | None = None) -> SitRepConfig:
 
     model = data.get("model", {})
     if "model" in model:
-        kwargs["model_name"] = model["model"]
-    if "max_tokens" in model:
-        kwargs["model_max_tokens"] = model["max_tokens"]
+        kwargs["model_name"] = model["model"] or DEFAULT_MODEL
+    max_tokens = model.get("max_tokens")
+    if max_tokens is not None:
+        if type(max_tokens) is not int or max_tokens < 1:  # a bool is an int
+            raise ValueError(f"model.max_tokens must be a whole number of at least 1, got {max_tokens!r}")
+        kwargs["model_max_tokens"] = max_tokens
 
     verdict = data.get("verdict", {}).get("store", {})
     if "path" in verdict:
