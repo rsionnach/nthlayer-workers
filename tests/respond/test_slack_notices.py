@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from nthlayer_common.verdicts import MemoryStore
@@ -17,12 +18,15 @@ from nthlayer_common.verdicts import create as verdict_create
 from structlog.testing import capture_logs
 
 from nthlayer_workers.respond.agents import base
+from nthlayer_workers.respond.agents.remediation import RemediationAgent
+from nthlayer_workers.respond.agents.triage import TriageAgent
 from nthlayer_workers.respond.config import RespondConfig
 from nthlayer_workers.respond.notifications import (
     build_remediation_blocks,
     build_triage_blocks,
     send_slack_notification,
 )
+from nthlayer_workers.respond.safe_actions.registry import SafeAction, SafeActionRegistry
 from nthlayer_workers.respond.types import (
     AgentRole,
     IncidentState,
@@ -90,6 +94,13 @@ def test_what_a_message_says(summary, line, builder, emoji, otherwise):
             "type": "mrkdwn",
             "text": f"nthlayer-respond \u00b7 INC-A&amp;B-1 \u00b7 confidence 0.50 \u00b7 {verdict.id}"}]},
     ]
+
+
+def _flagged(thread=None):
+    return verdict_create(
+        subject={"type": "triage", "ref": "INC-1", "summary": "s"},
+        judgment={"action": "flag", "confidence": 0.5}, producer={"system": "x"},
+        metadata={"custom": {"slack_thread_ts": thread} if thread else {}})
 
 
 def _triage(reasoning="", blast=(), team=None, severity=2):
@@ -221,11 +232,53 @@ async def test_an_answer_another_run_gave_meanwhile_is_not_told(webhook, role, t
     assert [post["text"][2:].split(" on ")[0] for post in webhook.posts] == told
 
 
-async def test_an_agent_that_did_not_answer_is_not_told_as_a_proposal(webhook):
-    module = _failing(_worker(_SharedCore(), _answers("first")), AgentRole.TRIAGE,
-                      AgentRole.REMEDIATION)
+@pytest.mark.parametrize("why", ["no answer", "no answer, sent again", "core refuses the answer"])
+@pytest.mark.parametrize("role, told", [
+    (AgentRole.TRIAGE, []), (AgentRole.REMEDIATION, [TRIAGE])])  # without a triage, no proposal
+async def test_an_agent_without_an_answer_is_not_told_as_if_it_had_one(webhook, role, told, why):
+    core = _DroppingCore()
+    module = _worker(core, _answers("first"))
+    if why == "core refuses the answer":
+        core.answers[(role.value, "flag")] = _refused(422, "invalid")
+    else:
+        _failing(module, role)
+    if why == "no answer, sent again":
+        core.answers[(role.value, "escalate")] = _refused(503, "unavailable")
+        await module.process_cycle()
+        core.answers = {}
     await module.process_cycle()
-    assert webhook.posts == []
+    assert (role.value, "escalate") in core.held()
+    assert (role.value, "flag") not in core.held()
+    assert webhook.titles() == told
+
+
+@pytest.mark.parametrize("sent_again", [False, True])
+async def test_a_proposal_is_told_before_its_action_runs(webhook, sent_again):
+    """Were it told after, a slow Slack could end the step of an action that
+    had succeeded, and fail the incident."""
+    told_by_then = []
+
+    async def run(_target, _context, **_kwargs) -> dict:
+        told_by_then.extend(webhook.titles())
+        return {"success": True, "detail": "done", "verified": True}
+
+    registry = SafeActionRegistry()
+    registry.register(SafeAction(
+        name="restart_canary", description="d", target_type="service",
+        requires_approval=False, cooldown_seconds=0, handler=run))
+    answers = _answers("first", action="restart_canary")
+    answers[AgentRole.REMEDIATION]["requires_human_approval"] = False
+    core = _DroppingCore()
+    module = _worker(core, answers)
+    module._agents[AgentRole.REMEDIATION]._registry = registry
+    if sent_again:
+        core.answers[("remediation", "flag")] = _refused(503, "unavailable")
+        await module.process_cycle()
+        assert told_by_then == []
+        core.answers = {}
+    await module.process_cycle()
+    assert _incident(module).state == IncidentState.RESOLVED
+    assert told_by_then == [TRIAGE, REMEDIATION]
 
 
 async def test_a_message_that_cannot_be_built_does_not_stop_the_incident(webhook, monkeypatch):
@@ -244,29 +297,36 @@ async def test_a_message_that_cannot_be_built_does_not_stop_the_incident(webhook
 
 
 @pytest.mark.parametrize("trigger_thread", [None, "1.0"])
-async def test_the_one_shot_command_threads_what_it_can(webhook, trigger_thread):
-    """``nthlayer-respond respond`` has a verdict store. A webhook that answers
-    with a ``ts``, as Slack's own API does, starts the thread."""
+@pytest.mark.parametrize("agent_type, title", [
+    (TriageAgent, TRIAGE), (RemediationAgent, REMEDIATION)])
+async def test_the_one_shot_command_threads_what_it_can(
+    webhook, sample_context, agent_type, title, trigger_thread,
+):
+    """``nthlayer-respond respond`` gives its agents a verdict store and no core.
+    A webhook that answers with a ``ts``, as Slack's own API does, starts the
+    thread."""
     webhook.body = '{"ts": "2.0"}'
     store = MemoryStore()
-    trigger, verdict = (verdict_create(
-        subject={"type": "triage", "ref": "INC-1", "summary": "s"},
-        judgment={"action": "flag", "confidence": 0.5}, producer={"system": "x"},
-        metadata={"custom": {"slack_thread_ts": thread} if thread else {}})
-        for thread in (trigger_thread, None))
+    trigger = _flagged(thread=trigger_thread)
     store.put(trigger)
-    store.put(verdict)
-    await send_slack_notification(
-        verdict, build_triage_blocks, verdict_store=store, trigger_verdict_ids=[trigger.id])
-    assert [post.get("thread_ts") for post in webhook.posts] == [trigger_thread]
-    assert store.get(verdict.id).metadata.custom == (
-        {} if trigger_thread else {"slack_thread_ts": "2.0"})
-    # Without a store the verdict is left as it is: core has it already.
-    other = verdict_create(subject={"type": "triage", "ref": "INC-1", "summary": "s"},
-                           judgment={"action": "flag", "confidence": 0.5},
-                           producer={"system": "x"}, metadata={"custom": {}})
-    await send_slack_notification(other, build_triage_blocks, trigger_verdict_ids=[trigger.id])
-    assert (len(webhook.posts), other.metadata.custom) == (2, {})
+    sample_context.trigger_verdict_ids = [trigger.id]
+    more = {"safe_action_registry": None} if agent_type is RemediationAgent else {}
+    agent = agent_type(model="test/test", max_tokens=100, verdict_store=store, **more)
+    agent._call_model_structured = AsyncMock(
+        return_value=json.dumps(_answers("first")[agent.role]))
+    await agent.execute(sample_context)
+    assert [(post["blocks"][0]["text"]["text"], post.get("thread_ts"))
+            for post in webhook.posts] == [(title, trigger_thread)]
+    (verdict_id,) = sample_context.verdict_chain
+    assert store.get(verdict_id).metadata.custom.get("slack_thread_ts") == (
+        None if trigger_thread else "2.0")
+
+
+async def test_without_a_store_a_verdict_is_left_as_core_has_it(webhook):
+    webhook.body = '{"ts": "2.0"}'
+    verdict = _flagged()
+    await send_slack_notification(verdict, build_triage_blocks, trigger_verdict_ids=["vrd-1"])
+    assert (len(webhook.posts), verdict.metadata.custom) == (1, {})
 
 
 @pytest.mark.parametrize("status", [404, 429, 500])
