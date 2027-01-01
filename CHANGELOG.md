@@ -6,6 +6,20 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [9.3.0](https://github.com/rsionnach/nthlayer-workers/compare/v9.2.1...v9.3.0) (2027-01-01)
+
+
+### Features
+
+* correlate correlate takes --max-tokens (opensrm-s6f4m) ([8e34f90](https://github.com/rsionnach/nthlayer-workers/commit/8e34f90ec797cc472f9e19fc54f0c342e05a50be))
+
+
+### Bug Fixes
+
+* give correlate's model calls more time and room to answer (opensrm-s6f4m) ([d71491e](https://github.com/rsionnach/nthlayer-workers/commit/d71491ec55b1d2fa2262d708caaf4d38a8f62ae0))
+* price the current models in measure's cost (opensrm-s6f4m) ([53a075a](https://github.com/rsionnach/nthlayer-workers/commit/53a075aaa851c3392003520071cf6bf061c64b30))
+* take the default model from nthlayer-common, the old one is retired (opensrm-s6f4m) ([884c0d5](https://github.com/rsionnach/nthlayer-workers/commit/884c0d50236b28401f077653c88f791829e02828))
+
 ## [9.2.1](https://github.com/rsionnach/nthlayer-workers/compare/v9.2.0...v9.2.1) (2026-12-31)
 
 
