@@ -165,6 +165,8 @@ class TestSlackBackend:
 
         sent = [call.kwargs["blocks"] for call in mock_client.post_message.await_args_list]
         assert [{block["type"] for block in blocks} for blocks in sent] == [{"header", "section"}] * 2
+        # A section can carry a button too, as its accessory.
+        assert {key for blocks in sent for block in blocks for key in block} == {"type", "text"}
 
     @pytest.mark.asyncio
     async def test_send_failure_returns_error_result(self):

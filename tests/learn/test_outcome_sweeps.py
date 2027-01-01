@@ -470,8 +470,8 @@ class TestWhatASweepSaysItRead:
         before = len(core.lineage_reads)
         with structlog.testing.capture_logs() as logs:
             await _module(core, clock, **kwargs).process_cycle()
-        said = [{k: v for k, v in e.items() if k != "log_level"} for e in logs
-                if e["event"] in ("outcome_expiry_sweep", "outcome_resolution_sweep")]
+        said = [e for e in logs if e["event"] in ("outcome_expiry_sweep", "outcome_resolution_sweep")]
+        assert all(e.pop("log_level") == "info" for e in said)
         return len(core.lineage_reads) - before, said
 
     async def test_each_sweep_counts_its_own(self, breach):
@@ -499,10 +499,20 @@ class TestWhatASweepSaysItRead:
         assert said == [{"event": "outcome_expiry_sweep", "examined": 2, "expired": 0, "capped": False}]
 
     async def test_the_verdict_a_sweep_stops_at_is_counted(self, breach):
+        """Both sweeps stop at it: the second reads what the first could not."""
         core = _Core([_at(breach, f"vrd-{n}", _T0 + timedelta(seconds=n)) for n in range(2)])
         core.lineage_down = True
-        _, said = await self._said(core, _Clock(_T0 + timedelta(days=1)))
-        assert said == [{"event": "outcome_resolution_sweep", "examined": 1}]
+        _, said = await self._said(core, _Clock(_T0 + timedelta(days=8)))
+        assert said == [
+            {"event": "outcome_expiry_sweep", "examined": 1, "expired": 0, "capped": False},
+            {"event": "outcome_resolution_sweep", "examined": 1},
+        ]
+
+    async def test_a_verdict_whose_lineage_read_raises_is_counted(self, breach, monkeypatch):
+        core = _Core([_at(breach, f"vrd-{n}", _T0 + timedelta(seconds=n)) for n in range(2)])
+        monkeypatch.setattr(core, "get_descendants", AsyncMock(side_effect=httpx.ReadError("gone")))
+        _, said = await self._said(core, _Clock(_T0 + timedelta(days=8)))
+        assert said == [{"event": "outcome_expiry_sweep", "examined": 2, "expired": 0, "capped": False}]
 
 
 # nthlayer-common api_client.py: a transport failure comes back as status_code

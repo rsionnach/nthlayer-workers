@@ -46,7 +46,7 @@ def test_these_names_do_not_fit_in_a_path_or_are_changed_all_the_same(name):
 @pytest.mark.parametrize("name, part", [
     ("payment-api", "payment-api"), ("Payment_API.v2", "Payment_API.v2"), ("équipe9", "équipe9"),
     ("team/pay", "team-pay"), ("team pay", "team-pay"), ("a?b#c%d", "a-b-c-d"), ("a:b", "a-b"),
-    (99, "99"), ("", ""),
+    ("a\\b", "a-b"), ("a\nb\x00", "a-b-"), ("a\ud800", "a-"), ("../a", "..-a"), (99, "99"), ("", ""),
 ])
 def test_id_part(name, part):
     assert id_part(name) == part
@@ -73,9 +73,10 @@ async def _measured(service: str, slo: str) -> tuple[list[dict], list[dict]]:
             [call.args[0]["data"] for call in client.submit_assessment.await_args_list])
 
 
-@pytest.mark.parametrize("service, slo", [
-    *((name, "reversal_rate") for name in NAMES), *(("pay", name) for name in NAMES)])
-async def test_measures_ids(service, slo):
+@pytest.mark.parametrize("whose", ["service", "slo"])
+@pytest.mark.parametrize("name", NAMES)
+async def test_measures_ids(name, whose):
+    service, slo = (name, "reversal_rate") if whose == "service" else ("pay", name)
     verdicts, assessments = await _measured(service, slo)
     records = verdicts + assessments
     part, slo_part = id_part(service), id_part(slo)
@@ -111,9 +112,10 @@ class _AnyQuery(dict):
         return [self.series]
 
 
-@pytest.mark.parametrize("service, environment", [
-    *((name, "production") for name in NAMES), *(("pay", name) for name in NAMES)])
-async def test_the_snapshots_and_the_incidents_ids(service, environment):
+@pytest.mark.parametrize("whose", ["service", "environment"])
+@pytest.mark.parametrize("name", NAMES)
+async def test_the_snapshots_and_the_incidents_ids(name, whose):
+    service, environment = (name, "production") if whose == "service" else ("pay", name)
     breach = _breach("vrd-1", "2026-12-27T11:30:00+00:00")
     snapshot = await _snapshot(breach, service=service, environment=environment)
     assert snapshot["id"][:-17] == f"csn-{id_part(service)}-{id_part(environment)}"
