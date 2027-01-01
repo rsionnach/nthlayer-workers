@@ -297,12 +297,12 @@ def test_a_fix_someone_pushed_is_not_overwritten(repo):
 BOT = ("-c", "user.name=x", "-c", f"user.email={proposer.EMAIL}")
 
 
-def _merge(repo: Repo, side: str, change=lambda: None) -> None:
-    """Merge into HEAD by the Actions bot, so only what it holds can be a person's."""
-    repo.git(*BOT, "merge", "-q", "--no-ff", "--no-commit", side)
+def _merge(repo: Repo, side: str, change=lambda: None, by: tuple[str, ...] = BOT) -> None:
+    """Merge into HEAD, by the Actions bot unless told: what it holds can be a person's."""
+    repo.git(*by, "merge", "-q", "--no-ff", "--no-commit", side)
     change()
     repo.git("add", "-A")
-    repo.git(*BOT, "commit", "-qm", "merge")
+    repo.git(*by, "commit", "-qm", "merge")
 
 
 def _add(repo: Repo, step: str, number: int) -> str:
@@ -391,11 +391,13 @@ def test_only_the_actions_bots_own_address_is_the_jobs(
     assert email in _refusal(repo, monkeypatch, pull_request)
 
 
-@pytest.mark.parametrize("pull_request", ["", "7"])
+@pytest.mark.parametrize("pull_request, email", [
+    ("", proposer.EMAIL), ("7", proposer.EMAIL), ("7", "one@example.com"),
+    ("", "noreply@github.com"), ("7", "noreply@github.com")])  # merged on GitHub's pages
 @pytest.mark.parametrize("command", [
     "echo x > new.py", "echo x > old.py", "rm old.py", "mv old.py new.py", "chmod +x old.py",
     "ln -sf uv.lock old.py", "echo x > uv.lock", "mkdir 'a b' && echo x > 'a b/c.py'"])
-def test_any_change_made_in_a_merge_is_work(repo, monkeypatch, command, pull_request):
+def test_any_change_made_in_a_merge_is_work(repo, monkeypatch, command, pull_request, email):
     repo.commit("old\n" * 9, "one@example.com", name="old.py")
     repo.git("checkout", "-q", "--detach")
     repo.commit("x", proposer.EMAIL, name="bot.py")
@@ -403,7 +405,8 @@ def test_any_change_made_in_a_merge_is_work(repo, monkeypatch, command, pull_req
     repo.git("checkout", "-q", "main")
     repo.commit("more", "one@example.com", name="more.py")
     repo.git("checkout", "-q", "--detach", here)
-    _merge(repo, "main", lambda: subprocess.run(command, shell=True, cwd=repo.clone, check=True))
+    _merge(repo, "main", lambda: subprocess.run(command, shell=True, cwd=repo.clone, check=True),
+           by=("-c", "user.name=x", "-c", f"user.email={email}"))
     assert _refusal(repo, monkeypatch, pull_request)
 
 
@@ -503,27 +506,41 @@ def test_a_push_that_came_in_between_is_not_overwritten(repo, monkeypatch):
 
 
 @pytest.mark.parametrize("pull_request", ["", "7"])
-def test_a_push_during_the_run_is_not_overwritten(repo, monkeypatch, pull_request):
-    """The branch was the job's own when it looked; a fix came before its push."""
+def test_a_push_at_any_moment_of_the_run_is_not_overwritten(repo, monkeypatch, pull_request):
+    """The branch was the job's own when it looked. A fix comes before the next
+    command it runs, or the one after, and so on up to its own push."""
     repo.upgrade(textual="8.2.6", rich="14.3.4")
     assert repo.propose().returncode == 0
+    ours = repo.branch()
     repo.git("fetch", "-q", "origin")
     repo.git("checkout", "-q", "--detach", "origin/lock-refresh")
     repo.commit("fixed", "one@example.com", name="fix.py")
-    describe = proposer.describe
-
-    def describe_while_someone_pushes(old, new):
-        repo.git("push", "-q", "origin", "HEAD:refs/heads/lock-refresh")
-        return describe(old, new)
-
-    repo.upgrade(textual="8.2.8", rich="14.3.4")
-    monkeypatch.chdir(repo.checkout())
+    theirs = repo.git("rev-parse", "HEAD")
     monkeypatch.setattr(proposer, "_open_pull_request", lambda: pull_request)
-    monkeypatch.setattr(proposer, "describe", describe_while_someone_pushes)
-    with pytest.raises(subprocess.CalledProcessError) as failed:
-        proposer.propose()
-    assert failed.value.cmd[:2] == ("git", "push")
-    assert repo.branch() == repo.git("rev-parse", "HEAD")
+    run, moments = proposer._run, []
+
+    def run_while_someone_pushes(*command):
+        if ran and ran[-1] == ("git", "ls-remote", "origin", "refs/heads/lock-refresh") or after:
+            after.append(command)
+        if len(after) == moment:
+            repo.git("push", "-q", "origin", f"{theirs}:refs/heads/lock-refresh")
+        ran.append(command)
+        return run(*command)
+
+    monkeypatch.setattr(proposer, "_run", run_while_someone_pushes)
+    while not moments or moments[-1] != ("git", "push"):
+        moment, ran, after = len(moments) + 1, [], []
+        repo.git("push", "-qf", "origin", f"{ours}:refs/heads/lock-refresh")
+        repo.upgrade(textual="8.2.8", rich="14.3.4")
+        monkeypatch.chdir(repo.checkout())
+        with pytest.raises(subprocess.CalledProcessError) as failed:
+            proposer.propose()
+        assert failed.value.cmd[:2] == ("git", "push"), after
+        assert repo.branch() == theirs, after
+        moments.append(after[moment - 1][:2])
+    # The check, the lock's old text, the commit, whether to push, and the push.
+    assert {("git", "fetch"), ("git", "log"), ("git", "show")} <= set(moments)
+    assert moments.count(("git", "push")) == 1
 
 
 @pytest.mark.parametrize("upgraded", [True, False])
@@ -567,6 +584,22 @@ def test_the_body_puts_what_may_break_first():
         "**Other updates**", "- a 1.2.3 -> 1.9.0", "- c 0.4.1 -> 0.4.2",
         "**Added**", "- extra 1.0", "- new 0.1", "**Removed**", "- gone 1.0", "- lost 3.1",
     ]
+
+
+@pytest.mark.parametrize("old, new, may_break", [
+    ("14.3.4", "15.0.0", True), ("14.3.4", "14.10.0", False), ("1.9", "10.0", True),
+    ("14.3", "24.0", True),
+    ("0.27.2", "0.28.1", True), ("0.27.2", "0.27.10", False), ("0.1.5", "0.10.0", True),
+    ("0.9", "1.0", True), ("26.1", "26.4", False), ("2026.4.9", "2026.12.1", False),
+    ("7", "8", True), ("10.2", "1.9", True), ("1.0", "?", True),
+    ("2.5, 3.0", "3.0", True), ("3.0", "2.5, 3.0", True), ("2.5, 3.0", "2.5", True),
+    ("10.1, 20.1", "10.2, 20.5", False), ("0.27, 1.0", "0.28, 1.0", True),
+])
+def test_what_may_break_is_said_of_real_versions(old, new, may_break):
+    """A new major may, and below 1.0 a new minor, in any version held."""
+    heading = "May break (a new major, or a new 0.x)" if may_break else "Other updates"
+    assert proposer.describe({"a": old}, {"a": new}).split("\n\n")[2:] == [
+        f"**{heading}**\n- a {old} -> {new}\n"]
 
 
 def test_one_of_several_versions_moving_a_major_may_break():
