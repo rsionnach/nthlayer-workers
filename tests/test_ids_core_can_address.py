@@ -127,7 +127,7 @@ async def test_measures_ids(name, whose):
     _assert_sent_as_it_is(slo, [evaluation])
     (breach,) = [v for v in verdicts if v["id"].startswith("vrd-breach-")]
     assert breach["metadata"]["custom"]["slo_name"] == slo
-    assert breach["metadata"]["custom"]["current_value"] is not None  # found by both names
+    assert breach["metadata"]["custom"]["target"] is not None  # looked up by both names
     assert list(state["autonomy_levels"]) == [service]
     (threshold,) = state["threshold_state"].values()
     assert threshold["service"] == service and threshold["base"].startswith(f"{service}:")
