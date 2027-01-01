@@ -45,6 +45,11 @@ from nthlayer_workers.respond.context_store import (
     incident_context_to_dict,
 )
 from nthlayer_workers.respond.coordinator import HANDOVER_PENDING, Coordinator, mark_failed
+from nthlayer_workers.respond.safe_actions.registry import (
+    RUN_FAILED,
+    RUN_UNVERIFIED,
+    run_shortfall,
+)
 from nthlayer_workers.respond.types import (
     TERMINAL_STATES,
     AgentRole,
@@ -108,12 +113,12 @@ _CASE_RESOLUTION_BY_STATUS = {
 APPROVAL_EXECUTION = "approval_execution"
 EXECUTION_STARTED = "started"
 EXECUTION_SUCCEEDED = "succeeded"
-EXECUTION_FAILED = "failed"
+EXECUTION_FAILED = RUN_FAILED
 EXECUTION_INTERRUPTED = "interrupted"
 # The call succeeded but its verify check did not pass (failed, could not
 # run, returned no data, or there is none): the action ran, and is not
 # counted as done [opensrm-7vt9, actuation decision rule 2].
-EXECUTION_UNVERIFIED = "unverified"
+EXECUTION_UNVERIFIED = RUN_UNVERIFIED
 # APPROVAL_DECISION: how a waiting incident left AWAITING_APPROVAL without a
 # successful run, {"decision", "reason", ...}.
 APPROVAL_DECISION = "approval_decision"
@@ -142,6 +147,12 @@ PRUNED_TRIGGERS_KEPT = 1000
 # Default off: an approved proposal then waits, as it did before.
 APPROVED_ACTIONS_ENV = "RESPOND_APPROVED_ACTIONS"
 
+
+# Why a run that does not count as done escalates.
+_SHORTFALL_REASON = {
+    EXECUTION_FAILED: "execution_failed",
+    EXECUTION_UNVERIFIED: "verification_failed",
+}
 
 # What an escalation's verdict says happened to the action, by reason.
 # Any reason not listed escalated before the handler was called.
@@ -1091,21 +1102,15 @@ class RespondModule:
             )
         except Exception as exc:  # noqa: BLE001
             result = {"success": False, "detail": f"{type(exc).__name__}: {exc}"}
-        detail = str(result.get("detail", ""))
-        if result.get("success") is not True:
-            execution.update(state=EXECUTION_FAILED, detail=detail)
-            await self._escalate_approval(context, "execution_failed", detail=detail, **approval)
-            return
-        # Success means verified [opensrm-7vt9]: a call that returned 200 and
-        # changed nothing is the case the verify check exists for. Anything
-        # but a passed check leaves the incident open with an operator.
-        if result.get("verified") is not True:
-            why = str(result.get("verification_detail") or "no verify check result")
-            detail = f"{detail}; {why}" if detail else why
-            execution.update(state=EXECUTION_UNVERIFIED, detail=detail)
+        detail = str(result.get("detail") or "")
+        shortfall = run_shortfall(result)
+        if shortfall is not None:  # the incident stays open, with an operator
+            kind, why = shortfall
+            if kind == RUN_UNVERIFIED:
+                detail = f"{detail}; {why}" if detail else why
+            execution.update(state=kind, detail=detail)
             await self._escalate_approval(
-                context, "verification_failed", detail=detail, **approval,
-            )
+                context, _SHORTFALL_REASON[kind], detail=detail, **approval)
             return
 
         execution.update(state=EXECUTION_SUCCEEDED, detail=detail, outcome=OUTCOME_PENDING)

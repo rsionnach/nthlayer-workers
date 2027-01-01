@@ -986,13 +986,18 @@ async def test_stub_binding_is_not_an_execution():
     assert _outcome_children(core) == []
 
 
-@pytest.mark.parametrize("result", [
-    {"success": False, "detail": "argocd said no"},
-    {"success": "yes", "detail": "truthy is not success"},
-    {"detail": "no success key"},
-    RuntimeError("webhook host not allowlisted"),
+@pytest.mark.parametrize(("result", "detail"), [
+    ({"success": False, "detail": "argocd said no"}, "argocd said no"),
+    # What the check said of a call that failed changes nothing.
+    ({"success": False, "detail": "no", "verified": True, "verification_detail": "ok"}, "no"),
+    ({"success": False, "detail": "no", "verified": False, "verification_detail": "x"}, "no"),
+    ({"success": "yes", "detail": "truthy is not success"}, "truthy is not success"),
+    ({"detail": "no success key"}, "no success key"),
+    ({"success": False, "detail": None}, ""),
+    ({"success": False}, ""),
+    (RuntimeError("webhook host not allowlisted"), "RuntimeError: webhook host not allowlisted"),
 ])
-async def test_failed_run_escalates_and_leaves_the_outcome_pending(result):
+async def test_failed_run_escalates_and_leaves_the_outcome_pending(result, detail):
     core = _Core()
     module, handler = _module(core, handler_result=result)
     context = _waiting(core, module)
@@ -1001,6 +1006,9 @@ async def test_failed_run_escalates_and_leaves_the_outcome_pending(result):
     assert handler.calls == [TARGET]
     assert context.state == IncidentState.ESCALATED
     assert context.metadata[APPROVAL_DECISION]["reason"] == "execution_failed"
+    assert context.metadata[APPROVAL_DECISION]["detail"] == detail
+    execution = context.metadata[APPROVAL_EXECUTION]
+    assert (execution["state"], execution["detail"]) == ("failed", detail)
     assert _outcome_children(core) == []
 
 
