@@ -160,6 +160,11 @@ def test_the_privileged_jobs_and_their_steps_are_these():
     }
 
 
+def test_the_privileged_jobs_run_on_githubs_own_machines():
+    """A fresh one each time: a machine of ours would keep what a job left on it."""
+    assert {job["runs-on"] for job in _privileged_jobs().values()} == {"ubuntu-latest"}
+
+
 def test_the_privileged_jobs_are_granted_no_more_than_this():
     """What GITHUB_TOKEN may do in each, from the job or else its workflow."""
     workflows = {name: yaml.safe_load(text) for name, text in _workflows().items()}

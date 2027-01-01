@@ -504,6 +504,8 @@ def test_dependabot_is_not_asked_for_what_it_cannot_read():
     config = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
     (entry,) = config["updates"]
     assert (entry["package-ecosystem"], entry["directory"]) == ("github-actions", "/")
+    # Without these two it proposes nothing, and the pinned actions only grow older.
+    assert (config["version"], entry["schedule"]["interval"]) == (2, "weekly")
 
 
 def test_the_lint_rules_are_named():
