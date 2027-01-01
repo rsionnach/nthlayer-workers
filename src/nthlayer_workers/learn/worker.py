@@ -906,7 +906,7 @@ class LearnRetrospectiveModule:
     _pending: dict[str, dict] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        self._feed = ChangeFeed(self.client, (CORRELATION_SNAPSHOT,))
+        self._feed = ChangeFeed(self.client, (CORRELATION_SNAPSHOT,), module=self.name)
 
     @property
     def name(self) -> str:

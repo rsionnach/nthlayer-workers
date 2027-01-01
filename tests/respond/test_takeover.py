@@ -13,8 +13,11 @@ import json
 import re
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
+from nthlayer_common.metrics import errors_total
 from nthlayer_common.verdicts import create as verdict_create
+from structlog.testing import capture_logs
 
 from nthlayer_workers.correlate.session import CorrelationDomain, SessionWindow
 from nthlayer_workers.correlate.worker import CorrelateSessionModule, verdict_to_event
@@ -226,6 +229,53 @@ async def test_an_incident_waits_while_the_stored_verdict_cannot_be_read(role):
     assert chain[-1] == _incident(first).verdict_chain[-1]
 
 
+def _read_errors() -> float:
+    return errors_total.labels(component="respond", error_type="verdict_read")._value.get()
+
+
+@pytest.mark.parametrize("answer", [
+    _refused(503, "unavailable"), _refused(0, "connection_failed"), _refused(404, "not_found"),
+    # The client lets these through (nthlayer-common ``_request``).
+    httpx.ReadError("dropped"), httpx.RemoteProtocolError("Server disconnected"),
+    httpx.DecodingError("damaged body")],  # not a TransportError, as those are
+    ids=["503", "no-answer", "404", "ReadError", "RemoteProtocolError", "DecodingError"])
+@pytest.mark.parametrize("role", [
+    AgentRole.TRIAGE, AgentRole.INVESTIGATION, AgentRole.COMMUNICATION, AgentRole.REMEDIATION,
+])
+async def test_a_stored_verdict_that_cannot_be_read_is_counted_and_waited_for(role, answer):
+    core = _SharedCore()
+    await _worker(core, _answers("first")).process_cycle()
+    stored = copy.deepcopy(core.verdicts)
+    (held,) = [i for i, v in stored.items() if v["type"] == role.value]
+    read = core.get_verdict
+
+    async def fails(verdict_id):
+        if verdict_id != held:
+            return await read(verdict_id)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    core.get_verdict = fails
+    module = _worker(core, _answers("second"))
+    before = _read_errors()
+    for n in (1, 2):  # the first time by its own answer, then by the kept one
+        with capture_logs() as logs:
+            await module.process_cycle()
+        assert _read_errors() == before + n
+        (waits,) = [e for e in logs if e["event"] == "step_waits_for_core"]
+        why = (f"0 {answer!r}" if isinstance(answer, Exception)
+               else f"{answer.status_code} {answer.error}")
+        assert (waits["reason"], waits["error"]) == ("StoredVerdictUnreadable", f"{held}: {why}")
+    assert core.verdicts == stored  # no degraded verdict
+
+    core.get_verdict = read
+    await module.process_cycle()
+    assert _read_errors() == before + 2
+    assert getattr(_incident(module), role.value) is not None
+    assert core.verdicts == stored
+
+
 async def test_waiting_does_not_repeat_updates_the_step_began_with():
     """A worker stopped inside the parallel step can save its communication
     updates with the step not completed, so the step starts with them."""
@@ -243,6 +293,24 @@ async def test_waiting_does_not_repeat_updates_the_step_began_with():
     for _ in range(3):
         await second.process_cycle()
         assert incident.communication == began_with
+
+
+async def test_a_fault_of_ours_in_that_read_is_handed_to_a_person():
+    """Waiting does not mend what is not core's or the connection's."""
+    core = _SharedCore()
+    await _worker(core, _answers("first")).process_cycle()
+    stored = set(core.verdicts)
+
+    async def broken(verdict_id):
+        raise RuntimeError("a bug")
+
+    core.get_verdict = broken
+    before = _read_errors()
+    module = _worker(core, _answers("second"))
+    await module.process_cycle()
+    assert _read_errors() == before
+    assert set(core.verdicts) > stored  # the degraded verdicts
+    assert _incident(module).state == IncidentState.ESCALATED
 
 
 async def test_a_stored_verdict_without_a_result_is_handed_to_a_person():

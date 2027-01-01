@@ -64,6 +64,8 @@ PAGE_LIMIT = 1000
 FIRST_LIST_LIMIT = 100
 # The most rows one read takes. What is left is there for the next.
 MAX_ROWS_PER_READ = 10_000
+# The most rows without a record that one log line names.
+ROWS_NAMED = 5
 
 # The largest ``after`` core takes.
 _PAST_EVERY_ROW = 2**63 - 1
@@ -111,6 +113,7 @@ class _Known:
     # these may come.
     latest: datetime | None = None  # newest created_at read
     listed: bool = False  # by the last list, if since the last settle()
+    list_error: str | None = None  # its whole list's, logged once until it changes
     unlisted_since: float | None = None  # time.monotonic(); its whole list is a 500
     shortened: bool = False  # and that was logged
 
@@ -132,8 +135,11 @@ class ChangeFeed:
       type was listed, or after ``PATIENCE_SECONDS`` from where the wait began.
     """
 
-    def __init__(self, client: CoreAPIClient, types: Iterable[RecordType]) -> None:
+    def __init__(self, client: CoreAPIClient, types: Iterable[RecordType], *,
+                 module: str) -> None:
+        """``module`` is the name of the module that reads, for the log."""
         self._client = client
+        self._module = module
         # Listed in this order: name a type before those derived from it. When
         # both are stored between the two lists, the derived record comes first
         # and its source later, never a source that seems to have led to nothing.
@@ -164,6 +170,10 @@ class ChangeFeed:
         list failed does not make it false, or one that always fails would keep
         respond's breaches waiting for good."""
         return self._up_to_date
+
+    @property
+    def _log(self) -> Any:
+        return logger.bind(module=self._module)
 
     # -- State ---------------------------------------------------------------
 
@@ -265,7 +275,7 @@ class ChangeFeed:
             before = len(new)
             await self._list(new)
             if len(new) > before:
-                logger.info("feed_resync_found_records", count=len(new) - before)
+                self._log.info("feed_resync_found_records", count=len(new) - before)
         return new
 
     async def wait(self, types: Collection[RecordType]) -> None:
@@ -295,8 +305,8 @@ class ChangeFeed:
             self._failing_since = None
             return
         if result.error == "cursor_ahead":
-            logger.warning("feed_cursor_ahead", **result.detail,
-                           remedy="core's store was replaced: listing, then following its feed")
+            self._log.warning("feed_cursor_ahead", **result.detail,
+                              remedy="core's store was replaced: listing, then following its feed")
             self._after = None
         elif _refuses_the_feed(result):
             # As when it never could: what a list returns meanwhile must not
@@ -316,9 +326,9 @@ class ChangeFeed:
         self._up_to_date = self._any_listed()
         if self._all_listed() or (
                 self._up_to_date and time.monotonic() - failing_since >= MAX_LIST_SPAN_SECONDS):
-            logger.warning("feed_cursor_given_up", after=self._after,
-                           remedy="core lists its records but does not send the rows after this one: "
-                                  "listing, then following from its newest row")
+            self._log.warning("feed_cursor_given_up", after=self._after,
+                              remedy="core lists its records but does not send the rows after this one: "
+                                     "listing, then following from its newest row")
             self._after = None
 
     async def _try_rows(self, new: list) -> APIResult | None:
@@ -333,24 +343,28 @@ class ChangeFeed:
 
     async def _read_rows(self, new: list) -> None:
         count = 0
-        without_record = 0
+        without_record: list[dict] = []
         rows = self._client.iter_events(
             after=self._after, kinds=self._kinds(), limit=PAGE_LIMIT, records=True)
         try:
             async with aclosing(rows):
                 async for row in rows:
                     self._after = row["seq"]
-                    without_record += row["record"] is None
+                    if row["record"] is None:
+                        without_record.append({key: row.get(key) for key in ("seq", "kind", "id")})
                     self._take(_type_of(row["kind"], row["record"]), row["record"], row["seq"], new)
                     count += 1
                     if count >= MAX_ROWS_PER_READ:
-                        logger.info("feed_backlog", rows_read=count, after=self._after)
+                        self._log.info("feed_backlog", rows_read=count, after=self._after)
                         return
         finally:
             if without_record:  # pruned since, or core could not send it
-                logger.warning("feed_rows_without_record", count=without_record)
+                self._log.warning("feed_rows_without_record", count=len(without_record),
+                                  first=without_record[:ROWS_NAMED])
         self._rows_to_come.clear()
-        self._feed_error = None
+        if self._feed_error is not None:
+            self._log.info("feed_read_recovered", after=self._after, was=self._feed_error)
+            self._feed_error = None
         self._up_to_date = True
 
     async def _list_then_follow(self, new: list) -> None:
@@ -380,7 +394,7 @@ class ChangeFeed:
             if now - since < PATIENCE_SECONDS:
                 return
         self._after, self._start, self._failing_since = last_seq, None, None
-        logger.info("feed_followed", after=last_seq)
+        self._log.info("feed_followed", after=last_seq)
 
     async def _one_row(self, after: int) -> APIResult:
         return await _ask(lambda: self._client.get_events(after=after, limit=1, records=True))
@@ -397,8 +411,9 @@ class ChangeFeed:
         found: list[tuple[RecordType, dict]] = []
         for record_type, known in self._known.items():
             limit = FIRST_LIST_LIMIT if known.list_from is None else PAGE_LIMIT
-            records, status = await self._newest(record_type, limit, known.list_from)
-            if status != 500:
+            records, result = await self._newest(record_type, limit, known.list_from)
+            self._log_list_error(record_type, known, None if records is not None else result)
+            if result.status_code != 500:
                 # Listed, or core is out of reach and may have all of them.
                 known.unlisted_since, known.shortened = None, False
             elif known.unlisted_since is None:
@@ -419,8 +434,8 @@ class ChangeFeed:
                 known.list_from = (_ANY_AGE if len(records) < limit
                                    else oldest and earlier(oldest, microseconds=1))
             elif len(records) == limit and all(at is not None and at > known.list_from for at in times):
-                logger.warning("feed_list_truncated", type=str(record_type), limit=limit,
-                               list_from=known.list_from.isoformat(), following=self._after is not None)
+                self._log.warning("feed_list_truncated", type=str(record_type), limit=limit,
+                                  list_from=known.list_from.isoformat(), following=self._after is not None)
         self._listed_at = time.monotonic()
         self._list_due_at = self._listed_at + (
             RESYNC_SECONDS if self._all_listed() else LIST_RETRY_SECONDS)
@@ -437,18 +452,18 @@ class ChangeFeed:
         start = earlier(datetime.now(UTC), seconds=SHORT_LIST_SECONDS)
         records, _ = await self._newest(record_type, limit, max(known.list_from or start, start))
         if records is None:
-            return None
+            return None  # logged already, as the whole list's failure
         known.list_from = known.list_from or start  # the older ones are not new
         if not known.shortened:
             known.shortened = True
-            logger.warning("feed_list_shortened", type=str(record_type), limit=limit,
-                           list_from=known.list_from.isoformat(), start=start.isoformat(),
-                           remedy="core cannot list this type whole: older records may be missed")
+            self._log.warning("feed_list_shortened", type=str(record_type), limit=limit,
+                              list_from=known.list_from.isoformat(), start=start.isoformat(),
+                              remedy="core cannot list this type whole: older records may be missed")
         return records
 
     async def _newest(self, record_type: RecordType, limit: int,
-                      list_from: datetime | None) -> tuple[list[dict] | None, int]:
-        """The newest records of a type, or None; and core's status. Those from
+                      list_from: datetime | None) -> tuple[list[dict] | None, APIResult]:
+        """The newest records of a type, or None; and core's answer. Those from
         before ``list_from`` may be among them."""
         if record_type.kind == "verdict":
             # So that an old one core cannot send does not fail every list.
@@ -458,11 +473,12 @@ class ChangeFeed:
         else:
             result = await _ask(lambda: self._client.get_assessments(
                 kind=record_type.name, limit=limit))
-        if not result.ok or not isinstance(result.data, list | None):
-            logger.warning("feed_list_failed", type=str(record_type),
-                           status_code=result.status_code, error=result.error)
-            return None, result.status_code
-        return [record for record in result.data or [] if isinstance(record, dict)], 200
+        if not result.ok:
+            return None, result
+        if not isinstance(result.data, list):
+            # A proxy's page, say: None from the client when it is not JSON.
+            return None, APIResult(ok=False, status_code=result.status_code, error="not_a_list")
+        return [record for record in result.data if isinstance(record, dict)], result
 
     def _take(self, record_type: RecordType | None, record: Any, seq: int | None,
               new: list) -> None:
@@ -492,8 +508,23 @@ class ChangeFeed:
         error = f"{result.status_code} {result.error}"
         if error != self._feed_error:
             self._feed_error = error
-            logger.warning(event, status_code=result.status_code, error=result.error,
-                           detail=result.detail)
+            self._log.warning(event, status_code=result.status_code, error=result.error,
+                              detail=result.detail)
+
+    def _log_list_error(self, record_type: RecordType, known: _Known,
+                        failed: APIResult | None) -> None:
+        """Note how the whole list of a type went; ``failed`` is None when core
+        gave it."""
+        error = None if failed is None else f"{failed.status_code} {failed.error}"
+        if error == known.list_error:
+            return
+        if failed is None:
+            self._log.info("feed_list_recovered", type=str(record_type), was=known.list_error)
+        else:
+            self._log.warning("feed_list_failed", type=str(record_type),
+                              status_code=failed.status_code, error=failed.error,
+                              detail=failed.detail)
+        known.list_error = error
 
 
 async def _ask(call: Callable[[], Awaitable[APIResult]]) -> APIResult:

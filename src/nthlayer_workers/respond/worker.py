@@ -316,7 +316,8 @@ class RespondModule:
     _registry: SafeActionRegistry | None = None
 
     def __post_init__(self) -> None:
-        self._feed = ChangeFeed(self.client, (QUALITY_BREACH, CORRELATION_SNAPSHOT))
+        self._feed = ChangeFeed(self.client, (QUALITY_BREACH, CORRELATION_SNAPSHOT),
+                                module=self.name)
 
     @property
     def name(self) -> str:

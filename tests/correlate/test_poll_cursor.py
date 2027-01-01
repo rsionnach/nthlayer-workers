@@ -209,6 +209,98 @@ async def test_a_snapshot_core_will_never_take_does_not_hold_back_the_next(no_ll
     assert [p["data"]["parent_ids"] for p in _posted(core)] == [["bad"], ["good"]]
 
 
+def _sending(logs) -> list[dict]:
+    return [e for e in logs if e["event"].startswith("correlate_snapshot_")]
+
+
+async def test_a_snapshot_another_worker_stored_is_not_a_failure(no_llm):
+    """A worker that takes the module over builds the last window again, with
+    another time in it: core holds the first under the same id."""
+    core = FeedCore()
+    core._store("verdict", _verdict("breach", _now()))
+    await CorrelateSessionModule(client=core.client()).process_cycle()
+    ((_, sid),) = [key for key in core.records if key[0] == "assessment"]
+    first = json.dumps(core.records["assessment", sid])
+
+    module = CorrelateSessionModule(client=core.client())
+    with capture_logs() as logs:
+        await module.process_cycle()
+    assert _sending(logs) == [{"event": "correlate_snapshot_already_stored", "log_level": "info",
+                               "snapshot_id": sid, "domain": "svc:production"}]
+    assert json.dumps(core.records["assessment", sid]) == first
+    assert "unsent" not in await module.get_state()
+
+
+async def test_a_snapshot_already_stored_does_not_hold_back_the_next(no_llm):
+    core = _Core()
+    module = CorrelateSessionModule(client=core)
+    core.add(_verdict("a", _now()), {**_verdict("b", _now()), "service": "b"})
+    core.submit.side_effect = [
+        APIResult(ok=False, status_code=409, error="duplicate", detail={"id": "x"}), _TAKEN]
+    with capture_logs() as logs:
+        await module.process_cycle()
+    a, b = _posted(core)
+    assert [(e["event"], e["snapshot_id"], e["domain"]) for e in _sending(logs)] == [
+        ("correlate_snapshot_already_stored", a["id"], f"{a['service']}:production"),
+        ("correlate_snapshot_emitted", b["id"], f"{b['service']}:production")]
+
+
+async def test_a_stored_snapshot_ends_the_300_seconds_of_refusals(no_llm, clock):
+    core = _Core()
+    module = CorrelateSessionModule(client=core)
+    core.add(_verdict("first", _now()))
+    core.submit.return_value = _REFUSED
+    await module.process_cycle()
+    clock.now += 299
+    core.submit.return_value = APIResult(ok=False, status_code=409, error="duplicate")
+    await module.process_cycle()
+    core.add(_verdict("second", _now()))
+    core.submit.return_value = _REFUSED
+    clock.now += 299
+    await module.process_cycle()
+    core.submit.return_value = _TAKEN
+    await module.process_cycle()
+    assert core.snapshots == [["second"]]
+
+
+@pytest.mark.parametrize("answer, dropped", [
+    (APIResult(ok=False, status_code=503, error="http_503"), False),
+    (APIResult(ok=False, status_code=0, error="connection_failed", detail={"message": "m"}), False),
+    (APIResult(ok=False, status_code=422, error="assessment_invalid", detail={"field": "f"}), True),
+    # Not core's answer for an id it holds.
+    (APIResult(ok=False, status_code=409, error="conflict"), True),
+    (APIResult(ok=False, status_code=503, error="duplicate"), False),
+])
+async def test_a_snapshot_core_did_not_take_is_logged_with_why(no_llm, answer, dropped):
+    core = _Core()
+    module = CorrelateSessionModule(client=core)
+    core.add(*[{**_verdict(f"v{n}", _now()), "service": f"s{n}"} for n in range(3)])
+    core.submit.return_value = answer
+    with capture_logs() as logs:
+        await module.process_cycle()
+    posted = _posted(core)
+    assert len(posted) == (3 if dropped else 1)
+    assert _sending(logs) == [
+        {"event": "correlate_snapshot_submit_failed", "log_level": "warning",
+         "snapshot_id": p["id"], "domain": f"{p['service']}:production",
+         "status_code": answer.status_code, "error": answer.error, "detail": answer.detail,
+         "dropped": dropped, "unsent": 2 - n if dropped else 3}
+        for n, p in enumerate(posted)]
+
+
+async def test_a_snapshot_core_took_is_logged_with_its_id(no_llm):
+    core = _Core()
+    module = CorrelateSessionModule(client=core)
+    core.add(_verdict("v", _now()))
+    with capture_logs() as logs:
+        await module.process_cycle()
+    (sent,) = _posted(core)
+    assert _sending(logs) == [{
+        "event": "correlate_snapshot_emitted", "log_level": "info", "snapshot_id": sent["id"],
+        "domain": "svc:production", "event_count": 1,
+        "close_reason": sent["data"]["window"]["close_reason"]}]
+
+
 async def test_an_unsent_snapshot_is_sent_after_a_restart(no_llm):
     core = _Core()
     module = CorrelateSessionModule(client=core)

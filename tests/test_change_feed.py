@@ -6,17 +6,20 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
 import time
+from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 
 import httpx
 import pytest
-from nthlayer_common.api_client import CoreAPIClient, CoreAPIError
+from nthlayer_common.api_client import APIResult, CoreAPIClient, CoreAPIError
 from structlog.testing import capture_logs
 
 from nthlayer_workers import change_feed
 from nthlayer_workers.change_feed import (
+    FIRST_LIST_LIMIT,
     LATE_SECONDS,
     LIST_RETRY_SECONDS,
     MAX_LIST_SPAN_SECONDS,
@@ -26,6 +29,7 @@ from nthlayer_workers.change_feed import (
     SHORT_LIST_SECONDS,
     SLO_STATUS,
     ChangeFeed,
+    RecordType,
 )
 from tests.core_feed import FeedCore, Refused
 
@@ -56,7 +60,7 @@ def core() -> FeedCore:
 
 
 def _feed(core: FeedCore) -> ChangeFeed:
-    return ChangeFeed(core.client(), TYPES)
+    return ChangeFeed(core.client(), TYPES, module="m")
 
 
 async def _ids(feed: ChangeFeed, unfinished=()) -> list[str]:
@@ -144,7 +148,24 @@ async def test_a_row_whose_record_is_gone_is_passed_over(core):
     del core.records["verdict", "gone"]
     with capture_logs() as logs:
         assert await _ids(feed) == ["kept"]
-    assert [e["count"] for e in logs if e["event"] == "feed_rows_without_record"] == [1]
+    assert [(e["count"], e["first"]) for e in logs if e["event"] == "feed_rows_without_record"] == [
+        (1, [{"seq": 1, "kind": "verdict", "id": "gone"}])]
+
+
+async def test_the_first_rows_without_a_record_are_named_and_all_are_counted(core):
+    feed = _feed(core)
+    await _ids(feed)
+    for n in range(4):
+        core.verdict(f"v{n}", _ago(1))
+        core.assessment(f"a{n}", _ago(1))
+    core.records = {key: r for key, r in core.records.items() if r["id"] == "a0"}
+    with capture_logs() as logs:
+        assert await _ids(feed) == ["a0"]
+    ((count, first),) = [(e["count"], [(r["seq"], r["kind"], r["id"]) for r in e["first"]])
+                         for e in logs if e["event"] == "feed_rows_without_record"]
+    assert count == 7
+    assert first == [(1, "verdict", "v0"), (3, "verdict", "v1"), (4, "assessment", "a1"),
+                     (5, "verdict", "v2"), (6, "assessment", "a2")]
 
 
 # -- first run ---------------------------------------------------------------
@@ -248,7 +269,7 @@ async def test_a_state_that_does_not_read_as_one_costs_a_list(core, state):
 async def test_a_type_added_since_the_state_was_saved_is_read_from_the_start(core):
     core.assessment("a", _ago(6))
     core.verdict("v", _ago(5))
-    before = ChangeFeed(core.client(), [QUALITY_BREACH])
+    before = ChangeFeed(core.client(), [QUALITY_BREACH], module="m")
     assert await _ids(before) == ["v"]
     assert await _ids(_restarted(before, core)) == ["a"]
 
@@ -569,7 +590,7 @@ async def test_a_late_record_still_open_does_not_bring_old_ones_back(core, clock
 
 
 async def test_only_the_kinds_of_its_types_are_asked_for(core):
-    feed = ChangeFeed(core.client(), (SLO_STATUS,))
+    feed = ChangeFeed(core.client(), (SLO_STATUS,), module="m")
     await _ids(feed)
     await _ids(feed)
     path, params = core.requests[-1]
@@ -1376,6 +1397,7 @@ async def test_what_is_logged(core, clock, monkeypatch):
     assert await cycle() == [("feed_read_failed", "warning", 500)]
     assert await cycle() == []
     del core.fail["/events"]
+    assert await cycle() == [("feed_read_recovered", "info", None)]
     assert await cycle() == []
     core.fail["/events"] = 500  # the same, after it had passed
     assert await cycle() == [("feed_read_failed", "warning", 500)]
@@ -1385,10 +1407,458 @@ async def test_what_is_logged(core, clock, monkeypatch):
     core.fail["quality_breach"] = 500
     assert await cycle() == [("feed_list_failed", "warning", 500)]
     core.fail.clear()
-    assert await cycle() == [("feed_followed", "info", None)]
+    assert await cycle() == [("feed_list_recovered", "info", None), ("feed_followed", "info", None)]
+    assert await cycle() == [("feed_read_recovered", "info", None)]
     assert await cycle() == []
     core.fail["/events"] = 404
     assert await cycle() == [("feed_not_served", "warning", 404)]
+
+
+def _logged(logs, event: str, *keys: str) -> list[tuple]:
+    return [tuple(e[key] for key in keys) for e in logs if e["event"] == event]
+
+
+async def test_a_recovery_says_what_had_failed(core, monkeypatch):
+    feed = _feed(core)
+    await _ids(feed)
+    core.fail["/events"] = 503
+    await _ids(feed)
+    core.fail["/events"] = 500
+    await _ids(feed)
+    core.fail.clear()
+    # Not while rows are left: the read has not come to the feed's end.
+    monkeypatch.setattr(change_feed, "MAX_ROWS_PER_READ", 2)
+    for n in range(3):
+        core.verdict(f"v{n}", _ago(1))
+    with capture_logs() as logs:
+        await _ids(feed)
+        assert _logged(logs, "feed_read_recovered") == []
+        await _ids(feed)
+        await _ids(feed)
+    assert _logged(logs, "feed_read_recovered", "after", "was") == [(3, "500 http_500")]
+
+
+async def test_a_feed_that_never_failed_does_not_recover(core):
+    with capture_logs() as logs:
+        for _ in range(3):
+            await _ids(feed := _feed(core))
+            await _ids(feed)
+    assert set(_events_logged(logs)) == {"feed_followed"}
+
+
+async def test_a_failed_list_is_logged_once_for_each_type_and_error(core, clock):
+    core.fail = {"/events": 404, "quality_breach": 500, "slo_status": 500}
+    feed = _feed(core)
+    keys = ("type", "status_code", "error")
+    breach, slo = str(QUALITY_BREACH), str(SLO_STATUS)
+
+    async def cycles() -> list[tuple]:
+        with capture_logs() as logs:
+            for _ in range(3):
+                clock.now += LIST_RETRY_SECONDS
+                await _ids(feed)
+        return [(e["event"].removeprefix("feed_list_"), *(e.get(k) for k in (*keys, "was")))
+                for e in logs if e["event"].startswith("feed_list_")]
+
+    assert await cycles() == [("failed", breach, 500, "http_500", None),
+                              ("failed", slo, 500, "http_500", None)]
+    core.fail["slo_status"] = 503
+    assert await cycles() == [("failed", slo, 503, "http_503", None)]
+    del core.fail["quality_breach"]
+    assert await cycles() == [("recovered", breach, None, None, "500 http_500")]
+    core.fail["quality_breach"] = 500  # the same, after it had passed
+    assert await cycles() == [("failed", breach, 500, "http_500", None)]
+    del core.fail["quality_breach"], core.fail["slo_status"]
+    assert await cycles() == [("recovered", breach, None, None, "500 http_500"),
+                              ("recovered", slo, None, None, "503 http_503")]
+
+
+async def test_a_list_that_is_not_one_is_a_failure_that_is_logged(core):
+    core._list = lambda *_: {"error": "x"}
+    with capture_logs() as logs:
+        await _ids(_feed(core))
+    assert _logged(logs, "feed_list_failed", "type", "status_code") == [
+        (str(QUALITY_BREACH), 200), (str(SLO_STATUS), 200)]
+
+
+@pytest.mark.parametrize("kind", ["verdict", "assessment"])
+async def test_a_list_and_its_short_one_say_each_change_once(core, clock, kind):
+    """``nan`` is in the way of the whole list only, ``fresh`` of both."""
+    core.serves_records = False
+    feed = _feed(core)
+    await _ids(feed)
+    store = getattr(core, kind)
+    store("nan", _ago(SHORT_LIST_SECONDS + 100))
+    for n in range(100):
+        store(f"new{n}", _ago(100))
+    store("fresh", _ago(1))
+    core.unsendable.update({"nan", "fresh"})
+
+    async def cycle() -> list[str]:
+        clock.now += SHORT_LIST_SECONDS
+        with capture_logs() as logs:
+            await _ids(feed)
+        return [e for e in _events_logged(logs)
+                if e.startswith("feed_list_") and e != "feed_list_truncated"]
+
+    assert await cycle() == ["feed_list_failed"]
+    for _ in range(3):  # the short list is asked for, and fails as well
+        assert await cycle() == []
+    core.unsendable.remove("fresh")
+    assert await cycle() == ["feed_list_shortened"]
+    if kind == "assessment":  # its list has no start, so the record stays in the way
+        assert await cycle() == []
+        core.unsendable.add("fresh")
+        assert await cycle() == []
+        core.unsendable.remove("fresh")
+        assert await cycle() == []
+        core.unsendable.clear()
+    assert await cycle() == ["feed_list_recovered"]
+    assert await cycle() == []
+    if kind == "assessment":  # and all of it again, the next time
+        core.unsendable.add("nan")
+        assert await cycle() == ["feed_list_failed"]
+        assert await cycle() == ["feed_list_shortened"]
+        core.unsendable.clear()
+        assert await cycle() == ["feed_list_recovered"]
+
+
+async def test_each_event_whole(core, clock, monkeypatch):
+    """With three modules on one feed, an event says little without the one that reads."""
+    seen: dict[str, dict] = {}  # the first of each
+    feed = ChangeFeed(core.client(), TYPES, module="learn.retrospective")
+
+    async def cycle(**fail) -> list[str]:
+        """The events of one read."""
+        core.fail = {"/" + k if k == "events" else k: v for k, v in fail.items()}
+        with capture_logs() as logs:
+            await _ids(feed)
+        for e in logs:
+            assert e.pop("module") == "learn.retrospective"
+        names = [e.pop("event") for e in logs]
+        for name, e in zip(names, logs, strict=True):
+            seen.setdefault(name, e)
+        return names
+
+    monkeypatch.setattr(change_feed, "PAGE_LIMIT", 2)
+    monkeypatch.setattr(change_feed, "MAX_ROWS_PER_READ", 4)
+
+    # An older core with no feed, and a record that fails the list it is in.
+    core.verdict("old", old := _ago(7000))
+    core.unsendable.add("old")
+    core.serves_records = False
+    assert await cycle(events=404) == ["feed_not_served", "feed_list_failed"]
+    clock.now += SHORT_LIST_SECONDS
+    assert await cycle(events=404) == ["feed_list_shortened"]
+    clock.now += SHORT_LIST_SECONDS
+    assert await cycle(events=404) == ["feed_list_recovered"]
+
+    # Core is upgraded.
+    core.unsendable.clear()
+    core.serves_records = True
+    assert await cycle() == ["feed_followed"]
+
+    # A record whose row never comes, found by the next whole list.
+    core.verdict("lost", _ago(1))
+    core.lose_row("lost")
+    clock.now += RESYNC_SECONDS
+    assert await cycle() == ["feed_read_recovered", "feed_resync_found_records"]
+
+    # More rows than one read takes, the first of a pruned record.
+    for n in range(5):
+        core.verdict(f"v{n}", _ago(1))
+    del core.records["verdict", "v0"]
+    assert await cycle() == ["feed_backlog", "feed_rows_without_record"]
+    assert await cycle() == []
+
+    # A whole list, longer than one page.
+    clock.now += RESYNC_SECONDS
+    assert await cycle() == ["feed_list_truncated"]
+
+    # The feed fails for too long to keep the place in it.
+    assert await cycle(events=503) == ["feed_read_failed"]
+    clock.now += PATIENCE_SECONDS
+    assert await cycle(events=503) == ["feed_list_truncated", "feed_cursor_given_up"]
+    assert await cycle() == ["feed_list_truncated", "feed_followed"]
+
+    # Core comes back from a backup made before any row.
+    core.restore_backup(0)
+    assert await cycle() == ["feed_cursor_ahead", "feed_followed"]
+
+    shortened, truncated = seen["feed_list_shortened"], seen["feed_list_truncated"]
+    start = datetime.fromisoformat(shortened.pop("start"))
+    assert abs((datetime.now(UTC) - start).total_seconds() - SHORT_LIST_SECONDS) < 60
+    assert shortened.pop("list_from") == start.isoformat()
+    assert old < truncated.pop("list_from") < _ago(0)
+    advised = {event for event, e in seen.items() if e.pop("remedy", None)}
+    assert advised == {"feed_cursor_ahead", "feed_cursor_given_up", "feed_list_shortened"}
+    breach, warning, info = str(QUALITY_BREACH), {"log_level": "warning"}, {"log_level": "info"}
+    assert seen == {
+        "feed_not_served": {"status_code": 404, "error": "http_404", "detail": None, **warning},
+        "feed_list_failed": {
+            "type": breach, "status_code": 500, "error": "Internal Server Error",
+            "detail": None, **warning},
+        "feed_list_shortened": {"type": breach, "limit": FIRST_LIST_LIMIT, **warning},
+        "feed_list_recovered": {"type": breach, "was": "500 Internal Server Error", **info},
+        "feed_followed": {"after": 1, **info},
+        "feed_read_recovered": {"after": 1, "was": "404 http_404", **info},
+        "feed_resync_found_records": {"count": 1, **info},
+        "feed_rows_without_record": {
+            "count": 1, "first": [{"seq": 3, "kind": "verdict", "id": "v0"}], **warning},
+        "feed_backlog": {"rows_read": 4, "after": 6, **info},
+        "feed_list_truncated": {"type": breach, "limit": 2, "following": True, **warning},
+        "feed_read_failed": {"status_code": 503, "error": "http_503", "detail": None, **warning},
+        "feed_cursor_given_up": {"after": 7, **warning},
+        "feed_cursor_ahead": {"after": 7, "last_seq": 0, **warning},
+    }
+
+
+@pytest.mark.parametrize("answer, said, was", [
+    # What the client makes of a core that is down.
+    (APIResult(ok=False, status_code=0, error="connection_failed", detail={"message": "refused"}),
+     {"status_code": 0, "error": "connection_failed", "detail": {"message": "refused"}},
+     "0 connection_failed"),
+    # What it makes of a 200 with JSON that core does not send, from a proxy.
+    (APIResult(ok=True, status_code=200, data={"status": "ok"}),
+     {"status_code": 200, "error": "not_a_list", "detail": None}, "200 not_a_list"),
+    # And of a 200 with a page that is not JSON.
+    (APIResult(ok=True, status_code=200, data=None),
+     {"status_code": 200, "error": "not_a_list", "detail": None}, "200 not_a_list"),
+])
+async def test_a_failed_list_says_what_came_instead(core, clock, answer, said, was):
+    client = core.client()
+    lists = client.get_verdicts
+    feed = ChangeFeed(client, TYPES, module="respond")
+
+    async def instead(**kwargs):
+        return answer
+
+    client.get_verdicts = instead
+    with capture_logs() as logs:
+        await _ids(feed)
+        client.get_verdicts = lists
+        clock.now += RESYNC_SECONDS
+        await _ids(feed)
+    failed, recovered = ([e for e in logs if e["event"] == name]
+                         for name in ("feed_list_failed", "feed_list_recovered"))
+    about = {"type": str(QUALITY_BREACH), "module": "respond"}
+    assert failed == [{"event": "feed_list_failed", "log_level": "warning", **about, **said}]
+    assert recovered == [
+        {"event": "feed_list_recovered", "log_level": "info", **about, "was": was}]
+
+
+@pytest.mark.parametrize("first, then", [
+    ((503, "draining"), (503, "unavailable")), ((502, "down"), (503, "down"))],
+    ids=["same-status", "same-text"])
+@pytest.mark.parametrize("ask, event", [
+    ("get_verdicts", "feed_list_failed"), ("iter_events", "feed_read_failed")],
+    ids=["list", "feed"])
+async def test_an_error_that_changes_is_logged_again(
+        core, clock, monkeypatch, ask, event, first, then):
+    client = core.client()
+    feed = ChangeFeed(client, TYPES, module="respond")
+    await _ids(feed)
+    answers = [first, first, then, then]
+
+    async def fails(**kwargs):
+        status, error = answers[0]
+        return APIResult(ok=False, status_code=status, error=error)
+
+    async def rows(**kwargs):
+        raise CoreAPIError(await fails())
+        yield
+
+    monkeypatch.setattr(client, ask, fails if ask == "get_verdicts" else rows)
+    said = []
+    while answers:
+        clock.now += RESYNC_SECONDS
+        with capture_logs() as logs:
+            await _ids(feed)
+        said += [(e["status_code"], e["error"]) for e in logs if e["event"] == event]
+        answers.pop(0)
+    assert said == [first, then]
+
+
+def _failure(status: int) -> APIResult:
+    """200 is a proxy's answer, 0 a connection that drops."""
+    return {200: APIResult(ok=True, status_code=200, data={"status": "ok"}),
+            0: APIResult(ok=False, status_code=0, error="ReadError('dropped')"),
+            }.get(status, APIResult(ok=False, status_code=status, error=f"http_{status}"))
+
+
+def _said(status: int) -> str:
+    return "200 not_a_list" if status == 200 else f"{status} {_failure(status).error}"
+
+
+class _LogRule:
+    """What a feed must log, from core's answers alone: a failure when it is not
+    the one said last, and the end of it, once. ``lists`` has, for each type, the
+    status its whole list and its short one fail with, None for a real answer;
+    ``feed`` is the same for the feed."""
+
+    def __init__(self, core: FeedCore, client: CoreAPIClient) -> None:
+        self.core, self.feed = core, None
+        self.lists: dict[RecordType, tuple[int | None, int | None]] = {}
+        self.list_error: dict[RecordType, str | None] = dict.fromkeys(TYPES)
+        self.feed_error: str | None = None
+        self.lists_due: list[tuple] = []
+        self._short_said: set[RecordType] = set()
+        self._asked: RecordType | None = None
+        client.get_verdicts = self._instead(QUALITY_BREACH, client.get_verdicts)
+        client.get_assessments = self._instead(SLO_STATUS, client.get_assessments)
+        one_row, rows = client.get_events, client.iter_events
+
+        async def get_events(**kwargs) -> APIResult:
+            if self.feed == 0:
+                raise httpx.ReadError("dropped")
+            return await one_row(**kwargs) if self.feed is None else _failure(self.feed)
+
+        async def iter_events(**kwargs):
+            if self.feed == 0:
+                raise httpx.ReadError("dropped")
+            if self.feed is not None:
+                raise CoreAPIError(_failure(self.feed))
+            async for row in rows(**kwargs):
+                yield row
+
+        client.get_events, client.iter_events = get_events, iter_events
+
+    def _instead(self, record_type: RecordType, ask):
+        async def answer(**kwargs) -> APIResult:
+            # The types take turns, so a second list of one is its short one.
+            short, self._asked = self._asked == record_type, record_type
+            status = self.lists[record_type][short]
+            (self._short if short else self._whole)(record_type, status)
+            return await ask(**kwargs) if status is None else _failure(status)
+        return answer
+
+    def _whole(self, record_type: RecordType, status: int | None) -> None:
+        error, last = None if status is None else _said(status), self.list_error[record_type]
+        if status != 500:
+            self._short_said.discard(record_type)
+        if error != last:
+            self.list_error[record_type] = error
+            self.lists_due.append(("feed_list_failed", str(record_type), error) if error
+                                  else ("feed_list_recovered", str(record_type), last))
+
+    def _short(self, record_type: RecordType, status: int | None) -> None:
+        if status is None and record_type not in self._short_said:
+            self._short_said.add(record_type)
+            self.lists_due.append(("feed_list_shortened", str(record_type), None))
+
+    def feed_due(self, after: int | None) -> list[tuple]:
+        """What the next read, from the row ``after``, must say of the feed."""
+        last = self.feed_error
+        if self.feed is not None:
+            self.feed_error = _said(self.feed)
+            return [] if self.feed_error == last else [
+                ("feed_not_served" if self.feed == 404 else "feed_read_failed", self.feed_error)]
+        if last is None or after is None or after > self.core.last_seq or (
+                sum(row["seq"] > after for row in self.core.rows) >= change_feed.MAX_ROWS_PER_READ):
+            return []  # nothing had failed, or it is not read to its end
+        self.feed_error = None
+        return [("feed_read_recovered", last)]
+
+
+async def test_each_failure_and_its_end_is_logged_once_whatever_else_happens(clock, monkeypatch):
+    """Reads in any order of failures, waits and new stores of core."""
+    monkeypatch.setattr(change_feed, "PAGE_LIMIT", 2)
+    monkeypatch.setattr(change_feed, "MAX_ROWS_PER_READ", 4)
+    while_failing: Counter[str] = Counter()  # what was logged while a list kept failing
+    for seed in range(80):
+        chance, core = random.Random(seed), FeedCore()
+        client = core.client()
+        rule, feed, after = _LogRule(core, client), ChangeFeed(client, TYPES, module="m"), None
+        lasting = chance.choice([0.05, 0.4])
+        for read in range(40):
+            if not read or chance.random() < lasting:
+                rule.lists = {t: (chance.choice([None, 200, 500, 500, 500, 503]),
+                                  chance.choice([None, 500, 503])) for t in TYPES}
+            if chance.random() < 0.3:
+                rule.feed = chance.choice([None, None, None, 0, 404, 500, 503])
+            for n in range(chance.choice([0, 0, 1, 5])):
+                core.verdict(f"v{read}.{n}", _ago(1))
+                if chance.random() < 0.3:  # pruned before it is read
+                    del core.records["verdict", f"v{read}.{n}"]
+                elif chance.random() < 0.2:  # only a list has it
+                    core.lose_row(f"v{read}.{n}")
+            if chance.random() < 0.05:
+                core.restore_backup(0)
+            clock.now += chance.choice([1, LIST_RETRY_SECONDS, PATIENCE_SECONDS,
+                                        SHORT_LIST_SECONDS, RESYNC_SECONDS,
+                                        MAX_LIST_SPAN_SECONDS])
+            rule.lists_due, feed_due = [], rule.feed_due(after)
+            failing = {t: e for t, e in rule.list_error.items() if e}
+            with capture_logs() as logs:
+                await _ids(feed)
+            after = feed.state()["after"]
+            said = [(e["event"], *([e["type"]] if "type" in e else []),
+                     f"{e['status_code']} {e['error']}" if "error" in e else e.get("was"))
+                    for e in logs]
+            where = f"seed {seed}, read {read}"
+            assert [s for s in said if s[0] in (
+                "feed_list_failed", "feed_list_recovered", "feed_list_shortened")] == (
+                    rule.lists_due), where
+            assert [s for s in said if s[0] in (
+                "feed_not_served", "feed_read_failed", "feed_read_recovered")] == feed_due, where
+            if any(rule.list_error[t] == e for t, e in failing.items()):
+                while_failing.update(_events_logged(logs))
+    assert set(while_failing) >= {
+        "feed_backlog", "feed_cursor_ahead", "feed_cursor_given_up", "feed_followed",
+        "feed_list_failed", "feed_list_recovered", "feed_list_shortened", "feed_not_served",
+        "feed_read_failed", "feed_read_recovered", "feed_resync_found_records",
+        "feed_rows_without_record"}
+
+
+async def test_a_proxys_page_is_not_an_empty_list(core, clock):
+    """The client gives None for a 200 it cannot read as JSON. Taken for a list,
+    it would say that core has no records of the type."""
+    core.verdict("v", _ago(5))
+    answer, in_front = core._answer, [True]
+
+    async def through_a_proxy(request: httpx.Request) -> httpx.Response:
+        if in_front:
+            return httpx.Response(200, text="<html>Sign in</html>")
+        return await answer(request)
+
+    core._answer = through_a_proxy
+    feed = ChangeFeed(core.client(), TYPES, module="respond")
+    with capture_logs() as logs:
+        assert await _ids(feed) == []
+        assert feed.up_to_date is False
+        in_front.clear()
+        clock.now += RESYNC_SECONDS
+        assert await _ids(feed) == ["v"]
+    said = [(e["event"], e["type"]) for e in logs if e["event"].startswith("feed_list")]
+    assert said == [(event, str(record_type))
+                    for event in ("feed_list_failed", "feed_list_recovered")
+                    for record_type in TYPES]
+
+
+async def test_a_row_without_its_record_is_named_though_the_read_then_fails(core, monkeypatch):
+    """The next read starts after it, so it is named now or never."""
+    monkeypatch.setattr(change_feed, "PAGE_LIMIT", 1)
+    feed = _feed(core)
+    await _ids(feed)
+    core.verdict("v0", _ago(1))
+    core.verdict("v1", _ago(1))
+    del core.records["verdict", "v0"]
+    events = core._events
+
+    async def one_page(params):
+        if int(params["after"]) >= 1:
+            raise Refused(503)
+        return await events(params)
+
+    core._events = one_page
+    with capture_logs() as logs:
+        assert await _ids(feed) == []
+    assert _events_logged(logs) == ["feed_rows_without_record", "feed_read_failed"]
+    assert logs[0]["first"] == [{"seq": 1, "kind": "verdict", "id": "v0"}]
+    core._events = events
+    with capture_logs() as logs:
+        assert await _ids(feed) == ["v1"]
+    assert _events_logged(logs) == ["feed_read_recovered"]
 
 
 async def test_a_cursor_ahead_that_cannot_be_confirmed_is_kept(core):
