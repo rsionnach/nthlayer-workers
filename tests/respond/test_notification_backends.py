@@ -151,35 +151,20 @@ class TestSlackBackend:
         assert "INC-FRAUD-20260413" in header_text
 
     @pytest.mark.asyncio
-    async def test_send_includes_ack_buttons_when_required(self):
+    @pytest.mark.parametrize("requires_ack", [True, False])
+    async def test_no_message_has_a_button(self, requires_ack):
+        """No worker receives Slack's callbacks, so a button would do nothing
+        when a responder pressed it [opensrm-yrvt]."""
         mock_client = AsyncMock()
         mock_client.post_message.return_value = "ts123"
-
         backend = SlackNotificationBackend(client=mock_client)
-        await backend.send(_make_recipient(), _make_payload(requires_ack=True))
+        payload = _make_payload(requires_ack=requires_ack)
 
-        call_kwargs = mock_client.post_message.call_args.kwargs
-        blocks = call_kwargs["blocks"]
-        action_blocks = [b for b in blocks if b.get("type") == "actions"]
-        assert len(action_blocks) == 1
+        await backend.send(_make_recipient(), payload)
+        await backend.send_to_channel("#incidents", payload)
 
-        buttons = action_blocks[0]["elements"]
-        action_ids = {b["action_id"] for b in buttons}
-        assert "incident_ack" in action_ids
-        assert "incident_escalate" in action_ids
-
-    @pytest.mark.asyncio
-    async def test_send_no_buttons_when_ack_not_required(self):
-        mock_client = AsyncMock()
-        mock_client.post_message.return_value = "ts123"
-
-        backend = SlackNotificationBackend(client=mock_client)
-        await backend.send(_make_recipient(), _make_payload(requires_ack=False))
-
-        call_kwargs = mock_client.post_message.call_args.kwargs
-        blocks = call_kwargs["blocks"]
-        action_blocks = [b for b in blocks if b.get("type") == "actions"]
-        assert len(action_blocks) == 0
+        sent = [call.kwargs["blocks"] for call in mock_client.post_message.await_args_list]
+        assert [{block["type"] for block in blocks} for blocks in sent] == [{"header", "section"}] * 2
 
     @pytest.mark.asyncio
     async def test_send_failure_returns_error_result(self):
