@@ -165,6 +165,17 @@ def test_the_privileged_jobs_run_on_githubs_own_machines():
     assert {job["runs-on"] for job in _privileged_jobs().values()} == {"ubuntu-latest"}
 
 
+def test_what_starts_a_privileged_job_is_this():
+    """Started by anything else, it could publish, or be given a secret, for code
+    nobody merged. PyYAML reads the key `on` as True."""
+    workflows = {name: yaml.safe_load(text) for name, text in _workflows().items()}
+    assert {name: workflows[name][True] for name, _ in _privileged_jobs()} == {
+        "release-please.yml": {"push": {"branches": ["main"]}},
+        "release.yml": {"release": {"types": ["published"]}, "workflow_dispatch": None},
+        "lock-refresh.yml": {"schedule": [{"cron": "23 5 * * 1"}], "workflow_dispatch": None},
+    }
+
+
 def test_the_privileged_jobs_set_nothing_else():
     """A `container` or `services` image can be moved as a tag can, and the job
     runs in it. So a new setting of any kind is allowed here on purpose."""

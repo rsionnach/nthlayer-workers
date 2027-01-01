@@ -294,6 +294,17 @@ def test_a_fix_someone_pushed_is_not_overwritten(repo):
     assert repo.propose().returncode == 1
 
 
+BOT = ("-c", "user.name=x", "-c", f"user.email={proposer.EMAIL}")
+
+
+def _merge(repo: Repo, side: str, change=lambda: None) -> None:
+    """Merge into HEAD by the Actions bot, so only what it holds can be a person's."""
+    repo.git(*BOT, "merge", "-q", "--no-ff", "--no-commit", side)
+    change()
+    repo.git("add", "-A")
+    repo.git(*BOT, "commit", "-qm", "merge")
+
+
 def _add(repo: Repo, step: str, number: int) -> str:
     """One step of a branch's history on HEAD; who or what the refusal must name."""
     fix, person = f"fix{number}.py", f"person{number}@example.com"
@@ -303,24 +314,41 @@ def _add(repo: Repo, step: str, number: int) -> str:
     if step == "fix":
         repo.commit("x", person, name=fix)
         return person
-    here, side = repo.git("rev-parse", "HEAD"), "main"
+    here = repo.git("rev-parse", "HEAD")
     if step == "side branch":
         repo.commit("x", person, name=fix)
         side = repo.git("rev-parse", "HEAD")
-    else:  # main moves on, and is merged in as GitHub's "Update branch" does
-        repo.git("checkout", "-q", "main")
-        repo.commit("x", "one@example.com", name=f"main{number}.py")
+        repo.git("checkout", "-q", "--detach", here)
+        _merge(repo, side)
+        return person
+    # Main moves on, and is merged in as GitHub's "Update branch" does.
+    repo.git("checkout", "-q", "main")
+    repo.commit("x", "one@example.com", name=f"main{number}.py")
     repo.git("checkout", "-q", "--detach", here)
-    bot = ("-c", "user.name=x", "-c", f"user.email={proposer.EMAIL}")
-    repo.git(*bot, "merge", "-q", "--no-ff", "--no-commit", side)
-    if step == "fix in a merge":
-        (repo.clone / fix).write_text("x")
-        repo.git("add", fix)
-    repo.git(*bot, "commit", "-qm", "merge")
-    return {"side branch": person, "fix in a merge": fix}.get(step, "")
+    if step == "update":
+        _merge(repo, "main")
+        return ""
+    _merge(repo, "main", lambda: (repo.clone / fix).write_text("x"))
+    return fix
 
 
-def test_someones_work_is_seen_wherever_it_is_on_the_branch(repo, monkeypatch):
+def _refusal(repo: Repo, monkeypatch, pull_request: str) -> str:
+    """Push HEAD as the branch, and say why the script leaves it, "" if it does not.
+    GitHub keeps what an ended pull request 5 held: all but the newest commit."""
+    head = repo.git("rev-parse", "HEAD")
+    repo.git("push", "-qf", "origin", "main", "HEAD:refs/heads/lock-refresh",
+             "HEAD^:refs/pull/5/head")
+    repo.git("checkout", "-q", "main")
+    monkeypatch.chdir(repo.clone)
+    try:
+        proposer._refuse_others_work(head, pull_request)
+    except proposer.RefusedError as refused:
+        return str(refused)
+    return ""
+
+
+@pytest.mark.parametrize("pull_request", ["", "7"])
+def test_someones_work_is_seen_wherever_it_is_on_the_branch(repo, monkeypatch, pull_request):
     """Each history of three steps in which nobody, or one person, added something."""
     ours, theirs = ("bot", "update"), ("fix", "fix in a merge", "side branch")
     histories = [steps for steps in itertools.product(ours + theirs, repeat=3)
@@ -331,15 +359,7 @@ def test_someones_work_is_seen_wherever_it_is_on_the_branch(repo, monkeypatch):
         repo.git("checkout", "-q", "-B", "main", start)
         repo.git("checkout", "-q", "--detach")
         named = [name for number, step in enumerate(steps) if (name := _add(repo, step, number))]
-        repo.git("push", "-qf", "origin", "main", "HEAD:refs/heads/lock-refresh")
-        head = repo.git("rev-parse", "HEAD")
-        repo.git("checkout", "-q", "main")
-        monkeypatch.chdir(repo.clone)
-        try:
-            proposer._refuse_others_work(head, "7")
-            said = ""
-        except proposer.RefusedError as refused:
-            said = str(refused)
+        said = _refusal(repo, monkeypatch, pull_request)
         assert bool(said) == bool(named), steps
         assert all(name in said for name in named), (steps, said)
 
@@ -348,21 +368,51 @@ def test_everyones_work_is_named(repo, monkeypatch):
     repo.git("checkout", "-q", "--detach")
     named = [_add(repo, step, number) for number, step in enumerate(
         ("fix", "fix in a merge", "side branch", "fix", "fix in a merge"))]
-    repo.git("push", "-q", "origin", "main", "HEAD:refs/heads/lock-refresh")
-    head = repo.git("rev-parse", "HEAD")
+    said = _refusal(repo, monkeypatch, "7")
+    assert [name for name in named if name not in said] == []
+
+
+@pytest.mark.parametrize("pull_request", ["", "7"])
+@pytest.mark.parametrize("name, email", [
+    ("x", "one@example.com"),
+    ("GitHub", "noreply@github.com"),  # the committer of what is done on its pages
+    ("x", "1+one@users.noreply.github.com"),
+    ("dependabot[bot]", "49699333+dependabot[bot]@users.noreply.github.com"),
+    ("x", "9" + proposer.EMAIL),
+    (proposer.AUTHOR, "one@example.com"),
+])
+def test_only_the_actions_bots_own_address_is_the_jobs(
+        repo, monkeypatch, name, email, pull_request):
+    repo.git("checkout", "-q", "--detach")
+    repo.commit("x", proposer.EMAIL, name="a.py")
+    (repo.clone / "a.py").write_text("fixed")
+    repo.git("-c", f"user.name={name}", "-c", f"user.email={email}", "commit", "-qam", "x",
+             f"--author={proposer.AUTHOR} <{proposer.EMAIL}>")
+    assert email in _refusal(repo, monkeypatch, pull_request)
+
+
+@pytest.mark.parametrize("pull_request", ["", "7"])
+@pytest.mark.parametrize("command", [
+    "echo x > new.py", "echo x > old.py", "rm old.py", "mv old.py new.py", "chmod +x old.py",
+    "ln -sf uv.lock old.py", "echo x > uv.lock", "mkdir 'a b' && echo x > 'a b/c.py'"])
+def test_any_change_made_in_a_merge_is_work(repo, monkeypatch, command, pull_request):
+    repo.commit("old\n" * 9, "one@example.com", name="old.py")
+    repo.git("checkout", "-q", "--detach")
+    repo.commit("x", proposer.EMAIL, name="bot.py")
+    here = repo.git("rev-parse", "HEAD")
     repo.git("checkout", "-q", "main")
-    monkeypatch.chdir(repo.clone)
-    with pytest.raises(proposer.RefusedError) as refused:
-        proposer._refuse_others_work(head, "7")
-    assert [name for name in named if name not in str(refused.value)] == []
+    repo.commit("more", "one@example.com", name="more.py")
+    repo.git("checkout", "-q", "--detach", here)
+    _merge(repo, "main", lambda: subprocess.run(command, shell=True, cwd=repo.clone, check=True))
+    assert _refusal(repo, monkeypatch, pull_request)
 
 
 def test_a_branch_whose_pull_request_ended_is_replaced(repo):
     """Merged (squashed, even) or closed: GitHub keeps what it held, fixes and all."""
     repo.git("checkout", "-q", "--detach")
     repo.commit("fixed", "one@example.com", name="fix.py")
-    repo.git("push", "-q", "origin", "HEAD:refs/heads/lock-refresh", "HEAD:refs/pull/7/head",
-             "main:refs/pull/6/head", "main:refs/pull/8/head")
+    repo.git("push", "-q", "origin", "HEAD:refs/heads/lock-refresh", "HEAD:refs/pull/12/head",
+             "main:refs/pull/6/head", "main:refs/pull/20/head")
     theirs = repo.branch()
     repo.upgrade(textual="8.2.8", rich="14.3.4")
     assert repo.propose().returncode == 0
@@ -526,6 +576,7 @@ def test_one_of_several_versions_moving_a_major_may_break():
 
     assert kinds("1.0, 2.0", "1.0, 3.0") == kinds("2.5", "2.5, 3.0") == ["**May bre"]
     assert kinds("1.0, 3.0", "2.0, 3.0") == ["**May bre"]
+    assert kinds("1.0, 2.0, 3.0", "1.0, 2.0, 4.0") == ["**May bre"]
     assert kinds("1.0, 2.0", "1.1, 2.0") == ["**Other u"]
 
 
