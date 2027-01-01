@@ -176,6 +176,7 @@ learn.outcome does not: its sweeps go by age, and page through everything.
 `--prometheus-url`, plus per-module intervals (collect, drift,
 topology, correlate, topology-drift, contract, measure, respond,
 outcome, retrospective), `--modules` (below), `--expiry-threshold-days=7`,
+`--max-expiries-per-cycle=100`,
 `--min-resolution-age-hours=1`, `--retrospective-quiet-minutes=10`,
 `--retrospective-max-age-hours=24`, `--tempo-endpoint`.
 
@@ -515,8 +516,8 @@ Severity per judgment SLO type via `classify_severity()` (module-level
 in `measure/worker.py`):
 
 - Budget-consumption types (reversal_rate / high_confidence_failure /
-  escalation / outcomes / audit_sampling): <200% = low / 200-500% =
-  high / >500% = critical.
+  escalation / outcomes / audit_sampling): <200% = low /
+  200% to <500% = high / >=500% = critical.
 - Stability: any breach = high.
 - Segments: variance-based (`_classify_variance`).
 - Calibration: delta-based (`_classify_calibration`).
@@ -1151,7 +1152,11 @@ is written; unconfirmed, nothing runs and the incident waits
   verdict (opensrm-dm33).
 - `_make_incident_id(service, trigger_id) -> "INC-{SERVICE}-{hex16}"`, derived
   from the first breach with no incident yet, else the snapshot, so a repeat
-  after a takeover gives the same incident [opensrm-vsgd].
+  after a takeover gives the same incident [opensrm-vsgd]. A service's or an
+  SLO's name goes into any record id through `derived_ids.id_part`, which
+  puts `-` for a character a URL path cannot carry (`team/pay` gives
+  `INC-TEAM-PAY-...`): core would store the record and never find it again
+  [opensrm-a62mf].
 - An agent's verdict id is derived from the incident, role, pipeline step and
   judgment action, and `metadata.custom.result` holds the agent's whole
   result. On a 409 the agent reads the stored verdict and goes on from that
@@ -1429,10 +1434,11 @@ opensrm-jmy.6.
   a descendant already shows. The expiry sweep reads them again as they
   pass the expiry threshold: the lineage is re-read, a signal that
   arrived in between is recorded (late, at that age), and a verdict
-  that still has none is expired. At most `max_expiries_per_cycle`
-  (100, a module field with no CLI flag: opensrm-sacr) are expired
-  per cycle; the count is logged as
-  `outcome_expiry_sweep`.
+  that still has none is expired, at most `--max-expiries-per-cycle`
+  (100) in a cycle. Each verdict examined is one lineage read: a sweep
+  that examined any logs how many, as `outcome_expiry_sweep` or
+  `outcome_resolution_sweep`, to read beside the runner's
+  `cycle_complete` and its `duration_ms`.
 
   A sweep reads from its cursor to its age cutoff, oldest first, and
   moves the cursor to the end of the window it read, whether or not the
@@ -1440,8 +1446,8 @@ opensrm-jmy.6.
   (core 4.1.0, by `created_at` then `id`), at most 1000. A full page
   stops short of its last `created_at`: the verdicts sharing that instant
   are left to the next read, which starts a microsecond before it (core
-  compares the text producers wrote, and `13:00:00.5+00:00` sorts below
-  the bound `13:00:00.500000+00:00`). A full page all at one instant, or
+  before 5.1.1 compared the text producers wrote, and `13:00:00.5+00:00`
+  sorts below the bound `13:00:00.500000+00:00`). A full page all at one instant, or
   ending at or before the cursor, is not read
   (`outcome_page_unadvanceable`), and a core that does not echo the order
   (`order_not_applied`, older than 4.1.0) reads nothing (opensrm-6imd).
