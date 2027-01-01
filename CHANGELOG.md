@@ -11,26 +11,14 @@ was being done. This narrative is the honest substitute.
 
 ### Features
 
-* correlate correlate takes --max-tokens (opensrm-s6f4m) ([6bfa056](https://github.com/rsionnach/nthlayer-workers/commit/6bfa056df452a1a19c32a70ba69e6be46a7f41d9))
-* correlate correlate takes --max-tokens (opensrm-s6f4m) ([65fb94e](https://github.com/rsionnach/nthlayer-workers/commit/65fb94ef2b399f32342d97a4f787c86badc1c930))
-* correlate correlate takes --max-tokens (opensrm-s6f4m) ([9c73105](https://github.com/rsionnach/nthlayer-workers/commit/9c731058061dc328a8562c7b8e13b71e9ad9ad39))
-* correlate correlate takes --max-tokens (opensrm-s6f4m) ([6ee8009](https://github.com/rsionnach/nthlayer-workers/commit/6ee800942ca11fe02db138f4a1b019db8859ba14))
+* correlate correlate takes --max-tokens (opensrm-s6f4m) ([8e34f90](https://github.com/rsionnach/nthlayer-workers/commit/8e34f90ec797cc472f9e19fc54f0c342e05a50be))
 
 
 ### Bug Fixes
 
-* give correlate's model calls more time and room to answer (opensrm-s6f4m) ([6bfa056](https://github.com/rsionnach/nthlayer-workers/commit/6bfa056df452a1a19c32a70ba69e6be46a7f41d9))
-* give correlate's model calls more time and room to answer (opensrm-s6f4m) ([65fb94e](https://github.com/rsionnach/nthlayer-workers/commit/65fb94ef2b399f32342d97a4f787c86badc1c930))
-* give correlate's model calls more time and room to answer (opensrm-s6f4m) ([9c73105](https://github.com/rsionnach/nthlayer-workers/commit/9c731058061dc328a8562c7b8e13b71e9ad9ad39))
-* give correlate's model calls more time and room to answer (opensrm-s6f4m) ([6ee8009](https://github.com/rsionnach/nthlayer-workers/commit/6ee800942ca11fe02db138f4a1b019db8859ba14))
-* price the current models in measure's cost (opensrm-s6f4m) ([6bfa056](https://github.com/rsionnach/nthlayer-workers/commit/6bfa056df452a1a19c32a70ba69e6be46a7f41d9))
-* price the current models in measure's cost (opensrm-s6f4m) ([65fb94e](https://github.com/rsionnach/nthlayer-workers/commit/65fb94ef2b399f32342d97a4f787c86badc1c930))
-* price the current models in measure's cost (opensrm-s6f4m) ([9c73105](https://github.com/rsionnach/nthlayer-workers/commit/9c731058061dc328a8562c7b8e13b71e9ad9ad39))
-* price the current models in measure's cost (opensrm-s6f4m) ([6ee8009](https://github.com/rsionnach/nthlayer-workers/commit/6ee800942ca11fe02db138f4a1b019db8859ba14))
-* take the default model from nthlayer-common, the old one is retired (opensrm-s6f4m) ([6bfa056](https://github.com/rsionnach/nthlayer-workers/commit/6bfa056df452a1a19c32a70ba69e6be46a7f41d9))
-* take the default model from nthlayer-common, the old one is retired (opensrm-s6f4m) ([65fb94e](https://github.com/rsionnach/nthlayer-workers/commit/65fb94ef2b399f32342d97a4f787c86badc1c930))
-* take the default model from nthlayer-common, the old one is retired (opensrm-s6f4m) ([9c73105](https://github.com/rsionnach/nthlayer-workers/commit/9c731058061dc328a8562c7b8e13b71e9ad9ad39))
-* take the default model from nthlayer-common, the old one is retired (opensrm-s6f4m) ([6ee8009](https://github.com/rsionnach/nthlayer-workers/commit/6ee800942ca11fe02db138f4a1b019db8859ba14))
+* give correlate's model calls more time and room to answer (opensrm-s6f4m) ([d71491e](https://github.com/rsionnach/nthlayer-workers/commit/d71491ec55b1d2fa2262d708caaf4d38a8f62ae0))
+* price the current models in measure's cost (opensrm-s6f4m) ([53a075a](https://github.com/rsionnach/nthlayer-workers/commit/53a075aaa851c3392003520071cf6bf061c64b30))
+* take the default model from nthlayer-common, the old one is retired (opensrm-s6f4m) ([884c0d5](https://github.com/rsionnach/nthlayer-workers/commit/884c0d50236b28401f077653c88f791829e02828))
 
 ## [9.2.1](https://github.com/rsionnach/nthlayer-workers/compare/v9.2.0...v9.2.1) (2026-12-31)
 
