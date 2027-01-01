@@ -84,7 +84,7 @@ Ecosystem testing conventions: [../nthlayer/docs/testing.md](../nthlayer/docs/te
      and in CI. A common release therefore changes nothing here until
      the floor is raised [opensrm-nzs2.3]. `test` also checks out
      `opensrm` for the spec examples.
-  4. Install uv via `astral-sh/setup-uv@v7`.
+  4. Install uv via `astral-sh/setup-uv`.
   5. `uv sync --extra dev --python <version>`.
   6. `test`: `uv run ruff check src/ tests/` then `uv run pytest -q`;
      `lint`: `uv run ruff check src/ tests/`. Ruff runs in `test` as well
@@ -97,7 +97,7 @@ Ecosystem testing conventions: [../nthlayer/docs/testing.md](../nthlayer/docs/te
 
 ## Release
 
-- `googleapis/release-please-action@v4`. Push to `main` inspects
+- `googleapis/release-please-action`. Push to `main` inspects
   Conventional Commits and maintains a release PR. Config:
   `release-please-config.json` + `.release-please-manifest.json`.
 - Conventional Commit taxonomy: `feat`/`fix`/`perf`/`deps`/`refactor`/
@@ -112,14 +112,24 @@ Ecosystem testing conventions: [../nthlayer/docs/testing.md](../nthlayer/docs/te
   `test_resolved_dependencies.py` checks which `nthlayer-common` major
   PyPI resolved against `EXPECTED_MAJORS`; a deliberate major upgrade
   must change that constant.
-- **Known trigger issue** (`opensrm-pdoe`): `release.yml` fires on
-  `release: published`. The `GITHUB_TOKEN`-cascade-block means
-  release-please-created releases do not trigger `release.yml`
-  automatically. Remediation: pivot to `push: tags: ['v*']` or
-  configure release-please with a PAT.
-- Dependabot: two ecosystems (`uv` + `github-actions`) on
-  Monday-morning Europe/Dublin schedule. Sibling `nthlayer-*` packages
-  and dev deps grouped into weekly PRs. Auto-merge policy in
-  `.github/workflows/dependabot-automerge.yml`: external runtime patch
-  and dev patch/minor auto-merge; sibling packages and any major bump
-  require review.
+- The release is made with the release App's token, not `GITHUB_TOKEN`,
+  whose events start no workflow; that is why `release.yml` runs by itself.
+- **Python dependencies:** `.github/workflows/lock-refresh.yml` upgrades
+  `uv.lock` each Monday, with nthlayer-common at the floor tag, and keeps
+  one pull request, "Refresh the locked dependencies", on the branch
+  `lock-refresh`. Majors come along, so nothing merges it by itself: read
+  what it upgrades, then merge it on green CI with `--match-head-commit`.
+  If CI is red on it, push the fix to that branch; the pull request then
+  needs an R5 gate (`docs/r5-gate.md` in the nthlayer repo), and the job
+  fails rather than overwrite it for as long as it is open. It never moves
+  the nthlayer-common floor (CLAUDE.md, "A declared dependency range must
+  admit exactly the versions tested"). `scripts/propose_lock.py` is
+  nthlayer-bench's, byte for byte: change both [opensrm-5bnjc].
+- **GitHub Actions:** an action from outside GitHub is pinned to a commit,
+  with its version in a comment; GitHub's own `actions/*` stay on a major
+  tag. Dependabot (`.github/dependabot.yml`) proposes updates on Mondays,
+  and nothing merges them by itself. Before merging one, read the action's
+  changes and check that its new commit is what the version's tag names
+  (`gh api repos/<owner>/<repo>/commits/<tag> --jq .sha`): no test can
+  [opensrm-j31lx]. `dependabot.yml` has no Python entry: Dependabot cannot
+  read a path source outside this repo.
