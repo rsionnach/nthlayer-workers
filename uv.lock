@@ -1265,7 +1265,7 @@ provides-extras = ["otel", "dev"]
 
 [[package]]
 name = "nthlayer-workers"
-version = "9.5.0"
+version = "9.6.0"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },
