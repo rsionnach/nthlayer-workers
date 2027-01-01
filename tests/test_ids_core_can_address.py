@@ -1,0 +1,137 @@
+"""Every id made from a service's or an SLO's name is one core can address
+[opensrm-a62mf].
+
+Core reads a record by the id in a URL path: ``/verdicts/{id}``,
+``/verdicts/{id}/descendants``, ``/cases/{id}`` and so on (nthlayer-core
+server.py), and nthlayer-common's client puts most ids there unquoted. Core
+stored ``vrd-breach-team/pay-...`` with a 201 and answered 404 to every read of
+it. ``spec.service.name`` is any string in the v2 schema (opensrm
+spec/v2/schema.json), and so is an SLO's name.
+"""
+from __future__ import annotations
+
+import copy
+from unittest.mock import AsyncMock, patch
+
+import httpx
+import pytest
+from nthlayer_common.api_client import APIResult
+
+from nthlayer_workers.derived_ids import id_part
+from nthlayer_workers.measure.worker import MeasureModule
+from nthlayer_workers.respond.config import RespondConfig
+from nthlayer_workers.respond.worker_helpers import open_from_breach, open_from_snapshot
+from tests.correlate.test_contract_module import _budget, _manifest, _World
+from tests.measure.test_measure_worker import _manifest_with_judgment_slos
+from tests.measure.thresholds.test_phase import _CAL
+from tests.test_derived_ids import _breach, _snapshot
+
+NAMES = ["team/pay", "/pay", "pay/", "a//b", "../pay", "pay?x=1", "pay#1", "100%", "a%2Fb",
+         "team pay", "pay\n", "pay\x00", "team\\pay", "pay\ud800", "équipe/paie"]
+
+
+def _addressable(record_id: str) -> bool:
+    """Whether the id, put in a path as it is, is the one segment core reads."""
+    url = httpx.URL(f"http://core/verdicts/{record_id}/descendants")
+    return url.path.split("/") == ["", "verdicts", record_id, "descendants"] and not url.query
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_these_names_do_not_fit_in_a_path_or_are_changed_all_the_same(name):
+    """The premise, and the helper on its own: one character for one."""
+    assert _addressable(f"vrd-{id_part(name)}-1")
+    assert len(id_part(name)) == len(name)
+
+
+@pytest.mark.parametrize("name, part", [
+    ("payment-api", "payment-api"), ("Payment_API.v2", "Payment_API.v2"), ("équipe9", "équipe9"),
+    ("team/pay", "team-pay"), ("team pay", "team-pay"), ("a?b#c%d", "a-b-c-d"), ("a:b", "a-b"),
+    (99, "99"), ("", ""),
+])
+def test_id_part(name, part):
+    assert id_part(name) == part
+
+
+async def _measured(service: str, slo: str) -> tuple[list[dict], list[dict]]:
+    """The verdicts and assessments of a measure cycle in which the service's
+    SLO and its threshold both breach."""
+    manifests = copy.deepcopy(_manifest_with_judgment_slos())
+    (manifest,) = manifests.data
+    manifest["name"], manifest["slos"][0]["name"] = service, slo
+    manifest["judgment_thresholds"] = [_CAL]
+    client = AsyncMock()
+    client.get_manifests.return_value = manifests
+    taken = APIResult(ok=True, status_code=201, data={})
+    client.submit_assessment.return_value = client.submit_verdict.return_value = taken
+    prometheus = AsyncMock()
+    prometheus.get_sli_value.return_value = 0.92  # below the 98.5 target
+    prometheus.query.return_value = {
+        "status": "success", "data": {"result": [{"metric": {}, "value": [0, "0.2"]}]}}
+    with patch("nthlayer_workers.measure.worker.PrometheusProvider", return_value=prometheus):
+        await MeasureModule(client=client, prometheus_url="http://prom:9090").process_cycle()
+    return ([call.args[0]["data"] for call in client.submit_verdict.await_args_list],
+            [call.args[0]["data"] for call in client.submit_assessment.await_args_list])
+
+
+@pytest.mark.parametrize("service, slo", [
+    *((name, "reversal_rate") for name in NAMES), *(("pay", name) for name in NAMES)])
+async def test_measures_ids(service, slo):
+    verdicts, assessments = await _measured(service, slo)
+    records = verdicts + assessments
+    part, slo_part = id_part(service), id_part(slo)
+    assert sorted(record["id"][:-9] for record in records) == sorted([
+        f"vrd-breach-{part}-{slo_part}", f"vrd-tbreach-{part}-calibration", f"vrd-auto-{part}",
+        f"jse-{part}-{slo_part}", f"jte-{part}-calibration"])
+    assert all(_addressable(record["id"]) for record in records)
+    # The names themselves are sent as they are, and a relation names the
+    # record it is about by that record's own id.
+    assert {record["service"] for record in records} == {service}
+    (breach,) = [v for v in verdicts if v["id"].startswith("vrd-breach-")]
+    assert breach["metadata"]["custom"]["slo_name"] == slo
+    related = {relation["id"] for v in verdicts for relation in v["relations"]}
+    assert related and related <= {record["id"] for record in records}
+
+
+@pytest.mark.parametrize("name", NAMES)
+async def test_correlates_contract_id(name):
+    with patch("tests.correlate.test_contract_module.PAYMENT_API", _manifest(name=name)):
+        world = _World([_manifest()], {})
+    world.budgets = _AnyQuery(_budget(0.5, 99.95))
+    (sent,) = await world.cycle()
+    assert sent["id"][:-9] == f"cdv-{id_part(name)}"
+    assert _addressable(sent["id"])
+    assert sent["service"] == name
+
+
+class _AnyQuery(dict):
+    def __init__(self, series: dict) -> None:
+        self.series = series
+
+    def get(self, *_):
+        return [self.series]
+
+
+@pytest.mark.parametrize("service, environment", [
+    *((name, "production") for name in NAMES), *(("pay", name) for name in NAMES)])
+async def test_the_snapshots_and_the_incidents_ids(service, environment):
+    breach = _breach("vrd-1", "2026-12-27T11:30:00+00:00")
+    snapshot = await _snapshot(breach, service=service, environment=environment)
+    assert snapshot["id"][:-17] == f"csn-{id_part(service)}-{id_part(environment)}"
+    assert _addressable(snapshot["id"])
+    assert (snapshot["service"], snapshot["data"]["domain"]["environment"]) == (service, environment)
+
+    incident = open_from_snapshot(snapshot, RespondConfig())
+    assert incident.id[:-17] == f"INC-{id_part(service.upper())}"
+    assert _addressable(f"case-{incident.id}")
+    # The fallback opens the same incident from the breach alone.
+    fallback = open_from_breach(
+        {"id": "vrd-1", "service": service, "type": "quality_breach"}, RespondConfig())
+    assert fallback.id == incident.id
+
+
+async def test_two_names_that_differ_only_in_a_replaced_character_get_two_snapshots():
+    """Each window's first breach is its own, and the id comes from it."""
+    one = await _snapshot(_breach("vrd-1", "2026-12-27T11:30:00+00:00"), service="team/pay")
+    two = await _snapshot(_breach("vrd-2", "2026-12-27T11:30:00+00:00"), service="team-pay")
+    assert one["id"] != two["id"]
+    assert one["id"][:-17] == two["id"][:-17]

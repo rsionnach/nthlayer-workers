@@ -34,6 +34,7 @@ from nthlayer_common.api_client import CoreAPIClient
 from nthlayer_common.cloudevents import wrap_assessment, wrap_verdict
 from nthlayer_common.providers import PrometheusProvider
 
+from nthlayer_workers.derived_ids import id_part
 from nthlayer_workers.measure.adapters.prometheus import judgment_query
 from nthlayer_workers.measure.governance.ratchet import Reaction, Reactions
 from nthlayer_workers.measure.thresholds.phase import (
@@ -304,7 +305,7 @@ class MeasureModule:
                 severity = classify_severity(judgment_type, target, current_value)
                 self._breach_severities[slo_key] = severity
 
-                breach_id = f"vrd-breach-{service}-{slo_name}-{uuid.uuid4().hex[:8]}"
+                breach_id = f"vrd-breach-{id_part(service)}-{id_part(slo_name)}-{uuid.uuid4().hex[:8]}"
                 breach_verdict_ids[slo_key] = breach_id
                 breach_verdict = slo_breach_verdict(
                     verdict_id=breach_id, service=service, slo_name=slo_name,
@@ -365,7 +366,7 @@ class MeasureModule:
                     self._autonomy_levels[service] = new_level
 
                     verdict = autonomy_change_verdict(
-                        verdict_id=f"vrd-auto-{service}-{uuid.uuid4().hex[:8]}",
+                        verdict_id=f"vrd-auto-{id_part(service)}-{uuid.uuid4().hex[:8]}",
                         service=service, previous_level=current_level,
                         new_level=new_level, breaching_slo_count=len(breaching_keys),
                         breach_verdict_ids=[breach_verdict_ids[k] for k in undecided
@@ -609,7 +610,7 @@ class MeasureModule:
         is set only for no data. A failed submit is logged, not raised.
         """
         slo_name = slo.get("name", "unknown")
-        assessment_id = f"jse-{service}-{slo_name}-{uuid.uuid4().hex[:8]}"
+        assessment_id = f"jse-{id_part(service)}-{id_part(slo_name)}-{uuid.uuid4().hex[:8]}"
         data = {
             "slo_name": slo_name,
             "slo_type": slo.get("judgment_type"),
@@ -860,7 +861,7 @@ def _classify_budget_consumption(target: float, current_value: float) -> str:
       breach_pct       = 98.5 - 92.0 = 6.5 (percentage points consumed)
       consumption      = 6.5 / 1.5 * 100 = 433%
 
-    <200% = low, 200-500% = high, >500% = critical.
+    <200% = low, 200% to <500% = high, >=500% = critical.
     """
     error_budget_pct = 100.0 - target
     if error_budget_pct <= 0:

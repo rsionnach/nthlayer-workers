@@ -21,6 +21,7 @@ from nthlayer_common.manifest import (
     threshold_to_v2_entry,
 )
 
+from nthlayer_workers.derived_ids import id_part
 from nthlayer_workers.measure.thresholds.sampler import fetch_retention, needs_retention, sample
 from nthlayer_workers.measure.thresholds.state import (
     REARM_INTERVALS,
@@ -279,7 +280,7 @@ async def _evaluate(
         or last_emitted_at > now
         or now - last_emitted_at >= heartbeat_seconds
     )
-    assessment_id = f"jte-{service}-{t.type}-{uuid.uuid4().hex[:8]}"
+    assessment_id = f"jte-{id_part(service)}-{t.type}-{uuid.uuid4().hex[:8]}"
     if emit:
         assessment = {
             "id": assessment_id,
@@ -299,7 +300,7 @@ async def _evaluate(
                            assessment_id=assessment_id, status_code=result.status_code)
     breach: tuple[str, str, str] | None = None
     if fire:
-        breach_id = f"vrd-tbreach-{service}-{t.type}-{uuid.uuid4().hex[:8]}"
+        breach_id = f"vrd-tbreach-{id_part(service)}-{t.type}-{uuid.uuid4().hex[:8]}"
         breaching_bounds, summary = breach_readout(service, outcome)
         verdict = threshold_breach_verdict(
             verdict_id=breach_id, service=service, threshold_key=key,

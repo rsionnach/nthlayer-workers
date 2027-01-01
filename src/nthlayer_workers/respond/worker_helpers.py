@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Collection
 from datetime import UTC, datetime
 
-from nthlayer_workers.derived_ids import derived_id, verdict_service
+from nthlayer_workers.derived_ids import derived_id, id_part, verdict_service
 from nthlayer_workers.respond import measure_verdict
 from nthlayer_workers.respond.config import RespondConfig
 from nthlayer_workers.respond.types import (
@@ -22,7 +22,7 @@ from nthlayer_workers.respond.types import (
 def _make_incident_id(service: str, trigger_id: str) -> str:
     """``INC-<SERVICE>-<hex>``, the same whenever ``trigger_id`` opens it:
     from a snapshot, from the fallback, or again after a takeover."""
-    return derived_id(f"INC-{service.upper().replace('/', '-')}", trigger_id)
+    return derived_id(f"INC-{id_part(service.upper())}", trigger_id)
 
 
 def open_from_snapshot(
