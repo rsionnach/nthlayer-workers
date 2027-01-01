@@ -84,7 +84,8 @@ def test_an_expiry_cap_that_expires_nothing_is_refused(cap, capsys):
         _serve("--max-expiries-per-cycle", cap)
 
     assert exc_info.value.code == 2
-    assert "--max-expiries-per-cycle" in capsys.readouterr().err
+    assert ("argument --max-expiries-per-cycle: must be a whole number, 1 or more, "
+            f"got {cap!r}") in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------------------

@@ -32,13 +32,21 @@ NAMES = ["team/pay", "/pay", "pay/", "a//b", "../pay", "pay?x=1", "pay#1", "100%
 
 def _addressable(record_id: str) -> bool:
     """Whether the id, put in a path as it is, is the one segment core reads."""
-    url = httpx.URL(f"http://core/verdicts/{record_id}/descendants")
+    try:
+        url = httpx.URL(f"http://core/verdicts/{record_id}/descendants")
+    except httpx.InvalidURL:  # a character no URL holds: the client sends nothing
+        return False
     return url.path.split("/") == ["", "verdicts", record_id, "descendants"] and not url.query
 
 
+@pytest.mark.parametrize("name", ["team/pay", "pay?x=1", "pay#1", "a%2Fb", "pay\n"])
+def test_a_raw_name_can_break_the_path(name):
+    """The premise: without ``id_part`` core has no address for these."""
+    assert not _addressable(f"vrd-{name}-1")
+
+
 @pytest.mark.parametrize("name", NAMES)
-def test_these_names_do_not_fit_in_a_path_or_are_changed_all_the_same(name):
-    """The premise, and the helper on its own: one character for one."""
+def test_id_part_gives_a_part_the_path_carries(name):
     assert _addressable(f"vrd-{id_part(name)}-1")
     assert len(id_part(name)) == len(name)
 
@@ -80,7 +88,7 @@ async def test_measures_ids(name, whose):
     verdicts, assessments = await _measured(service, slo)
     records = verdicts + assessments
     part, slo_part = id_part(service), id_part(slo)
-    assert sorted(record["id"][:-9] for record in records) == sorted([
+    assert sorted(record["id"].rpartition("-")[0] for record in records) == sorted([
         f"vrd-breach-{part}-{slo_part}", f"vrd-tbreach-{part}-calibration", f"vrd-auto-{part}",
         f"jse-{part}-{slo_part}", f"jte-{part}-calibration"])
     assert all(_addressable(record["id"]) for record in records)
@@ -93,23 +101,26 @@ async def test_measures_ids(name, whose):
     assert related and related <= {record["id"] for record in records}
 
 
+class _AnyQuery(dict):
+    """Budgets that answer every query with one series: ``_World`` keys its own
+    by a query that names payment-api."""
+
+    def __init__(self, series: dict) -> None:
+        self.series = series
+
+    def get(self, *_):
+        return [self.series]
+
+
 @pytest.mark.parametrize("name", NAMES)
 async def test_correlates_contract_id(name):
     with patch("tests.correlate.test_contract_module.PAYMENT_API", _manifest(name=name)):
         world = _World([_manifest()], {})
     world.budgets = _AnyQuery(_budget(0.5, 99.95))
     (sent,) = await world.cycle()
-    assert sent["id"][:-9] == f"cdv-{id_part(name)}"
+    assert sent["id"].rpartition("-")[0] == f"cdv-{id_part(name)}"
     assert _addressable(sent["id"])
     assert sent["service"] == name
-
-
-class _AnyQuery(dict):
-    def __init__(self, series: dict) -> None:
-        self.series = series
-
-    def get(self, *_):
-        return [self.series]
 
 
 @pytest.mark.parametrize("whose", ["service", "environment"])
@@ -118,12 +129,12 @@ async def test_the_snapshots_and_the_incidents_ids(name, whose):
     service, environment = (name, "production") if whose == "service" else ("pay", name)
     breach = _breach("vrd-1", "2026-12-27T11:30:00+00:00")
     snapshot = await _snapshot(breach, service=service, environment=environment)
-    assert snapshot["id"][:-17] == f"csn-{id_part(service)}-{id_part(environment)}"
+    assert snapshot["id"].rpartition("-")[0] == f"csn-{id_part(service)}-{id_part(environment)}"
     assert _addressable(snapshot["id"])
     assert (snapshot["service"], snapshot["data"]["domain"]["environment"]) == (service, environment)
 
     incident = open_from_snapshot(snapshot, RespondConfig())
-    assert incident.id[:-17] == f"INC-{id_part(service.upper())}"
+    assert incident.id.rpartition("-")[0] == f"INC-{id_part(service.upper())}"
     assert _addressable(f"case-{incident.id}")
     # The fallback opens the same incident from the breach alone.
     fallback = open_from_breach(
@@ -136,4 +147,4 @@ async def test_two_names_that_differ_only_in_a_replaced_character_get_two_snapsh
     one = await _snapshot(_breach("vrd-1", "2026-12-27T11:30:00+00:00"), service="team/pay")
     two = await _snapshot(_breach("vrd-2", "2026-12-27T11:30:00+00:00"), service="team-pay")
     assert one["id"] != two["id"]
-    assert one["id"][:-17] == two["id"][:-17]
+    assert one["id"].rpartition("-")[0] == two["id"].rpartition("-")[0]

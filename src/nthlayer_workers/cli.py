@@ -81,9 +81,12 @@ def _evidence_age(value: str) -> float:
 
 def _at_least_one(value: str) -> int:
     """argparse type: a whole number, 1 or more."""
-    number = int(value)
+    try:
+        number = int(value)
+    except ValueError:
+        number = 0
     if number < 1:
-        raise argparse.ArgumentTypeError(f"must be 1 or more, got {value!r}")
+        raise argparse.ArgumentTypeError(f"must be a whole number, 1 or more, got {value!r}")
     return number
 
 
@@ -146,8 +149,8 @@ def build_parser() -> argparse.ArgumentParser:
                               help="Verdict expiry threshold in days (default: 7)")
     serve_parser.add_argument("--max-expiries-per-cycle", type=_at_least_one, default=100,
                               help="The most verdicts to expire in one learn outcome cycle, "
-                                   "each a write to core; the rest follow in the next "
-                                   "(default: 100)")
+                                   "each a write to core; the rest follow in the next. To "
+                                   "expire none, set --expiry-threshold-days 0 (default: 100)")
     serve_parser.add_argument("--min-resolution-age-hours", type=int, default=1,
                               help="Minimum verdict age before resolution attempts in hours (default: 1)")
     serve_parser.add_argument("--respond-interval", type=int, default=30,

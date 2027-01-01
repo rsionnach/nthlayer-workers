@@ -762,7 +762,11 @@ column when opened [opensrm-ffpk].
   `"csn-{service}-{environment}-{hex16}"` (derived_ids.py: from the first
   quality breach, else the first infrastructure breach, else the earliest
   event, opensrm-vsgd). Orphaned empty
-  windows skipped.
+  windows skipped. In this and every other id a worker module sends to
+  core, a service's, an SLO's or an environment's name goes through
+  `derived_ids.id_part`, which puts `-` for anything but a letter, a digit,
+  `-`, `_` or `.` (`team/pay` gives `csn-team-pay-...`): with a `/` in the
+  id, core stores the record and no read finds it [opensrm-a62mf].
   - `verdict_to_event`: `quality_breach` → QUALITY_SCORE + 0.9;
     others → VERDICT + 0.5.
   - `assessment_to_event`: EXHAUSTED / CRITICAL → METRIC_BREACH;
@@ -1152,11 +1156,7 @@ is written; unconfirmed, nothing runs and the incident waits
   verdict (opensrm-dm33).
 - `_make_incident_id(service, trigger_id) -> "INC-{SERVICE}-{hex16}"`, derived
   from the first breach with no incident yet, else the snapshot, so a repeat
-  after a takeover gives the same incident [opensrm-vsgd]. A service's or an
-  SLO's name goes into any record id through `derived_ids.id_part`, which
-  puts `-` for a character a URL path cannot carry (`team/pay` gives
-  `INC-TEAM-PAY-...`): core would store the record and never find it again
-  [opensrm-a62mf].
+  after a takeover gives the same incident [opensrm-vsgd].
 - An agent's verdict id is derived from the incident, role, pipeline step and
   judgment action, and `metadata.custom.result` holds the agent's whole
   result. On a 409 the agent reads the stored verdict and goes on from that
@@ -1435,8 +1435,8 @@ opensrm-jmy.6.
   pass the expiry threshold: the lineage is re-read, a signal that
   arrived in between is recorded (late, at that age), and a verdict
   that still has none is expired, at most `--max-expiries-per-cycle`
-  (100) in a cycle. Each verdict examined is one lineage read: a sweep
-  that examined any logs how many, as `outcome_expiry_sweep` or
+  (100) in a cycle. Each verdict examined costs one lineage read: a sweep
+  that made any logs `lineage_reads`, in `outcome_expiry_sweep` or
   `outcome_resolution_sweep`, to read beside the runner's
   `cycle_complete` and its `duration_ms`.
 

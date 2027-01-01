@@ -11,7 +11,8 @@ than from learn:
   ``ORDER BY created_at <dir>, id <dir> LIMIT ?`` with ``<dir>`` from
   ``order`` (``asc`` or ``desc``, default ``desc``). The comparison is on text: the column holds
   ``created_at`` as the producer sent it and each bound is normalised by
-  ``_normalise_timestamp``. Every stamp here is the ``+00:00`` ISO form that
+  ``_normalise_timestamp``. That is core before 5.1.1; later ones compare
+  instants [opensrm-urxy]. Most stamps here are the ``+00:00`` ISO form that
   measure writes, for which text order is time order. ``server.py`` caps ``limit`` at ``LIMIT_CAP``
   (1000).
 - ``POST /verdicts/{id}/outcome`` (``server.py`` ``post_verdict_outcome``):
@@ -282,7 +283,7 @@ class TestAResolvedVerdictIsLeftAlone:
 
         assert core.posted("confirmed") == ["vrd-2"]
         assert [s["data"]["verdict_id"] for s in core.signals] == ["vrd-2"]
-        assert logs == [{"event": "outcome_resolution_sweep", "log_level": "info", "examined": 2}]
+        assert logs == [{"event": "outcome_resolution_sweep", "log_level": "info", "lineage_reads": 2}]
 
     async def test_resolved_after_the_page_was_read_is_left_alone(self, breach):
         """Core's read of the page said pending; by the lineage read another
@@ -455,14 +456,14 @@ class TestExpiryCap:
 
         assert counts == [100, 100, 50, 0]
         assert core.posted("expired") == [v["id"] for v in verdicts]
-        assert [[(e["examined"], e["expired"], e["capped"]) for e in cycle] for cycle in logged] == [
+        assert [[(e["lineage_reads"], e["expired"], e["capped"]) for e in cycle] for cycle in logged] == [
             [(100, 100, True)], [(100, 100, True)], [(50, 50, False)], [],
         ]
 
 
 class TestWhatASweepSaysItRead:
-    """One lineage read for each verdict examined, so the count beside the
-    runner's cycle_complete duration says why a cycle was slow [opensrm-sacr]."""
+    """A sweep's time goes on its lineage reads, one request each: their count
+    beside the runner's cycle_complete says why a cycle was slow [opensrm-sacr]."""
 
     @staticmethod
     async def _said(core: _Core, clock: _Clock, **kwargs) -> tuple[int, list[dict]]:
@@ -483,8 +484,8 @@ class TestWhatASweepSaysItRead:
         reads, said = await self._said(core, _Clock(_T0 + timedelta(days=9)))
 
         assert said == [
-            {"event": "outcome_expiry_sweep", "examined": 3, "expired": 2, "capped": False},
-            {"event": "outcome_resolution_sweep", "examined": 2},
+            {"event": "outcome_expiry_sweep", "lineage_reads": 3, "expired": 2, "capped": False},
+            {"event": "outcome_resolution_sweep", "lineage_reads": 2},
         ]
         assert reads == 5
 
@@ -496,7 +497,7 @@ class TestWhatASweepSaysItRead:
         core = _Core([_at(breach, f"vrd-{n}", _T0 + timedelta(seconds=n)) for n in range(2)])
         core.lineage_down, core.down_with = True, APIResult(ok=False, status_code=404, error="x")
         _, said = await self._said(core, _Clock(_T0 + timedelta(days=8)))
-        assert said == [{"event": "outcome_expiry_sweep", "examined": 2, "expired": 0, "capped": False}]
+        assert said == [{"event": "outcome_expiry_sweep", "lineage_reads": 2, "expired": 0, "capped": False}]
 
     async def test_the_verdict_a_sweep_stops_at_is_counted(self, breach):
         """Both sweeps stop at it: the second reads what the first could not."""
@@ -504,15 +505,15 @@ class TestWhatASweepSaysItRead:
         core.lineage_down = True
         _, said = await self._said(core, _Clock(_T0 + timedelta(days=8)))
         assert said == [
-            {"event": "outcome_expiry_sweep", "examined": 1, "expired": 0, "capped": False},
-            {"event": "outcome_resolution_sweep", "examined": 1},
+            {"event": "outcome_expiry_sweep", "lineage_reads": 1, "expired": 0, "capped": False},
+            {"event": "outcome_resolution_sweep", "lineage_reads": 1},
         ]
 
     async def test_a_verdict_whose_lineage_read_raises_is_counted(self, breach, monkeypatch):
         core = _Core([_at(breach, f"vrd-{n}", _T0 + timedelta(seconds=n)) for n in range(2)])
         monkeypatch.setattr(core, "get_descendants", AsyncMock(side_effect=httpx.ReadError("gone")))
         _, said = await self._said(core, _Clock(_T0 + timedelta(days=8)))
-        assert said == [{"event": "outcome_expiry_sweep", "examined": 2, "expired": 0, "capped": False}]
+        assert said == [{"event": "outcome_expiry_sweep", "lineage_reads": 2, "expired": 0, "capped": False}]
 
 
 # nthlayer-common api_client.py: a transport failure comes back as status_code

@@ -142,8 +142,8 @@ _PAGE_LIMIT = 1000
 # A page cut part way through an instant ends this far before it. Before 5.1.1
 # core compared created_at as text, as its producer wrote it, and a stamp like
 # 13:00:00.5+00:00 sorts below 13:00:00.500000+00:00, the bound that instant
-# renders to. Core compares instants now, so a bound at the instant itself
-# would do as well [opensrm-urxy].
+# renders to. Core compares instants now [opensrm-urxy], so the margin is not
+# needed for that; it stays, as it costs a repeated read at most.
 _BEFORE_TAIL = timedelta(microseconds=1)
 
 # Core's answer to a write whose id it already holds.
@@ -306,7 +306,7 @@ class LearnOutcomeModule:
             return cursor
         page, window_end = window
 
-        looked_at = 0  # verdicts whose lineage was read, one request each
+        lineage_reads = 0  # one request each
         expired = 0
         capped = False
         stopped_at: dict | None = None
@@ -351,7 +351,7 @@ class LearnOutcomeModule:
                 stopped_at = verdict
                 break
 
-            looked_at += 1
+            lineage_reads += 1
             try:
                 step = await self._examine(verdict, expire=expire)
             except Exception:
@@ -365,10 +365,11 @@ class LearnOutcomeModule:
             if step is _Step.EXPIRED:
                 expired += 1
 
-        if looked_at and expire:
-            logger.info("outcome_expiry_sweep", examined=looked_at, expired=expired, capped=capped)
-        elif looked_at:
-            logger.info("outcome_resolution_sweep", examined=looked_at)
+        if lineage_reads and expire:
+            logger.info("outcome_expiry_sweep",
+                        lineage_reads=lineage_reads, expired=expired, capped=capped)
+        elif lineage_reads:
+            logger.info("outcome_resolution_sweep", lineage_reads=lineage_reads)
         if stopped_at is None:
             return window_end
         # The bounds core applies are inclusive, so the verdict stopped at is
@@ -387,9 +388,9 @@ class LearnOutcomeModule:
         Core serves them oldest first (``order=asc``: by ``created_at``, then
         ``id``) and at most ``_PAGE_LIMIT`` [opensrm-6imd]. A page that is not
         full is the whole window and ends at ``cutoff``. A full page may have
-        stopped part way through the verdicts of its last ``created_at``: they
-        are left for the next read, and the page ends just before their
-        instant (``_BEFORE_TAIL``), and the next read, inclusive, has them.
+        stopped part way through the verdicts of its last ``created_at``. They
+        are left for the next read: the page ends just before their instant
+        (``_BEFORE_TAIL``), and the next read starts there.
 
         None when core did not answer, did not apply the order (a core older
         than the parameter: ``order_not_applied``), or a full page cannot move
@@ -417,7 +418,8 @@ class LearnOutcomeModule:
             return page, cutoff
 
         # The verdicts that share the last verdict's created_at are the page's
-        # tail. One written otherwise for the same instant is read twice.
+        # tail. A verdict that spells the same instant another way is not left
+        # out of this page, so it is read again with the tail.
         last = page[-1].get("created_at") if isinstance(page[-1], dict) else None
         tail_at = _parse_timestamp(last)
         try:
