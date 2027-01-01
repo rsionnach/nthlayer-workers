@@ -6,6 +6,19 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [9.5.0](https://github.com/rsionnach/nthlayer-workers/compare/v9.4.0...v9.5.0) (2027-01-01)
+
+
+### Features
+
+* **learn:** count what a sweep reads, set the expiry cap (opensrm-sacr) ([ad95870](https://github.com/rsionnach/nthlayer-workers/commit/ad95870a84a96a26afbfcedf07436950d0369b4d))
+
+
+### Bug Fixes
+
+* record ids that core can address (opensrm-a62mf) ([20fa460](https://github.com/rsionnach/nthlayer-workers/commit/20fa460ba99d1daba26f48409bf32df1d3854236))
+* **respond:** no Slack buttons that nothing handles (opensrm-yrvt) ([61c1027](https://github.com/rsionnach/nthlayer-workers/commit/61c10273d3e84e07cadcafb4e46fdb216f798cef))
+
 ## [9.4.0](https://github.com/rsionnach/nthlayer-workers/compare/v9.3.0...v9.4.0) (2027-01-01)
 
 
