@@ -277,6 +277,14 @@ def test_a_fix_someone_pushed_is_not_overwritten(repo):
     assert repo.propose().returncode == 1
 
 
+def test_a_fix_under_a_commit_of_the_actions_bot_is_not_overwritten(repo):
+    """Another workflow may commit on top of it, as the same bot: each commit counts."""
+    repo.git("checkout", "-q", "--detach")
+    repo.commit("fixed", "one@example.com", name="fix.py")
+    repo.commit("formatted", proposer.EMAIL, name="fix.py")
+    assert_kept(repo)
+
+
 def test_a_branch_whose_pull_request_ended_is_replaced(repo):
     """Merged (squashed, even) or closed: GitHub keeps what it held, fixes and all."""
     repo.git("checkout", "-q", "--detach")
