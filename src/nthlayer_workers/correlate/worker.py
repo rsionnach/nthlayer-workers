@@ -34,7 +34,7 @@ from nthlayer_workers.correlate.session import (
 )
 from nthlayer_workers.correlate.timestamps import parse_aware
 from nthlayer_workers.correlate.types import EventType, SitRepEvent
-from nthlayer_workers.derived_ids import derived_id, verdict_service
+from nthlayer_workers.derived_ids import derived_id, id_part, verdict_service
 from nthlayer_workers.measure.adapters.prometheus import _classical_kind
 from nthlayer_workers.observe.slo.collector import ServiceSLO, SLOMetricCollector, SLOResult
 from nthlayer_workers.observe.worker import _extract_service_slos
@@ -304,7 +304,8 @@ class CorrelateSessionModule:
 
         return {
             "id": derived_id(
-                f"csn-{window.domain.service}-{window.domain.environment}", first.id),
+                f"csn-{id_part(window.domain.service)}-{id_part(window.domain.environment)}",
+                first.id),
             "created_at": now.isoformat(),
             "kind": "correlation_snapshot",
             "service": window.domain.service,
@@ -706,7 +707,7 @@ class CorrelateContractModule:
                 continue
 
             assessment = {
-                "id": f"cdv-{service}-{uuid.uuid4().hex[:8]}",
+                "id": f"cdv-{id_part(service)}-{uuid.uuid4().hex[:8]}",
                 "created_at": datetime.now(UTC).isoformat(),
                 "kind": "contract_divergence",
                 "service": service,

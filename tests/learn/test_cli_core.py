@@ -558,8 +558,8 @@ def test_an_incident_has_one_plan_whichever_id_is_asked_for(capsys, core):
 
 
 def test_an_incident_whose_service_has_a_slash_says_why_it_cannot_be_read(capsys, core):
-    """Correlate puts the service in the snapshot's id as it is, and common's
-    client sends no request for such an id."""
+    """Before opensrm-a62mf correlate put the service in the snapshot's id as it
+    was, and core still holds those. Common's client sends no request for one."""
     incident_id = incident(core, sid="csn-team/pay-1", written=False)
     assert shown(capsys, core, incident_id) == (
         1, "", "error: retro-csn-team/pay-1 cannot be read: core has no address for an id with "

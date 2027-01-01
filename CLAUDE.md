@@ -72,7 +72,7 @@ verdict chain, or make module composition impossible.
 7. **Severity classification is deterministic. No LLM in v1.5.**
    Severity per judgment SLO type via `measure/worker.py`
    `classify_severity()` — the five judgment SLO types use
-   budget-consumption buckets (`<200% / 200-500% / >500%`). Judgment
+   budget-consumption buckets (`<200% / 200% to <500% / >=500%`). Judgment
    *thresholds* (`spec.judgment_threshold`, evaluated by
    `measure/thresholds/`) are not SLOs (decision 3c): every threshold
    breach is `high`, with no bucketing. Threshold breaches reach the

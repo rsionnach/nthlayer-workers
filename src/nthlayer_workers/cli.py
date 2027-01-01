@@ -79,6 +79,17 @@ def _evidence_age(value: str) -> float:
     return seconds
 
 
+def _at_least_one(value: str) -> int:
+    """argparse type: a whole number, 1 or more."""
+    try:
+        number = int(value)
+    except ValueError:
+        number = 0
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"must be a whole number, 1 or more, got {value!r}")
+    return number
+
+
 def build_parser() -> argparse.ArgumentParser:
     """The ``nthlayer-workers`` argument parser (separate so tests can parse)."""
     parser = argparse.ArgumentParser(description="NthLayer workers")
@@ -136,6 +147,11 @@ def build_parser() -> argparse.ArgumentParser:
                                    "the incident (default: 24)")
     serve_parser.add_argument("--expiry-threshold-days", type=int, default=7,
                               help="Verdict expiry threshold in days (default: 7)")
+    serve_parser.add_argument("--max-expiries-per-cycle", type=_at_least_one, default=100,
+                              help="The most verdicts to expire in one learn outcome cycle, "
+                                   "each a write to core; the rest follow in the next. A cycle "
+                                   "reads at most 1000 verdicts for this, so a higher number "
+                                   "does no more. To expire none, set --expiry-threshold-days 0 (default: 100)")
     serve_parser.add_argument("--min-resolution-age-hours", type=int, default=1,
                               help="Minimum verdict age before resolution attempts in hours (default: 1)")
     serve_parser.add_argument("--respond-interval", type=int, default=30,
@@ -215,6 +231,7 @@ def _learn_outcome(client, args: argparse.Namespace):
         client=client,
         expiry_threshold_days=args.expiry_threshold_days,
         minimum_resolution_age_hours=args.min_resolution_age_hours,
+        max_expiries_per_cycle=args.max_expiries_per_cycle,
     )
 
 

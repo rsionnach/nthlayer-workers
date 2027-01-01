@@ -576,6 +576,15 @@ class TestClassifySeverity:
         # target=98.5, value=98.0 → (98.5-98.0)/(100-98.5)*100 = 33% → low
         assert classify_severity("reversal_rate", 98.5, 98.0) == "low"
 
+    @pytest.mark.parametrize("current, severity", [
+        (95.51, "low"), (95.5, "high"), (91.01, "high"), (91.0, "critical"),
+    ])
+    def test_exactly_200_and_500_percent_take_the_higher_severity(self, current, severity):
+        assert classify_severity("reversal_rate", 98.5, current) == severity
+
+    def test_a_budget_of_one_percent_is_a_budget(self):
+        assert classify_severity("reversal_rate", 99.0, 98.5) == "low"
+
     def test_budget_consumption_high(self):
         # target=98.5, value=92.0 → 433% → high
         assert classify_severity("reversal_rate", 98.5, 92.0) == "high"

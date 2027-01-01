@@ -11,7 +11,8 @@ than from learn:
   ``ORDER BY created_at <dir>, id <dir> LIMIT ?`` with ``<dir>`` from
   ``order`` (``asc`` or ``desc``, default ``desc``). The comparison is on text: the column holds
   ``created_at`` as the producer sent it and each bound is normalised by
-  ``_normalise_timestamp``. Every stamp here is the ``+00:00`` ISO form that
+  ``_normalise_timestamp``. That is core before 5.1.1; later ones compare
+  instants [opensrm-urxy]. Most stamps here are the ``+00:00`` ISO form that
   measure writes, for which text order is time order. ``server.py`` caps ``limit`` at ``LIMIT_CAP``
   (1000).
 - ``POST /verdicts/{id}/outcome`` (``server.py`` ``post_verdict_outcome``):
@@ -282,7 +283,7 @@ class TestAResolvedVerdictIsLeftAlone:
 
         assert core.posted("confirmed") == ["vrd-2"]
         assert [s["data"]["verdict_id"] for s in core.signals] == ["vrd-2"]
-        assert logs == []
+        assert logs == [{"event": "outcome_resolution_sweep", "log_level": "info", "lineage_reads": 2}]
 
     async def test_resolved_after_the_page_was_read_is_left_alone(self, breach):
         """Core's read of the page said pending; by the lineage read another
@@ -455,10 +456,96 @@ class TestExpiryCap:
 
         assert counts == [100, 100, 50, 0]
         assert core.posted("expired") == [v["id"] for v in verdicts]
-        assert [(e[0]["expired"], e[0]["capped"]) for e in logged[:3]] == [
-            (100, True), (100, True), (50, False),
+        assert [[(e["lineage_reads"], e["expired"], e["capped"]) for e in cycle] for cycle in logged] == [
+            [(100, 100, True)], [(100, 100, True)], [(50, 50, False)], [],
         ]
-        assert logged[3] == []
+
+    async def test_a_cap_above_a_page_expires_what_the_page_holds(self, breach):
+        """A full page leaves its last instant to the next read, hence 999."""
+        verdicts = [_at(breach, f"vrd-{n:05d}", _T0 + timedelta(seconds=n)) for n in range(1100)]
+        core = _Core(verdicts)
+        module = _module(core, _Clock(_T0 + timedelta(days=8)), max_expiries_per_cycle=5000)
+
+        await module.process_cycle()
+        assert core.posted("expired") == [v["id"] for v in verdicts[:999]]
+        await module.process_cycle()
+        assert core.posted("expired") == [v["id"] for v in verdicts]
+
+
+class TestWhatASweepSaysItRead:
+    """A sweep's time goes on its lineage reads, one request each: their count
+    beside the runner's cycle_complete says why a cycle was slow [opensrm-sacr]."""
+
+    @staticmethod
+    async def _said(core: _Core, clock: _Clock, **kwargs) -> tuple[int, list[dict]]:
+        """The lineage reads of one cycle, and what its sweeps logged."""
+        before = len(core.lineage_reads)
+        with structlog.testing.capture_logs() as logs:
+            await _module(core, clock, **kwargs).process_cycle()
+        said = [e for e in logs if e["event"] in ("outcome_expiry_sweep", "outcome_resolution_sweep")]
+        assert all(e.pop("log_level") == "info" for e in said)
+        return len(core.lineage_reads) - before, said
+
+    async def test_each_sweep_counts_its_own(self, breach):
+        """Three past expiry, one with an execution; two past the minimum age only."""
+        old = [_at(breach, f"vrd-old{n}", _T0 + timedelta(seconds=n)) for n in range(3)]
+        new = [_at(breach, f"vrd-new{n}", _T0 + timedelta(days=8, seconds=n)) for n in range(2)]
+        core = _Core([*old, *new, _execution("vrd-exec", "vrd-old1", _T0 + timedelta(days=1))])
+
+        reads, said = await self._said(core, _Clock(_T0 + timedelta(days=9)))
+
+        assert said == [
+            {"event": "outcome_expiry_sweep", "lineage_reads": 3, "expired": 2, "capped": False},
+            {"event": "outcome_resolution_sweep", "lineage_reads": 2},
+        ]
+        assert reads == 5
+
+    async def test_a_verdict_passed_over_unread_is_not_counted(self, breach):
+        """Core answers the expiry sweep with one too young for it."""
+        now = _T0 + timedelta(days=8)
+        core = _Core([_at(breach, "vrd-old", _T0), _at(breach, "vrd-young", now - timedelta(days=1))])
+        normal, core.get_verdicts = core.get_verdicts, None
+
+        async def _whatever_is_asked(**query):
+            return await normal(**{**query, "created_before": now.isoformat()})
+
+        core.get_verdicts = _whatever_is_asked
+        reads, said = await self._said(core, _Clock(now))
+        assert said == [
+            {"event": "outcome_expiry_sweep", "lineage_reads": 1, "expired": 1, "capped": False},
+            {"event": "outcome_resolution_sweep", "lineage_reads": 1},
+        ]
+        assert reads == 2
+
+    async def test_a_sweep_with_nothing_to_examine_says_nothing(self, breach):
+        core = _Core([_at(breach, "vrd-1", _T0)])
+        assert await self._said(core, _Clock(_T0 + timedelta(minutes=1))) == (0, [])
+
+    async def test_a_verdict_whose_lineage_core_refuses_is_counted(self, breach):
+        core = _Core([_at(breach, f"vrd-{n}", _T0 + timedelta(seconds=n)) for n in range(2)])
+        core.lineage_down, core.down_with = True, APIResult(ok=False, status_code=404, error="x")
+        _, said = await self._said(core, _Clock(_T0 + timedelta(days=8)))
+        assert said == [{"event": "outcome_expiry_sweep", "lineage_reads": 2, "expired": 0, "capped": False}]
+
+    async def test_the_verdict_a_sweep_stops_at_is_counted(self, breach):
+        """Both sweeps stop at it: the second reads what the first could not."""
+        core = _Core([_at(breach, f"vrd-{n}", _T0 + timedelta(seconds=n)) for n in range(2)])
+        core.lineage_down = True
+        _, said = await self._said(core, _Clock(_T0 + timedelta(days=8)))
+        assert said == [
+            {"event": "outcome_expiry_sweep", "lineage_reads": 1, "expired": 0, "capped": False},
+            {"event": "outcome_resolution_sweep", "lineage_reads": 1},
+        ]
+
+    async def test_a_verdict_whose_lineage_read_raises_is_counted(self, breach, monkeypatch):
+        core = _Core([_at(breach, f"vrd-{n}", _T0 + timedelta(seconds=n)) for n in range(2)])
+        monkeypatch.setattr(core, "get_descendants", AsyncMock(side_effect=httpx.ReadError("gone")))
+        with structlog.testing.capture_logs() as logs:
+            await _module(core, _Clock(_T0 + timedelta(days=8))).process_cycle()
+        assert [(e["event"], e["verdict_id"]) for e in logs if e["log_level"] == "warning"] == [
+            ("outcome_resolution_failed", "vrd-0"), ("outcome_resolution_failed", "vrd-1")]
+        _, said = await self._said(core, _Clock(_T0 + timedelta(days=8)))
+        assert said == [{"event": "outcome_expiry_sweep", "lineage_reads": 2, "expired": 0, "capped": False}]
 
 
 # nthlayer-common api_client.py: a transport failure comes back as status_code
@@ -792,6 +879,20 @@ class TestTheCursorNeverMovesBack:
         assert await module.get_state() == {"cursor": cursor.isoformat()}
 
 
+    async def test_a_halt_at_a_verdict_with_no_time_leaves_the_cursor(self, breach):
+        """Core keeps a created_at that does not parse as it was sent, and it
+        sorts as text: "2026-11-01Tnoon" comes after the cursor."""
+        core = _Core([{**breach, "id": "vrd-x", "created_at": "2026-11-01Tnoon"}])
+        core.lineage_down = True
+        module = _module(core, _Clock(_T0 + timedelta(days=1)), expiry_threshold_days=0)
+        await module.restore_state({"cursor": _T0.isoformat()})
+
+        await module.process_cycle()
+
+        assert len(core.queries) == 1
+        assert await module.get_state() == {"cursor": _T0.isoformat()}
+
+
 class TestFullPages:
     """Core serves oldest first [opensrm-6imd]; a full page ends at its last instant."""
 
@@ -997,4 +1098,7 @@ class TestLineageSignals:
         assert core.posts == []
         assert _instant((await module.get_state())["expiry_cursor"]) == _T0
         # Once per sweep: both stop at this verdict.
-        assert [(e["event"], e["verdict_id"]) for e in logs] == [("outcome_lineage_unreadable", "vrd-1")] * 2
+        assert [(e["event"], e.get("verdict_id")) for e in logs] == [
+            ("outcome_lineage_unreadable", "vrd-1"), ("outcome_expiry_sweep", None),
+            ("outcome_lineage_unreadable", "vrd-1"), ("outcome_resolution_sweep", None),
+        ]

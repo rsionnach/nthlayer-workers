@@ -26,9 +26,6 @@ class SlackNotificationBackend:
     - ``send()``: DM to a specific user via their ``slack_id``
     - ``send_to_channel()``: post to a Slack channel with @here
 
-    Messages include interactive Acknowledge/Escalate buttons via
-    Slack Block Kit when ``payload.requires_ack`` is True.
-
     **Threading (opensrm-st4s.4)**: per-(incident_id, channel) we track the
     first-message timestamp and pass it as ``thread_ts`` on every
     subsequent send for the same incident in the same channel. This
@@ -210,23 +207,6 @@ def _build_incident_blocks(
             }
         )
 
-    if payload.requires_ack:
-        buttons: list[dict[str, Any]] = [
-            {
-                "type": "button",
-                "text": {"type": "plain_text", "text": "Acknowledge"},
-                "style": "primary",
-                "action_id": "incident_ack",
-                "value": payload.incident_id,
-            },
-            {
-                "type": "button",
-                "text": {"type": "plain_text", "text": "Escalate"},
-                "style": "danger",
-                "action_id": "incident_escalate",
-                "value": payload.incident_id,
-            },
-        ]
-        blocks.append({"type": "actions", "elements": buttons})
-
+    # No Acknowledge or Escalate button: no worker receives Slack's callbacks
+    # [opensrm-yrvt].
     return blocks

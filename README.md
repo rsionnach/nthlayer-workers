@@ -87,7 +87,7 @@ nthlayer-workers serve \
   [--change-lookback-seconds 1800] [--change-skew-seconds 60] \
   [--measure-interval 60] [--respond-interval 30] \
   [--outcome-interval 60] [--retrospective-interval 30] \
-  [--expiry-threshold-days 7] \
+  [--expiry-threshold-days 7] [--max-expiries-per-cycle 100] \
   [--retrospective-quiet-minutes 10] [--retrospective-max-age-hours 24]
 
 # Run only some modules (a component name is all of its modules)
