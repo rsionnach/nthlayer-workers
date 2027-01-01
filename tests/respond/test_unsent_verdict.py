@@ -96,12 +96,11 @@ def _failing(module, *roles):
 
 
 # Core's own answers to POST /verdicts are 401, 403 and 500 (nthlayer-core auth.py,
-# server.py). A proxy before it can give the other statuses, the client gives 0, and
-# lets the httpx errors other than a failed connect or a timeout through.
+# server.py). A proxy before it can give the other statuses, the client gives 0 when
+# core cannot be reached or the connection breaks, and lets DecodingError through.
 _DOWN = [_refused(503, "unavailable"), _refused(0, "connection_failed"), _refused(429, "busy"),
          _refused(500, "http_500"), _refused(401, "unauthorized"), _refused(403, "forbidden"),
-         _refused(404, "not_found"), _refused(409, "conflict"), httpx.ReadError("dropped"),
-         httpx.RemoteProtocolError("Server disconnected without sending a response."),
+         _refused(404, "not_found"), _refused(409, "conflict"),
          httpx.DecodingError("not gzip")]
 
 

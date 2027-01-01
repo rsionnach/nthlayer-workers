@@ -1212,7 +1212,7 @@ wheels = [
 
 [[package]]
 name = "nthlayer-common"
-version = "6.7.1"
+version = "6.7.2"
 source = { editable = "../nthlayer-common" }
 dependencies = [
     { name = "anthropic" },

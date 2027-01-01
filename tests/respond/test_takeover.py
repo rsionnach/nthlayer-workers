@@ -235,10 +235,9 @@ def _read_errors() -> float:
 
 @pytest.mark.parametrize("answer", [
     _refused(503, "unavailable"), _refused(0, "connection_failed"), _refused(404, "not_found"),
-    # The client lets these through (nthlayer-common ``_request``).
-    httpx.ReadError("dropped"), httpx.RemoteProtocolError("Server disconnected"),
-    httpx.DecodingError("damaged body")],  # not a TransportError, as those are
-    ids=["503", "no-answer", "404", "ReadError", "RemoteProtocolError", "DecodingError"])
+    # The client lets this through (nthlayer-common ``_request``).
+    httpx.DecodingError("damaged body")],
+    ids=["503", "no-answer", "404", "DecodingError"])
 @pytest.mark.parametrize("role", [
     AgentRole.TRIAGE, AgentRole.INVESTIGATION, AgentRole.COMMUNICATION, AgentRole.REMEDIATION,
 ])

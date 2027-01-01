@@ -84,11 +84,6 @@ class FeedCore:
         client = CoreAPIClient(base_url="http://core", token="t", max_retries=0)
         client._client = httpx.AsyncClient(
             base_url="http://core", transport=httpx.MockTransport(self._answer))
-
-        async def keep_transport() -> None:
-            """A reset would build a client that opens real connections."""
-
-        client._reset_client = keep_transport
         return client
 
     def count(self, path: str) -> int:

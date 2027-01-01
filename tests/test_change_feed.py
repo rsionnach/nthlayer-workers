@@ -495,7 +495,7 @@ async def test_a_read_that_raises_costs_nothing(core, monkeypatch):
     events = core._events
 
     async def reset(params):
-        raise httpx.ReadError("reset")  # the client lets it through
+        raise httpx.DecodingError("reset")  # the client lets it through
 
     core._events = reset
     first = _feed(core)
@@ -516,7 +516,7 @@ async def test_a_list_that_raises_is_made_again(core, clock):
     get_verdicts = feed._client.get_verdicts
 
     async def reset(**_params):
-        raise httpx.ReadError("reset")  # the client lets it through
+        raise httpx.DecodingError("reset")  # the client lets it through
 
     feed._client.get_verdicts = reset
     assert await _ids(feed) == ["a"]
@@ -619,7 +619,7 @@ async def test_the_pages_read_before_a_failure_are_kept(core):
 
     async def second_fails(params):
         if int(params["after"]) >= 1000:
-            raise httpx.ReadError("reset")  # the client lets it through
+            raise httpx.DecodingError("reset")  # the client lets it through
         return await events(params)
 
     core._events = second_fails
@@ -1871,7 +1871,7 @@ async def test_a_cursor_ahead_that_cannot_be_confirmed_is_kept(core):
     async def then_no_answer(params):
         calls.append(params)
         if len(calls) > 1:
-            raise httpx.ReadError("reset")  # the client lets it through
+            raise httpx.DecodingError("reset")  # the client lets it through
         return await events(params)
 
     core._events = then_no_answer

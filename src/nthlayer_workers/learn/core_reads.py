@@ -30,7 +30,10 @@ def _data(result: APIResult, what: str, shape: type) -> Any:
     """The body of an answer that must be a ``shape``."""
     if not result.ok:
         status = f" (status {result.status_code})" if result.status_code else ""  # 0: no answer
-        raise CoreReadError(f"could not read {what} from core: {result.error}{status}")
+        # Without an answer, the client's own account of what went wrong.
+        why = result.detail.get("message") if isinstance(result.detail, dict) and not status else None
+        raise CoreReadError(
+            f"could not read {what} from core: {result.error}{status}" + (f": {why}" if why else ""))
     if not isinstance(result.data, shape):
         raise CoreReadError(f"could not read {what} from core: unexpected answer")
     return result.data

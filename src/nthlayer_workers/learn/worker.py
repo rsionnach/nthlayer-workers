@@ -1016,7 +1016,7 @@ class LearnRetrospectiveModule:
                 if isinstance(retro, dict)
                 and (snapshot_id := (retro.get("data") or {}).get("correlation_snapshot_id"))
             }
-        except Exception:  # noqa: BLE001 - e.g. httpx.ReadError; raised, it would cost the new snapshots
+        except Exception:  # noqa: BLE001 - e.g. httpx.DecodingError; raised, it would cost the new snapshots
             logger.warning("retrospective_read_failed", exc_info=True)
             return None
 

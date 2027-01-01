@@ -337,7 +337,7 @@ class ChangeFeed:
             await self._read_rows(new)
         except CoreAPIError as exc:
             return exc.result
-        except Exception as exc:  # noqa: BLE001 - e.g. httpx.ReadError
+        except Exception as exc:  # noqa: BLE001 - e.g. httpx.DecodingError
             return _no_answer(exc)
         return None
 
@@ -528,9 +528,9 @@ class ChangeFeed:
 
 
 async def _ask(call: Callable[[], Awaitable[APIResult]]) -> APIResult:
-    """The result of ``call``, made again when it raises: core closes the
-    connection of a request that failed in it, and the client then lets the next
-    request on that connection raise (httpx.ReadError)."""
+    """The result of ``call``, made again when it raises. The client answers for
+    a connection that breaks (since nthlayer-common 6.7.2), but not for an answer
+    it cannot decode (httpx.DecodingError)."""
     try:
         return await call()
     except Exception:  # noqa: BLE001

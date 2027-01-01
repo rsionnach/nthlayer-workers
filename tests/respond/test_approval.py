@@ -596,8 +596,8 @@ async def test_an_unstamped_approval_beside_a_stamped_one_is_not_logged():
 
 
 def _raise_on_first_submit(core: _Core) -> None:
-    """The first verdict submission raises, as an httpx.ReadError escapes
-    CoreAPIClient._request (it catches connect errors and timeouts only)."""
+    """The first verdict submission raises, as an httpx.DecodingError escapes
+    CoreAPIClient._request (it answers for every transport error)."""
     import httpx
 
     original = core.submit_verdict
@@ -606,7 +606,7 @@ def _raise_on_first_submit(core: _Core) -> None:
     async def submit(envelope):
         if not raised:
             raised.append(True)
-            raise httpx.ReadError("connection reset")
+            raise httpx.DecodingError("damaged body")
         return await original(envelope)
 
     core.submit_verdict = submit  # type: ignore[method-assign]

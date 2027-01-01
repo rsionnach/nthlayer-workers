@@ -88,7 +88,7 @@ async def submit_verdict_to_core(
     # See docs/superpowers/decisions/envelope-contract-auto-detect-to-mandatory.md
     try:
         result = await client.submit_verdict(envelope)
-    except httpx.HTTPError as exc:  # the client answers for some, not a dropped connection
+    except httpx.HTTPError as exc:  # e.g. DecodingError; the client answers for the rest
         result = APIResult(ok=False, status_code=0, error=repr(exc))
     if result.error == "duplicate":
         logger.warning("respond_verdict_already_stored", verdict_id=verdict.id)
