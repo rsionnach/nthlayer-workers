@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import pytest
-from nthlayer_common.llm import DEFAULT_MODEL
+from nthlayer_common.llm import DEFAULT_MODEL, LLMError
 from nthlayer_common.llm_structured import StructuredCallResult, StructuredCallUsage
 from nthlayer_common.metrics import errors_total
 from nthlayer_common.telemetry import capture_events
@@ -342,6 +342,7 @@ def _failures() -> float:
 
 @_MODELS
 @pytest.mark.parametrize(("ending", "error"), [
+    ("fails", "[anthropic/claude-sonnet-5] no API key"),   # all the real function raises
     ("raises", "boom"), ("times out", ""), ("is cancelled", "cancelled")])
 async def test_a_call_with_no_summary_reports_itself_once(
         monkeypatch, ending, error, model, reported, provider):
@@ -351,6 +352,8 @@ async def test_a_call_with_no_summary_reports_itself_once(
     loop, started, finish = asyncio.get_running_loop(), asyncio.Event(), threading.Event()
 
     def call(**_):
+        if ending == "fails":
+            raise LLMError("no API key", provider="anthropic", model="claude-sonnet-5")
         if ending == "raises":
             raise RuntimeError("boom")
         loop.call_soon_threadsafe(started.set)
