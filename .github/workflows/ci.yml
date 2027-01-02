@@ -1,5 +1,5 @@
 # Still named Test after the move from test.yml: the main ruleset requires
-# the test (3.x) checks, and the file name does not change them.
+# the test (3.x) and lint checks, and the file name does not change them.
 name: Test
 
 # Security note (per the GitHub Actions injection guide): this workflow
@@ -73,13 +73,6 @@ jobs:
       - name: Sync dependencies (with dev extras)
         working-directory: nthlayer-workers
         run: uv sync --extra dev --python ${{ matrix.python-version }}
-
-      # Ruff also runs here: the main ruleset requires only the test (3.x)
-      # checks, so the lint job below would not block a merge on its own.
-      # Drop this step once the ruleset requires lint too.
-      - name: Lint (ruff check)
-        working-directory: nthlayer-workers
-        run: uv run ruff check src/ tests/
 
       - name: Run tests
         working-directory: nthlayer-workers

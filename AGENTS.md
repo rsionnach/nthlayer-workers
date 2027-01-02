@@ -87,9 +87,8 @@ Ecosystem testing conventions: [../nthlayer/docs/testing.md](../nthlayer/docs/te
      `opensrm` for the spec examples.
   4. Install uv via `astral-sh/setup-uv`.
   5. `uv sync --extra dev --python <version>`.
-  6. `test`: `uv run ruff check src/ tests/` then `uv run pytest -q`;
-     `lint`: `uv run ruff check src/ tests/`. Ruff runs in `test` as well
-     because the main ruleset requires only the `test (3.x)` checks.
+  6. `test`: `uv run pytest -q`; `lint`: `uv run ruff check src/ tests/`.
+     The main ruleset requires `lint` and the three `test (3.x)` checks.
 - `.github/workflows/common-main-canary.yml` runs the suite against
   nthlayer-common's `main` nightly and on `workflow_dispatch`, never on
   a pull request, deselecting only the floor-equality guard. A red run
