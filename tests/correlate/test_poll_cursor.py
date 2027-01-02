@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from nthlayer_common.api_client import APIResult
+from nthlayer_common.llm_structured import StructuredCallResult, StructuredCallUsage
 from structlog.testing import capture_logs
 
 from nthlayer_workers.correlate.summary import SnapshotSummary
@@ -427,8 +428,9 @@ async def test_a_window_that_cannot_be_built_does_not_hold_back_the_others(no_ll
 
 async def test_a_breach_with_no_service_is_sent_and_holds_nothing_back(monkeypatch):
     # nthlayer_common's Verdict.service defaults to None, core stores the null.
-    monkeypatch.setattr("nthlayer_workers.correlate.summary.structured_call",
-                        lambda **_: SnapshotSummary(summary="s"))
+    monkeypatch.setattr("nthlayer_workers.correlate.summary.structured_call_with_usage",
+                        lambda **_: StructuredCallResult(
+                            data=SnapshotSummary(summary="s"), usage=StructuredCallUsage()))
     core = _Core()
     module = CorrelateSessionModule(client=core)
     core.add(*[{**_verdict("null", _now()), "service": None, "environment": None},

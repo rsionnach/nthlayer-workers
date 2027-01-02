@@ -1,10 +1,11 @@
 """NL summary generation for correlation snapshots.
 
-Uses structured_call() from nthlayer-common with Instructor for validated
-Pydantic output. LLM failure is non-blocking — returns None on timeout,
-validation error, or LLM unavailability.
+Uses structured_call_with_usage() from nthlayer-common with Instructor for
+validated Pydantic output, and reports the tokens of each call that succeeds.
+LLM failure is non-blocking — returns None on timeout, validation error, or LLM
+unavailability.
 
-structured_call() is synchronous in v1.5; run on this module's own threads.
+structured_call_with_usage() is synchronous in v1.5; run on this module's own threads.
 v2 LLM class refactor (V2-F deferred) makes this native-async.
 """
 
@@ -14,9 +15,10 @@ import asyncio
 import contextvars
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from typing import Any
 
 import structlog
-from nthlayer_common.llm_structured import structured_call
+from nthlayer_common.llm_structured import structured_call_with_usage
 from pydantic import BaseModel, Field
 
 from nthlayer_workers.correlate.timestamps import parse_aware
@@ -74,7 +76,7 @@ async def generate_summary(
         result = await asyncio.wait_for(
             asyncio.get_running_loop().run_in_executor(_threads, partial(
                 contextvars.copy_context().run,
-                structured_call,
+                structured_call_with_usage,
                 system=SYSTEM_PROMPT,
                 user=user_prompt,
                 response_model=SnapshotSummary,
@@ -82,18 +84,24 @@ async def generate_summary(
                 timeout=SUMMARY_TIMEOUT,
                 max_retries=1,  # single attempt — retry not worth operator latency
             )),
-            # Outer timeout is safety net — inner structured_call timeout
+            # Outer timeout is safety net — inner call's timeout
             # should fire first so Instructor can surface a clean LLMError.
             timeout=SUMMARY_TIMEOUT + 1.0,
         )
-        return {
-            "summary": result.summary,
-            "notable_omissions": result.notable_omissions,
-            "confidence": result.confidence,
-        }
+    except asyncio.CancelledError:
+        # The cycle ended, not the call: its thread finishes, and it may be billed.
+        _report_call(model, success=False, error="cancelled")
+        raise
     except Exception as e:
         _record_failure(e, snapshot_data.get("domain", {}).get("service", "unknown"), model)
         return None
+    _report_call(model, success=True, input_tokens=result.usage.input_tokens,
+                 output_tokens=result.usage.output_tokens)
+    return {
+        "summary": result.data.summary,
+        "notable_omissions": result.data.notable_omissions,
+        "confidence": result.data.confidence,
+    }
 
 
 def _build_user_prompt(snapshot_data: dict, events: list[SitRepEvent]) -> str:
@@ -168,13 +176,9 @@ def _select_sample_events(events: list[SitRepEvent], max_samples: int = 10) -> l
 
 
 def _record_failure(error: Exception, snapshot_service: str, model: str | None = None) -> None:
-    """Record summary generation failure via logging + metrics."""
+    """Record summary generation failure: a log line, the error counter and the
+    call's event."""
     reason = _classify_failure(error)
-    # No model means the call used nthlayer-common's default; report that
-    # model, so the provider can be derived from it (opensrm-ju8r J4).
-    from nthlayer_common.llm import DEFAULT_MODEL
-
-    resolved_model = model or DEFAULT_MODEL
     logger.warning(
         "correlate_summary_failed",
         reason=reason,
@@ -186,16 +190,26 @@ def _record_failure(error: Exception, snapshot_service: str, model: str | None =
         errors_total.labels(component="correlate", error_type=f"summary_{reason}").inc()
     except Exception:
         pass  # metrics infra may not be configured
+    _report_call(model, success=False, error=str(error))
+
+
+def _report_call(model: str | None, **outcome: Any) -> None:
+    """Send the call's ``nthlayer.llm.call`` event, with its tokens when it
+    succeeded. Never raises: a summary is not lost to its telemetry."""
     try:
+        from nthlayer_common.llm import DEFAULT_MODEL
         from nthlayer_common.telemetry import emit_llm_event
 
         from nthlayer_workers.llm_provider import provider_for_model
+
+        # No model means the call used nthlayer-common's default; report that
+        # model, so the provider can be derived from it (opensrm-ju8r J4).
+        model = model or DEFAULT_MODEL
         emit_llm_event(
-            model=resolved_model,
-            provider=provider_for_model(resolved_model),
+            model=model,
+            provider=provider_for_model(model),
             caller="correlate.generate_summary",
-            success=False,
-            error=str(error),
+            **outcome,
         )
     except Exception:
         pass  # OTel may not be configured

@@ -17,7 +17,11 @@ from nthlayer_common.manifest import (
     threshold_to_v2_entry,
 )
 
-from nthlayer_workers.measure.thresholds.phase import breach_readout, outcome_signature
+from nthlayer_workers.measure.thresholds.phase import (
+    ThresholdRun,
+    breach_readout,
+    outcome_signature,
+)
 from nthlayer_workers.measure.thresholds.state import bounds_digest, threshold_key
 from nthlayer_workers.measure.worker import MeasureModule
 from tests.conftest import opensrm_spec_dir
@@ -160,6 +164,22 @@ async def test_unparseable_entry_is_isolated():
     m, prov, a, v = _module([0.2], _manifests(("svc", [{"type": "segments"}, _CAL])))
     await _cycles(m, prov, 1)
     assert len(a) == 1 and a[0]["data"]["outcome"]["type"] == "calibration"
+
+
+async def test_each_unparseable_entry_is_logged_once_and_not_kept_whole():
+    """What is remembered lasts as long as the process, so it is not the entry
+    itself, which can be any size [opensrm-gl7r]."""
+    big = {"type": "segments", "note": "x" * 100_000}
+    other = {**big, "note": big["note"][:-1] + "y"}
+    m, prov, a, v = _module([], [_manifests(("svc", [big, other]))] * 2
+                            + [_manifests(("svc", [other])), _manifests(("two", [big]))])
+    with structlog.testing.capture_logs() as logs:
+        await _cycles(m, prov, 4)
+    assert [(e["service"], e["where"]) for e in logs if e["event"] == "threshold_parse_failed"] == [
+        ("svc", "/manifests[0].judgment_thresholds[0]"),
+        ("svc", "/manifests[0].judgment_thresholds[1]"),
+        ("two", "/manifests[0].judgment_thresholds[0]")]
+    assert max(map(len, m._threshold_problems)) < 200
 
 
 async def test_core_unreachable_touches_nothing():
@@ -430,12 +450,12 @@ async def test_a_raising_entry_is_contained_inside_the_phase():
     m, prov, a, v = _module([0.2], _manifests())
     state, problems = {}, set()
     with patch("nthlayer_workers.measure.thresholds.phase.evaluate_threshold", side_effect=flaky):
-        breaches = await phase.run_threshold_phase(
+        run = await phase.run_threshold_phase(
             client=m.client, provider=prov, state=state, seen_problems=problems,
             manifests=[{"name": "svc", "judgment_thresholds": [backlog, _CAL]}],
         )
     good = threshold_key("svc", threshold_from_v2_entry(_CAL))
-    assert [k for k, _svc, _id in breaches] == [good]
+    assert [k for k, _svc, _id in run.breaches] == [good]
     assert set(state) == {good} and state[good]["last_evaluable"] == "breach"
     assert any(p.startswith("eval:") for p in problems)
 
@@ -506,12 +526,12 @@ async def test_malformed_manifest_is_skipped(bad):
 
     m, prov, a, v = _module([0.2], _manifests())
     problems: set[str] = set()
-    breaches = await run_threshold_phase(
+    run = await run_threshold_phase(
         client=m.client, provider=prov, state={}, seen_problems=problems,
         manifests=[bad, {"name": "svc", "type": "ai-gate", "slos": [], "judgment_thresholds": [_CAL]}],
     )
     assert [x["data"]["outcome"]["type"] for x in a] == ["calibration"]
-    assert len(breaches) == 1
+    assert len(run.breaches) == 1
     assert any(p.startswith("manifest:0:") for p in problems)
 
 
@@ -521,12 +541,12 @@ async def test_non_list_thresholds_are_skipped_and_keep_state(items):
 
     m, prov, a, v = _module([0.2], _manifests())
     state = {"bad:calibration:abc": {"last_evaluable": "breach", "service": "bad"}}
-    breaches = await run_threshold_phase(
+    run = await run_threshold_phase(
         client=m.client, provider=prov, state=state, seen_problems=set(),
         manifests=[{"name": "bad", "judgment_thresholds": items},
                    {"name": "svc", "judgment_thresholds": [_CAL]}],
     )
-    assert len(breaches) == 1
+    assert len(run.breaches) == 1
     assert "bad:calibration:abc" in state  # not retired on a malformed response
 
 
@@ -784,11 +804,11 @@ def test_retire_thresholds_keeps_state_of_a_service_with_an_unparseable_entry():
              "within_count": 0, "service": "svc"}
     state = {key: dict(entry)}
     retire_thresholds(manifests=[{"name": "svc", "judgment_thresholds": [_CAL_BROKEN]}],
-                      state=state, seen_problems=set())
+                      state=state, seen_problems=set(), run=ThresholdRun())
     assert state == {key: entry}
     # Control: a clean manifest without the entry does retire it.
     retire_thresholds(manifests=[{"name": "svc", "judgment_thresholds": []}],
-                      state=state, seen_problems=set())
+                      state=state, seen_problems=set(), run=ThresholdRun())
     assert state == {}
 
 

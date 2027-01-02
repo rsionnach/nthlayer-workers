@@ -15,6 +15,7 @@ from nthlayer_workers.learn.worker import (
     _build_chain_timeline,
     _generate_recommendations,
 )
+from nthlayer_workers.measure.verdict_shape import slo_breach_verdict, threshold_breach_verdict
 from tests.core_feed import FeedCore
 
 # ---------------------------------------------------------------------------
@@ -426,6 +427,39 @@ class TestGenerateRecommendations:
         chain = [{"type": "quality_breach"}]
         recs = _generate_recommendations(chain, {"affected_services": []})
         assert any(r["type"] == "slo_gate" for r in recs)
+
+    @pytest.mark.parametrize(("breaches", "expected"), [
+        (["slo"], ["slo_gate"]),
+        (["threshold"], ["threshold_gate"]),
+        (["slo", "threshold", "slo", "threshold"], ["slo_gate", "threshold_gate"]),
+        (["threshold", "slo"], ["slo_gate", "threshold_gate"]),
+    ])
+    def test_a_breach_names_the_kind_that_was_breached(self, breaches, expected):
+        """A judgment threshold is not an SLO [opensrm-gl7r]. Both verdicts as
+        measure writes them."""
+        made = {
+            "slo": slo_breach_verdict(
+                verdict_id="b", service="svc", slo_name="rr", slo_key="svc:rr", severity="high",
+                judgment_type="reversal_rate", target=98.5, current_value=90.0,
+                evaluation_id="e"),
+            "threshold": threshold_breach_verdict(
+                verdict_id="t", service="svc", threshold_key="svc:calibration:abc",
+                threshold_type="calibration", severity="high", outcome={}, breaching_bounds=[],
+                summary="s", assessment_id="a"),
+        }
+        recs = _generate_recommendations([made[b] for b in breaches], {"affected_services": []})
+        details = {
+            "slo_gate": "Block model deploys when judgment SLO is breached",
+            "threshold_gate": "Block model deploys when a judgment threshold is breached",
+        }
+        assert [(r["type"], r["detail"]) for r in recs] == [(t, details[t]) for t in expected]
+
+    @pytest.mark.parametrize("metadata", [
+        None, {}, {"custom": None}, "x", {"custom": []}, {"custom": {"severity": "high"}}])
+    def test_a_breach_that_names_no_threshold_reads_as_an_slo_s(self, metadata):
+        recs = _generate_recommendations(
+            [{"type": "quality_breach", "metadata": metadata}], {"affected_services": []})
+        assert [r["type"] for r in recs] == ["slo_gate"]
 
     def test_dependency_review_on_large_blast(self):
         recs = _generate_recommendations([], {"affected_services": ["a", "b", "c", "d"]})

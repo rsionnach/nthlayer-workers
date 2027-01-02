@@ -42,6 +42,7 @@ from nthlayer_workers.measure.thresholds.phase import (
     DEFAULT_THRESHOLD_INTERVAL_SECONDS,
     THRESHOLD_BREACH_SEVERITY,
     THRESHOLD_PHASE_TIMEOUT_SECONDS,
+    ThresholdRun,
     retire_thresholds,
     run_threshold_phase,
 )
@@ -423,9 +424,7 @@ class MeasureModule:
         advanced) still go to governance. State carried across a sibling
         re-key renames its governance entries too, on run and not-run
         cycles alike."""
-        threshold_breaches: list[tuple[str, str, str]] = []
-        renamed: dict[str, str] = {}
-        unreached: set[str] = set()
+        run = ThresholdRun()
         now = self.clock()
         last = self._threshold_last_run
         if last is None or now < last or now - last >= self.threshold_interval_seconds:
@@ -443,15 +442,14 @@ class MeasureModule:
                         retention_check=self.retention_check, now=now,
                         rearm_seconds=REARM_INTERVALS * self.threshold_interval_seconds,
                         heartbeat_seconds=self.threshold_heartbeat_seconds,
-                        renamed=renamed, breaches_out=threshold_breaches,
-                        unreached=unreached, rotation=rotation,
+                        run=run, rotation=rotation,
                     ),
                     THRESHOLD_PHASE_TIMEOUT_SECONDS,
                 )
             except TimeoutError:
                 logger.warning("threshold_phase_timeout", timeout=THRESHOLD_PHASE_TIMEOUT_SECONDS,
-                               accepted_breaches=len(threshold_breaches),
-                               unreached=len(unreached))
+                               accepted_breaches=len(run.breaches),
+                               unreached=len(run.unreached))
             except Exception as exc:
                 logger.warning("threshold_phase_failed", error=f"{type(exc).__name__}: {exc}")
         else:
@@ -459,13 +457,13 @@ class MeasureModule:
             # /manifests is fresh every cycle.
             try:
                 retire_thresholds(manifests=manifests, state=self._threshold_state,
-                                  seen_problems=self._threshold_problems, renamed=renamed)
+                                  seen_problems=self._threshold_problems, run=run)
             except Exception as exc:
                 logger.warning("threshold_retire_failed", error=f"{type(exc).__name__}: {exc}")
         # Before Phase 3 and _release_threshold_governance, which would
         # otherwise see the old key as retired and drop its decision.
-        self._rename_threshold_governance(renamed)
-        return list(threshold_breaches)
+        self._rename_threshold_governance(run.renamed)
+        return run.breaches
 
     def _rename_threshold_governance(self, renamed: dict[str, str]) -> None:
         """Move governance entries of re-keyed threshold state to the new key,
