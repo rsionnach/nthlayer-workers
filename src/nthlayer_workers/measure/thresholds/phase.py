@@ -50,9 +50,11 @@ _Entry = tuple[str, str, JudgmentThreshold]  # (key, service, threshold)
 
 @dataclass
 class ThresholdRun:
-    """What one threshold run has done so far. The caller makes it and the run
-    fills it as it goes, so a caller that cancels the run (the worker's
-    timeout) still sees what it did [opensrm-gl7r]."""
+    """What one threshold run has done so far, filled as it goes. A caller that
+    may cancel the run (the worker's timeout) passes its own, and still sees
+    what was done; otherwise the phase makes one and returns it
+    [opensrm-gl7r]. A cycle that only retires thresholds fills ``renamed``
+    alone."""
 
     # {old_key: new_key} for state carried across a re-key, before any evaluation.
     renamed: dict[str, str] = field(default_factory=dict)
@@ -179,8 +181,8 @@ def _entries(manifests: list[dict], seen_problems: set[str]) -> tuple[set[str], 
             except OpenSRMV2ParseError as exc:
                 # A digest: the entry itself can be any size, and is kept
                 # for the life of the process.
-                entry = hashlib.sha256(repr(item).encode()).hexdigest()
-                _log_once(seen_problems, f"parse:{service}:{entry}", "threshold_parse_failed",
+                digest = hashlib.sha256(repr(item).encode()).hexdigest()
+                _log_once(seen_problems, f"parse:{service}:{digest}", "threshold_parse_failed",
                           service=service, where=where, error=str(exc))
                 partial.add(service)
                 continue

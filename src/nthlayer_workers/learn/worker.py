@@ -1197,13 +1197,13 @@ def _generate_recommendations(chain: list[dict], snapshot_data: dict) -> list[di
     recommendations: list[dict] = []
 
     # A gate for each kind of breach found. A judgment threshold is not an SLO.
-    of_threshold = {_is_threshold_breach(v) for v in chain if v.get("type") == "quality_breach"}
-    if False in of_threshold:
+    breaches = [v for v in chain if v.get("type") == "quality_breach"]
+    if any(not _is_threshold_breach(b) for b in breaches):
         recommendations.append({
             "type": "slo_gate",
             "detail": "Block model deploys when judgment SLO is breached",
         })
-    if True in of_threshold:
+    if any(_is_threshold_breach(b) for b in breaches):
         recommendations.append({
             "type": "threshold_gate",
             "detail": "Block model deploys when a judgment threshold is breached",

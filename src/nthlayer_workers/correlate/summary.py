@@ -1,8 +1,9 @@
 """NL summary generation for correlation snapshots.
 
 Uses structured_call_with_usage() from nthlayer-common with Instructor for
-validated Pydantic output, and reports the tokens each call cost. LLM failure is non-blocking — returns None on timeout,
-validation error, or LLM unavailability.
+validated Pydantic output, and reports the tokens of each call that succeeds.
+LLM failure is non-blocking — returns None on timeout, validation error, or LLM
+unavailability.
 
 structured_call_with_usage() is synchronous in v1.5; run on this module's own threads.
 v2 LLM class refactor (V2-F deferred) makes this native-async.
@@ -171,7 +172,8 @@ def _select_sample_events(events: list[SitRepEvent], max_samples: int = 10) -> l
 
 
 def _record_failure(error: Exception, snapshot_service: str, model: str | None = None) -> None:
-    """Record summary generation failure via logging + metrics."""
+    """Record summary generation failure: a log line, the error counter and the
+    call's event."""
     reason = _classify_failure(error)
     logger.warning(
         "correlate_summary_failed",
@@ -188,8 +190,8 @@ def _record_failure(error: Exception, snapshot_service: str, model: str | None =
 
 
 def _report_call(model: str | None, **outcome: Any) -> None:
-    """Send the call's ``nthlayer.llm.call`` event, which says what it cost.
-    Never raises: a summary is not lost to its telemetry."""
+    """Send the call's ``nthlayer.llm.call`` event, with its tokens when it
+    succeeded. Never raises: a summary is not lost to its telemetry."""
     try:
         from nthlayer_common.llm import DEFAULT_MODEL
         from nthlayer_common.telemetry import emit_llm_event

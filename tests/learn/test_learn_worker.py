@@ -448,11 +448,11 @@ class TestGenerateRecommendations:
                 summary="s", assessment_id="a"),
         }
         recs = _generate_recommendations([made[b] for b in breaches], {"affected_services": []})
-        assert [r["type"] for r in recs] == expected
-        assert {r["type"]: r["detail"] for r in recs} == {
-            t: {"slo_gate": "Block model deploys when judgment SLO is breached",
-                "threshold_gate": "Block model deploys when a judgment threshold is breached",
-                }[t] for t in expected}
+        details = {
+            "slo_gate": "Block model deploys when judgment SLO is breached",
+            "threshold_gate": "Block model deploys when a judgment threshold is breached",
+        }
+        assert [(r["type"], r["detail"]) for r in recs] == [(t, details[t]) for t in expected]
 
     @pytest.mark.parametrize("metadata", [
         None, {}, {"custom": None}, "x", {"custom": []}, {"custom": {"severity": "high"}}])

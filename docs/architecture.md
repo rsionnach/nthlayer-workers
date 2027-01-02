@@ -1581,7 +1581,10 @@ opensrm-jmy.6.
   `{correlation_snapshot_id, closed_by, duration_minutes,
   decisions_affected, verdict_count, root_cause, blast_radius,
   timeline[:20], recommendations, outcome_coverage{resolved, pending,
-  total}}`. `closed_by` is `quiet` or `max_age`; a `max_age`
+  total}}`. Each recommendation has a `type` and a `detail`: `slo_gate` (an
+  SLO was breached), `threshold_gate` (a judgment threshold was),
+  `dependency_review` (more than 3 services affected), `change_control` (more
+  than 5 verdicts). `closed_by` is `quiet` or `max_age`; a `max_age`
   retrospective may describe an open incident. `outcome_coverage`
   counts a decision as resolved when core's read of it names an outcome
   in effect (`derived.outcome_in_effect_id`), whatever that outcome is.
