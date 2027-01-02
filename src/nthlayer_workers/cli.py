@@ -369,7 +369,6 @@ async def _gate_async(args: argparse.Namespace) -> int:
                 return 1
 
         # 2. Fetch SLO assessments from core into a MemoryAssessmentStore
-        #    Single fetch — used by both check_deploy and parent_ids extraction.
         api_result = await client.get_assessments(
             service=args.service, kind="slo_status", limit=GATE_ASSESSMENT_FETCH_LIMIT,
         )
@@ -378,11 +377,15 @@ async def _gate_async(args: argparse.Namespace) -> int:
             return 1
 
         store = MemoryAssessmentStore()
-        slo_ids: list[str] = []
-        for d in (api_result.data or []):
-            a = from_dict(d)
-            store.put(a)
-            slo_ids.append(a.id)
+        readings = [from_dict(d) for d in (api_result.data or [])]
+        for reading in readings:
+            store.put(reading)
+        # A full page may leave out an SLO last read before it, which the gate
+        # then cannot call stale: say how far back it looked [opensrm-4jas].
+        since_field = (
+            {"readings_since": min(r.created_at for r in readings).isoformat()}
+            if len(readings) >= GATE_ASSESSMENT_FETCH_LIMIT else {}
+        )
 
         # 3. Evaluate gate
         try:
@@ -401,6 +404,7 @@ async def _gate_async(args: argparse.Namespace) -> int:
                 "decision": "COULD_NOT_EVALUATE",
                 "message": e.reason,
                 "stale_slos": e.stale_slos,
+                **since_field,
                 "recommendations": [
                     NO_EVIDENCE_HINT,
                     "--allow-missing-evidence deploys with a warning instead",
@@ -419,7 +423,8 @@ async def _gate_async(args: argparse.Namespace) -> int:
             "slo_count": result.slo_count,
             "reasons": [result.message] + result.recommendations,
             "commit_sha": args.commit_sha,
-            "parent_ids": slo_ids,
+            "parent_ids": result.reading_ids,
+            **since_field,
             **({"allow_missing_evidence": True} if args.allow_missing_evidence else {}),
         })
         from nthlayer_common.cloudevents import wrap_assessment
@@ -438,6 +443,7 @@ async def _gate_async(args: argparse.Namespace) -> int:
             ),
             "worst_slo": result.worst_slo,
             "stale_slos": result.stale_slos,
+            **since_field,
             "message": result.message,
             "recommendations": result.recommendations,
         }

@@ -27,7 +27,7 @@ Deterministic runtime infrastructure — SLO assessment, drift detection, topolo
 | `observe.drift` | 1800 s | `drift_signal` assessments per (service, tier, slo, window) |
 | `observe.topology` | 86400 s | `dependency_graph` assessment with blast-radius analysis |
 
-Also ships a CLI-only **deploy gate**: `nthlayer-workers gate --service X` resolves the service tier, fetches the newest 1,000 `slo_status` readings (core's page cap; an SLO with none among them is not seen), runs `check_deploy()`, and submits a `deploy_gate` assessment. Exit codes: 0=APPROVED/WARNING, 1=could not evaluate (core unreachable, unknown tier, or no SLO reading newer than `--max-evidence-age`, default 180 s), 2=BLOCKED. The most-spent SLO decides. See `docs/upgrading-6.0.md`.
+Also ships a CLI-only **deploy gate**: `nthlayer-workers gate --service X` resolves the service tier, fetches the newest 1,000 `slo_status` readings (core's page cap; an SLO with none among them is not seen, and when the page is full `readings_since` in the output says how far back it goes), runs `check_deploy()`, and submits a `deploy_gate` assessment. Exit codes: 0=APPROVED/WARNING, 1=could not evaluate (core unreachable, unknown tier, or no SLO reading newer than `--max-evidence-age`, default 180 s), 2=BLOCKED. The most-spent SLO decides. See `docs/upgrading-6.0.md`.
 
 ### measure
 
@@ -48,7 +48,7 @@ asyncio session-window correlation, topology drift, contract divergence. Three s
 |---|---|---|
 | `correlate.session` | 10 s | `correlation_snapshot` assessments — windows close on 60 s gap, 15 m max, or `quality_breach` trigger; each carries the deploy and config changes from core's `GET /changes` in the 30 min before the first breach (60 s skew), ranked closest-before first, on the services and their manifest dependencies |
 | `correlate.topology` | 3600 s | `topology_drift` assessment (Tempo backend optional) |
-| `correlate.contract` | 3600 s | `contract_divergence` assessment per contract whose availability promise the service's SLOs did not meet over their window (needs generate's error budget rules) |
+| `correlate.contract` | 3600 s | `contract_divergence` assessment per contract whose availability or latency promise the service's SLOs did not meet over their window (needs generate's error budget rules, and nthlayer-core 5.9.0 for latency) |
 
 Snapshots include a non-blocking 5 s NL summary generated via Instructor (`structured_call`). Failures are logged and counted, never raised.
 

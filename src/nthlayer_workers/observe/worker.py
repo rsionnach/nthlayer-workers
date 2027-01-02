@@ -332,6 +332,7 @@ def _extract_service_slos(manifest_dicts: list[dict]) -> list[ServiceSLO]:
                 total_query=slo_dict.get("total_query"),
                 good_query=slo_dict.get("good_query"),
                 judgment_type=slo_dict.get("judgment_type"),
+                threshold_ms=slo_dict.get("threshold_ms"),
             )
             results.append(ServiceSLO(service=service, slo=slo))
     return results

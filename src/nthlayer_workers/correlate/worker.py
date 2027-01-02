@@ -3,7 +3,8 @@
 Three modules implementing WorkerModule protocol:
 - CorrelateSessionModule: event correlation via session windows (10s)
 - CorrelateTopologyModule: declared vs observed topology from Tempo (1h)
-- CorrelateContractModule: promised vs observed availability from Prometheus (1h)
+- CorrelateContractModule: promised vs observed availability and latency from
+  Prometheus (1h)
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from typing import Any
 import structlog
 from nthlayer_common.api_client import APIResult, CoreAPIClient
 from nthlayer_common.cloudevents import wrap_assessment
+from nthlayer_common.manifest.thresholds import duration_milliseconds
 
 from nthlayer_workers.change_feed import (
     AUTONOMY_CHANGE,
@@ -607,7 +609,8 @@ def _check_guarantee_mismatches(
 
 
 def _parse_latency_ms(latency_str: str) -> float | None:
-    """Parse latency string like '200ms' or '1s' to milliseconds."""
+    """Parse latency string like '200ms' or '1s' to milliseconds. For the topology
+    check only: a contract's promise is read with common's duration_milliseconds."""
     s = latency_str.strip().lower()
     if s.endswith("ms"):
         try:
@@ -629,9 +632,15 @@ def _parse_latency_ms(latency_str: str) -> float | None:
 
 # Why a promise could not be judged, in ``contract_promise_not_judged``.
 NO_AVAILABILITY_SLO = "no availability SLO"
-# A latency SLO says which share of requests met its bound, so it can speak for a
-# p99 promise only when the bound is known, and core's /manifests has no bound.
-LATENCY_BOUND_NOT_SERVED = "core does not serve a latency SLO's bound"
+NO_LATENCY_SLO = "no latency SLO"
+# After a latency SLO's name.
+NO_LATENCY_BOUND = ("no latency bound: its manifest has no latency-threshold annotation, "
+                    "or nthlayer-core is older than 5.9.0")
+# generate's rule counts no fast requests, not no data, when the histogram has no
+# bucket at the bound: a share of 0 is then not a measurement.
+NO_FAST_REQUESTS = "no request within {:.15g}ms, or the histogram has no bucket there"
+# The share of requests a p99 promise is about.
+_P99 = 0.99
 # Digits kept of a good ratio. It is worked back from an error budget, which
 # loses the last few to rounding.
 _RATIO_PLACES = 9
@@ -647,8 +656,10 @@ class CorrelateContractModule:
 
     The measured side is observe's reading of the error budget generate writes
     for each SLO: the good ratio over the SLO's own window [opensrm-rgab5]. An
-    SLO's own query is not used, as it is often a rate over five minutes. A
-    promise nothing can be read for is logged, and never reported as broken.
+    SLO's own query is not used, as it is often a rate over five minutes. An
+    availability promise is compared with that ratio, and a latency promise with
+    the share of requests within a latency SLO's bound [opensrm-wr7nr]. A promise
+    the readings cannot settle is logged, and never reported as broken.
     """
 
     client: CoreAPIClient
@@ -682,7 +693,8 @@ class CorrelateContractModule:
 
     async def _check_service_contracts(self, service: str, manifest: dict) -> None:
         """Check all contracts for a single service."""
-        readings: list[SLOResult] | None = None
+        availability_readings: list[SLOResult] | None = None
+        latency_readings: list[tuple[float | None, SLOResult]] | None = None
         for contract in manifest["contracts"]:
             name, promise = contract["name"], contract["promise"]
             divergences: list[dict] = []
@@ -692,16 +704,32 @@ class CorrelateContractModule:
                 logger.warning("contract_availability_not_ratio",
                                service=service, contract=name, value=promised)
             elif promised is not None:
-                if readings is None:
-                    readings = await self._collector.collect(_availability_slos(manifest))
-                broken, not_judged_reason = _judge_availability(promised, readings)
+                if availability_readings is None:
+                    availability_readings = await self._collector.collect(
+                        _slos_of_kind(manifest, "availability"))
+                broken, not_judged_reason = _judge_availability(promised, availability_readings)
                 if broken is not None:
                     divergences.append(broken)
                 elif not_judged_reason is not None:
                     _log_not_judged(service, name, "availability", not_judged_reason)
 
-            if promise.get("latency_p99"):
-                _log_not_judged(service, name, "latency_p99", LATENCY_BOUND_NOT_SERVED)
+            promised = promise.get("latency_p99")
+            promised_ms = None
+            if promised is not None:
+                try:
+                    promised_ms = duration_milliseconds(promised)
+                except ValueError:
+                    logger.warning("contract_latency_not_duration",
+                                   service=service, contract=name, value=promised)
+            if promised_ms is not None:
+                if latency_readings is None:
+                    latency_readings = await self._read_latencies(manifest)
+                broken, not_judged_reason = _judge_latency(
+                    promised, promised_ms, latency_readings)
+                if broken is not None:
+                    divergences.append(broken)
+                elif not_judged_reason is not None:
+                    _log_not_judged(service, name, "latency_p99", not_judged_reason)
 
             if not divergences:
                 continue
@@ -715,7 +743,8 @@ class CorrelateContractModule:
                     "contract_name": name,
                     "divergences": divergences,
                     # Those not judged too: the rest were not all kept.
-                    "total_promises": sum(1 for k in ("availability", "latency_p99") if promise.get(k)),
+                    "total_promises": sum(1 for k in ("availability", "latency_p99")
+                                          if promise.get(k) is not None),
                     "divergence_count": len(divergences),
                 },
             }
@@ -726,6 +755,13 @@ class CorrelateContractModule:
                     service=service,
                     error=result.error,
                 )
+
+    async def _read_latencies(self, manifest: dict) -> list[tuple[float | None, SLOResult]]:
+        """Each latency SLO of the manifest: its bound in milliseconds, None when
+        core serves none, and its reading."""
+        slos = _slos_of_kind(manifest, "latency")
+        readings = await self._collector.collect(slos)
+        return [(s.slo.threshold_ms, r) for s, r in zip(slos, readings, strict=True)]
 
     async def get_state(self) -> dict:
         return {}
@@ -738,13 +774,14 @@ def _is_ratio(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 1
 
 
-def _availability_slos(manifest: dict) -> list[ServiceSLO]:
-    """The manifest's availability SLOs, by type and whatever their name, as
-    common's ``validate_contracts`` selects them. A judgment SLO has that type
-    too, and is not one. One with no type and "availability" in its name is
-    kept: the collector refuses to read it, and the log then names it."""
+def _slos_of_kind(manifest: dict, kind: str) -> list[ServiceSLO]:
+    """The manifest's SLOs of *kind* (availability, latency), by type and whatever
+    their name, as common's ``validate_contracts`` selects them. A judgment SLO
+    has the availability type too, and is not one. One with no type and the kind
+    in its name is kept: the collector refuses to read it, and the log then
+    names it."""
     return [s for s in _extract_service_slos([manifest])
-            if not s.slo.judgment_type and _classical_kind(s.slo) == "availability"]
+            if not s.slo.judgment_type and _classical_kind(s.slo) == kind]
 
 
 def _judge_availability(
@@ -771,6 +808,59 @@ def _judge_availability(
             }, None
     unread = [f"{r.name}: {r.error}" for r in readings if r.current_sli is None]
     return None, "; ".join(unread) or None
+
+
+def _judge_latency(
+    promised: str, promised_ms: float, readings: list[tuple[float | None, SLOResult]]
+) -> tuple[dict | None, str | None]:
+    """As ``_judge_availability``, for "99% of requests finish within *promised*",
+    with each latency SLO's bound in milliseconds beside its reading.
+
+    A latency SLO says which share of requests finished within its own bound. It
+    breaks the promise when the bound is the promise or longer, and fewer than
+    99% made even that. It shows the promise kept when the bound is the promise
+    or shorter, and 99% made it. Any other reading says nothing about the promise
+    [opensrm-wr7nr].
+
+    One SLO that breaks it is enough, and the lowest share is reported; to call it
+    kept, all of them must have been read."""
+    if not readings:
+        return None, NO_LATENCY_SLO
+    breaking: list[tuple[float, float, SLOResult]] = []
+    kept = unread = False
+    reasons: list[str] = []
+    for bound, reading in readings:
+        if reading.current_sli is None:
+            unread = True
+            reasons.append(f"{reading.name}: {reading.error}")
+            continue
+        if bound is None:
+            reasons.append(f"{reading.name}: {NO_LATENCY_BOUND}")
+            continue
+        share = round(reading.current_sli / 100, _RATIO_PLACES)
+        if share <= 0:
+            unread = True
+            reasons.append(f"{reading.name}: {NO_FAST_REQUESTS.format(bound)}")
+        elif share < _P99 and bound >= promised_ms:
+            breaking.append((share, bound, reading))
+        elif share >= _P99 and bound <= promised_ms:
+            kept = True
+        else:
+            reasons.append(f"{reading.name}: {share * 100:.9g}% within {bound:.15g}ms")
+    if breaking:
+        share, bound, lowest = min(breaking, key=lambda b: b[0])
+        return {
+            "metric": "latency_p99",
+            "promised": promised,
+            # The share of requests, not a latency: no SLO measures the p99 itself.
+            "observed": share,
+            "within_ms": bound,
+            "slo": lowest.name,
+            "window": lowest.window,
+        }, None
+    if kept and not unread:
+        return None, None
+    return None, "; ".join(reasons)
 
 
 def _log_not_judged(service: str, contract: str, metric: str, reason: str) -> None:

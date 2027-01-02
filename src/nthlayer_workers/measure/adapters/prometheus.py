@@ -214,10 +214,8 @@ def _query_for(service: str, slo: ManifestSLO) -> tuple[str, str]:
     if slo.judgment_type and slo.indicator_query:
         # A judgment SLO that declares its own query wins over the builders
         # (opensrm-hkb6), as it does in the measure worker. The query is an
-        # SLI already, so its kind is "ratio", never inverted. Only srm/v1
-        # declares one; nthlayer/demo/specs/r5-gate.yaml's outcomes SLO reads
-        # incorrect outcomes over gate passes, which the contract's
-        # incorrect-over-resolved ratio would misread.
+        # SLI already, so its kind is "ratio", never inverted. Only srm/v1,
+        # deprecated, can declare one.
         return slo.indicator_query, "ratio"
     if slo.judgment_type:
         # Keyed by judgment_type, not name: _JUDGMENT_SLO_QUERIES is a map of

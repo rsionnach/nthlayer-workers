@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import io
 import json
+import sqlite3
 import textwrap
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
@@ -88,44 +89,67 @@ def _make_score(eval_id: str = "e1", agent: str = "agent-a", task: str = "t1", *
 
 
 class TestSchemaMigration:
-    """Tests for verdict_id column migration and set_verdict_id."""
+    """A score's verdict_id, seen where it is used: an override resolves the
+    verdict the score names, and no other."""
+
+    @pytest.fixture
+    def verdict_store(self, tmp_path):
+        vs = SQLiteVerdictStore(str(tmp_path / "verdicts.db"))
+        yield vs
+        vs.close()
 
     @pytest_asyncio.fixture
-    async def store(self, tmp_path):
-        s = SQLiteScoreStore(tmp_path / "test.db")
+    async def store(self, tmp_path, verdict_store):
+        s = SQLiteScoreStore(tmp_path / "test.db", verdict_store=verdict_store)
         yield s
         s.close()
 
-    @pytest.mark.asyncio
-    async def test_verdict_id_column_exists_after_init(self, store):
-        """The evaluations table should have a verdict_id column after init."""
-        with store._lock:
-            row = store._conn.execute(
-                "PRAGMA table_info(evaluations)"
-            ).fetchall()
-        col_names = [r["name"] for r in row]
-        assert "verdict_id" in col_names
+    @staticmethod
+    def _add_verdict(verdict_store) -> str:
+        verdict = verdict_create(
+            subject={"type": "agent_output", "ref": "t1", "summary": "a review"},
+            judgment={"action": "approve", "confidence": 0.9},
+            producer={"system": "arbiter"},
+        )
+        verdict_store.put(verdict)
+        return verdict.id
 
     @pytest.mark.asyncio
-    async def test_verdict_id_null_by_default(self, store):
-        """New evaluations should have verdict_id = NULL."""
-        await store.save_score(_make_score())
-        with store._lock:
-            row = store._conn.execute(
-                "SELECT verdict_id FROM evaluations WHERE eval_id = ?", ("e1",)
-            ).fetchone()
-        assert row["verdict_id"] is None
+    async def test_a_store_from_before_the_column_gains_it(self, tmp_path, verdict_store):
+        """Its scores are kept, and can then be given a verdict."""
+        db = tmp_path / "old.db"
+        before = SQLiteScoreStore(db)
+        await before.save_score(_make_score())
+        before.close()
+        with contextlib.closing(sqlite3.connect(db)) as conn:
+            conn.execute("ALTER TABLE evaluations DROP COLUMN verdict_id")
+            conn.commit()
+
+        verdict_id = self._add_verdict(verdict_store)
+        store = SQLiteScoreStore(db, verdict_store=verdict_store)
+        try:
+            await store.set_verdict_id("e1", verdict_id)
+            await store.save_override("e1", {"correctness": 0.3}, "reviewer")
+        finally:
+            store.close()
+        assert verdict_store.get(verdict_id).outcome.status == "overridden"
 
     @pytest.mark.asyncio
-    async def test_set_verdict_id(self, store):
-        """set_verdict_id should update the verdict_id for a given eval_id."""
+    async def test_a_new_score_names_no_verdict(self, store, verdict_store):
+        verdict_id = self._add_verdict(verdict_store)
         await store.save_score(_make_score())
-        await store.set_verdict_id("e1", "vrd-2026-03-13-abcd1234-00001")
-        with store._lock:
-            row = store._conn.execute(
-                "SELECT verdict_id FROM evaluations WHERE eval_id = ?", ("e1",)
-            ).fetchone()
-        assert row["verdict_id"] == "vrd-2026-03-13-abcd1234-00001"
+        await store.save_override("e1", {"correctness": 0.3}, "reviewer")
+        assert verdict_store.get(verdict_id).outcome.status == "pending"
+
+    @pytest.mark.asyncio
+    async def test_set_verdict_id_names_it_for_that_score_only(self, store, verdict_store):
+        first, second = (self._add_verdict(verdict_store) for _ in range(2))
+        for eval_id, verdict_id in (("e1", first), ("e2", second)):
+            await store.save_score(_make_score(eval_id))
+            await store.set_verdict_id(eval_id, verdict_id)
+        await store.save_override("e1", {"correctness": 0.3}, "reviewer")
+        assert [verdict_store.get(v).outcome.status for v in (first, second)] == [
+            "overridden", "pending"]
 
     @pytest.mark.asyncio
     async def test_set_verdict_id_unknown_raises(self, store):

@@ -62,6 +62,23 @@ class TestCheckDeploy:
         assert (result.result, result.budget_remaining_pct) == (GateResult.APPROVED, 30.0)
         assert (result.worst_slo, result.slo_count) == ("latency", 2)
 
+    def test_every_reading_in_the_store_is_looked_at(self):
+        """A local store of the legacy check-deploy keeps more than one page of
+        core's readings. An SLO last read before all of them is still stale."""
+        now = datetime(2027, 1, 2, 12, 0, tzinfo=UTC)
+        store = MemoryAssessmentStore()
+
+        def put(name, age_seconds, reading_id):
+            store.put(dataclasses.replace(
+                create("slo_status", "svc", {"slo_name": name, "percent_consumed": 10.0}),
+                id=reading_id, created_at=now - timedelta(seconds=age_seconds)))
+        for i in range(1100):
+            put("latency", 60 * i, f"latency-{i}")
+        put("availability", 5 * 86_400, "availability-0")
+        result = check_deploy("svc", "standard", store, now=now)
+        assert (result.result, result.stale_slos, result.reading_ids) == (
+            GateResult.WARNING, ["availability"], ["availability-0", "latency-0"])
+
     def test_custom_policy_warning_threshold(self):
         store = _make_store_with_assessments("svc", [
             {"slo_name": "avail", "percent_consumed": 60.0},

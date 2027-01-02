@@ -11,8 +11,7 @@ dependency-pinning-and-release-cadence.md and canary-alerting-and-floor-script.m
   the canary's only signal while it stays green.
 - Nothing else switches the canary's pytest step off: no `if:` on it, no
   continue-on-error on the job or a step, no PYTEST_ADDOPTS in any env.
-- Ruff runs, blocking, in the required test job: the main ruleset requires
-  only the `test (3.x)` checks, so the lint job alone would not block a merge.
+- The lint job, a required check, runs ruff, and nothing switches it off.
 """
 
 from __future__ import annotations
@@ -59,10 +58,11 @@ def test_no_canary_failure_is_swallowed():
     assert [e for e in envs if "PYTEST_ADDOPTS" in e.get("env", {})] == []
 
 
-def test_ruff_runs_blocking_in_the_required_test_job_before_pytest():
-    steps = _jobs(CI)["test"]["steps"]
-    runs = [step.get("run", "").strip() for step in steps]
-    ruff = runs.index("uv run ruff check src/ tests/")
-    assert ruff < runs.index("uv run pytest -q")
-    assert "continue-on-error" not in steps[ruff]
-    assert "if" not in steps[ruff]
+def test_the_lint_job_runs_ruff_and_fails_on_it():
+    # The ruleset names the check `lint`: the job's key, as it has no name.
+    job = _jobs(CI)["lint"]
+    (ruff,) = [step for step in job["steps"] if "ruff" in step.get("run", "")]
+    assert ruff["run"].strip() == "uv run ruff check src/ tests/"
+    # A job that is skipped counts as passed.
+    assert {"name", "if", "needs", "continue-on-error"}.isdisjoint(job)
+    assert {"if", "continue-on-error"}.isdisjoint(ruff)
