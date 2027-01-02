@@ -247,6 +247,9 @@ older core they stay not judged, and the log says so.
 - **The bound must be a bucket of the service's histogram** (`le="0.5"` for
   `500ms`). Without one nthlayer-generate's rule counts no request as fast, so a
   share of exactly 0 is taken as not judged and not as broken.
+- **A bucket added later reads low at first.** It counts from nothing, while the
+  total covers the whole window, so the promise can be reported as broken until
+  the SLO's window has passed. A bound that is a bucket already avoids this.
 - Regenerate the rules when you change the annotation. Until then the old bound's
   share is compared as if it were the new one's: the series does not say which
   bound it was made for.
