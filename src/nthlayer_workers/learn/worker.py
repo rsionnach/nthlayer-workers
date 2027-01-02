@@ -1184,16 +1184,29 @@ def _build_chain_timeline(chain: list[dict]) -> list[dict]:
     return entries
 
 
+def _is_threshold_breach(verdict: dict) -> bool:
+    """Whether a quality_breach is a judgment threshold's: measure names the
+    threshold in it (``verdict_shape.threshold_breach_verdict``)."""
+    metadata = verdict.get("metadata")
+    custom = metadata.get("custom") if isinstance(metadata, dict) else None
+    return isinstance(custom, dict) and "threshold_key" in custom
+
+
 def _generate_recommendations(chain: list[dict], snapshot_data: dict) -> list[dict]:
     """Generate recommendations from a verdict chain and snapshot data."""
     recommendations: list[dict] = []
 
-    # SLO gate recommendation if quality_breach found
-    breaches = [v for v in chain if v.get("type") == "quality_breach"]
-    if breaches:
+    # A gate for each kind of breach found. A judgment threshold is not an SLO.
+    of_threshold = {_is_threshold_breach(v) for v in chain if v.get("type") == "quality_breach"}
+    if False in of_threshold:
         recommendations.append({
             "type": "slo_gate",
             "detail": "Block model deploys when judgment SLO is breached",
+        })
+    if True in of_threshold:
+        recommendations.append({
+            "type": "threshold_gate",
+            "detail": "Block model deploys when a judgment threshold is breached",
         })
 
     # Dependency review if blast radius is large

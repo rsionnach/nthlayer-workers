@@ -274,3 +274,13 @@ older core they stay not judged, and the log says so.
   is not seen.
 - A `deploy_gate` record's `parent_ids` are the newest reading of each SLO, no
   longer every reading fetched.
+
+## 9.8: what a snapshot summary costs, and the right gate for a threshold
+
+- **`correlate.session` reports the tokens of every summary** (opensrm-8o6.8), in
+  an `nthlayer.llm.call` event with caller `correlate.generate_summary`. Only a
+  failed call sent one before, so a sum of tokens by caller goes up with this
+  release. The model is called exactly as often as before.
+- **A retrospective no longer calls a judgment threshold an SLO** (opensrm-gl7r).
+  An incident with a threshold breach gets a recommendation of its own, type
+  `threshold_gate`. `slo_gate` is now there only when an SLO was breached.
