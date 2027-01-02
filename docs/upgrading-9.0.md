@@ -267,6 +267,8 @@ older core they stay not judged, and the log says so.
   and an SLO that had stopped reporting was soon no longer named stale. It now
   looks at all it fetched, so a gate that approved may warn or block. The legacy
   `observe check-deploy` had the same limit, and now reads its whole local store.
+  Nothing prunes that store, so an SLO that was renamed or removed keeps it at a
+  warning (exit 1): start a new store, or use `nthlayer-workers gate`.
 - When those fill core's page of 1000, `readings_since` in the output and in the
   `deploy_gate` record gives the oldest one's time. An SLO last read before then
   is not seen.
