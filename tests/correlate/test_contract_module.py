@@ -352,7 +352,7 @@ async def test_a_broken_latency_promise_is_reported_with_the_slo_and_its_bound()
 
 
 @pytest.mark.parametrize(("bound", "share"), [
-    (500.0, 0.989999), (500.0, 0.0), (500.5, 0.985), (2000.0, 0.985),
+    (500.0, 0.989999), (500.0, 0.000001), (500.5, 0.985), (2000.0, 0.985),
 ])
 async def test_under_99_percent_within_the_promise_or_longer_breaks_it(bound, share):
     (sent,) = await _latency_world((bound, share)).cycle()
@@ -406,11 +406,18 @@ NO_BOUND = ("no latency bound: its manifest has no latency-threshold annotation,
     ([(500.0, None)], f"slo-0: {NO_BUDGET}"),
     ([(None, None)], f"slo-0: {NO_BUDGET}"),
     ([(500.0, PrometheusProviderError("refused"))], "slo-0: refused"),
+    # What generate's rule gives for a bound with no histogram bucket, however
+    # fast the requests were: `bucket{le="0.3"} or 0 * count`.
+    ([(300.0, 0.0)], "slo-0: no request within 300ms, or the histogram has no bucket there"),
+    ([(2000.0, 0.0)], "slo-0: no request within 2000ms, or the histogram has no bucket there"),
+    ([(500.0, 1.0), (300.0, 0.0)],
+     "slo-1: no request within 300ms, or the histogram has no bucket there"),
     # To be kept, all must have been read.
     ([(500.0, 1.0), (500.0, None)], f"slo-1: {NO_BUDGET}"),
     ([(500.0, None), (500.0, 1.0)], f"slo-0: {NO_BUDGET}"),
 ], ids=["no slo", "longer", "shorter", "both", "no bound, low", "no bound, high", "no data",
-        "no bound or data", "prometheus down", "kept and no data", "no data and kept"])
+        "no bound or data", "prometheus down", "no bucket", "no bucket, longer",
+        "kept and no bucket", "kept and no data", "no data and kept"])
 async def test_a_latency_promise_that_cannot_be_judged_is_logged(slos, reason):
     world = _latency_world(*slos)
     with capture_logs() as logs:
@@ -429,8 +436,8 @@ async def test_an_slo_that_says_nothing_does_not_hide_one_that_keeps_it(slos):
 
 
 @pytest.mark.parametrize("other", [
-    (500.0, 1.0), (100.0, 0.5), (1000.0, 0.995), (None, 0.1), (500.0, None),
-], ids=["kept", "shorter and low", "longer", "no bound", "no data"])
+    (500.0, 1.0), (100.0, 0.5), (1000.0, 0.995), (None, 0.1), (500.0, None), (600.0, 0.0),
+], ids=["kept", "shorter and low", "longer", "no bound", "no data", "no bucket"])
 @pytest.mark.parametrize("broken_first", [True, False])
 async def test_one_latency_slo_that_breaks_it_is_enough(other, broken_first):
     slos = [(500.0, 0.97), other] if broken_first else [other, (500.0, 0.97)]

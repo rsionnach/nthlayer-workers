@@ -636,6 +636,9 @@ NO_LATENCY_SLO = "no latency SLO"
 # After a latency SLO's name.
 NO_LATENCY_BOUND = ("no latency bound: its manifest has no latency-threshold annotation, "
                     "or nthlayer-core is older than 5.9.0")
+# generate's rule counts no fast requests, not no data, when the histogram has no
+# bucket at the bound: a share of 0 is then not a measurement.
+NO_FAST_REQUESTS = "no request within {:g}ms, or the histogram has no bucket there"
 # The share of requests a p99 promise is about.
 _P99 = 0.99
 # Digits kept of a good ratio. It is worked back from an error budget, which
@@ -834,7 +837,10 @@ def _judge_latency(
             reasons.append(f"{reading.name}: {NO_LATENCY_BOUND}")
             continue
         share = round(reading.current_sli / 100, _RATIO_PLACES)
-        if share < _P99 and bound >= promised_ms:
+        if share <= 0:
+            unread = True
+            reasons.append(f"{reading.name}: {NO_FAST_REQUESTS.format(bound)}")
+        elif share < _P99 and bound >= promised_ms:
             breaking.append((share, bound, reading))
         elif share >= _P99 and bound <= promised_ms:
             kept = True

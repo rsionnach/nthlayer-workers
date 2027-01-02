@@ -840,7 +840,9 @@ column when opened [opensrm-ffpk].
   lowest such share is reported, with its bound in `within_ms`. 99% or more
   within the promise or less keeps it, if every latency SLO could be read. Any
   other reading says nothing, and alone leaves the promise not judged. A promise
-  that is not a duration is skipped with a warning.
+  that is not a duration is skipped with a warning, and a share of exactly 0
+  counts as unread: generate's rule gives that for a bound the histogram has no
+  bucket for.
   `total_promises` counts those not judged too, so the rest were not all kept.
   Emits `contract_divergence` assessment `id="cdv-{service}-{uuid8}"` only on
   divergence. Skips services with no contracts.

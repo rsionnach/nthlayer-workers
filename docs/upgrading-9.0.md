@@ -244,6 +244,12 @@ older core they stay not judged, and the log says so.
     the share and the bound. Give the SLO the promise's own bound, in its
     `opensrm.nthlayer.io/latency-threshold` annotation, to have it judged every
     time.
+- **The bound must be a bucket of the service's histogram** (`le="0.5"` for
+  `500ms`). Without one nthlayer-generate's rule counts no request as fast, so a
+  share of exactly 0 is taken as not judged and not as broken.
+- Regenerate the rules when you change the annotation. Until then the old bound's
+  share is compared as if it were the new one's: the series does not say which
+  bound it was made for.
 - A broken one is a `contract_divergence` with `metric: latency_p99`. Its
   `promised` is the duration, `observed` the share of requests from 0 to 1, and
   `within_ms` the SLO's bound. Expect a first report for a promise that was
