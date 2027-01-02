@@ -9,6 +9,8 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import pytest
+from nthlayer_common.llm import DEFAULT_MODEL
+from nthlayer_common.llm_structured import StructuredCallResult, StructuredCallUsage
 from pydantic import ValidationError
 
 from nthlayer_workers.correlate import summary
@@ -19,6 +21,7 @@ from nthlayer_workers.correlate.summary import (
     generate_summary,
 )
 from nthlayer_workers.correlate.types import EventType, SitRepEvent
+from nthlayer_workers.llm_provider import provider_for_model
 
 
 def _event(
@@ -126,14 +129,20 @@ class TestSelectSampleEvents:
         assert "svc-b" in services
 
 
+def _answer(summary: SnapshotSummary, tokens: tuple[int, int] = (0, 0)) -> StructuredCallResult:
+    """What the model call returns: the summary and the tokens it cost."""
+    return StructuredCallResult(
+        data=summary, usage=StructuredCallUsage(input_tokens=tokens[0], output_tokens=tokens[1]))
+
+
 class TestGenerateSummary:
-    @patch("nthlayer_workers.correlate.summary.structured_call")
+    @patch("nthlayer_workers.correlate.summary.structured_call_with_usage")
     async def test_success(self, mock_call):
-        mock_call.return_value = SnapshotSummary(
+        mock_call.return_value = _answer(SnapshotSummary(
             summary="fraud-detect experienced 3 SLO breaches over 2 minutes.",
             notable_omissions=["no trace data available"],
             confidence=0.7,
-        )
+        ))
 
         snapshot_data = {
             "domain": {"service": "fraud-detect", "environment": "production"},
@@ -152,7 +161,7 @@ class TestGenerateSummary:
         assert result["confidence"] == 0.7
         assert 0.0 <= result["confidence"] <= 1.0
 
-    @patch("nthlayer_workers.correlate.summary.structured_call")
+    @patch("nthlayer_workers.correlate.summary.structured_call_with_usage")
     async def test_timeout_returns_none(self, mock_call):
         """LLM hangs → returns None within timeout, no crash."""
         import time
@@ -179,7 +188,7 @@ class TestGenerateSummary:
         finally:
             summary.SUMMARY_TIMEOUT = original_timeout
 
-    @patch("nthlayer_workers.correlate.summary.structured_call")
+    @patch("nthlayer_workers.correlate.summary.structured_call_with_usage")
     async def test_llm_unavailable_returns_none(self, mock_call):
         from nthlayer_common.llm import LLMError
         mock_call.side_effect = LLMError("no API key", provider="anthropic", model="claude")
@@ -191,7 +200,7 @@ class TestGenerateSummary:
         )
         assert result is None
 
-    @patch("nthlayer_workers.correlate.summary.structured_call")
+    @patch("nthlayer_workers.correlate.summary.structured_call_with_usage")
     async def test_validation_error_returns_none(self, mock_call):
         mock_call.side_effect = Exception("ValidationError: summary too long")
 
@@ -250,9 +259,9 @@ async def test_a_burst_of_summaries_does_not_queue_for_the_default_threads(monke
 
     def call(**_):
         together.wait()  # returns only when they all run at the same time
-        return SnapshotSummary(summary="s")
+        return _answer(SnapshotSummary(summary="s"))
 
-    monkeypatch.setattr("nthlayer_workers.correlate.summary.structured_call", call)
+    monkeypatch.setattr("nthlayer_workers.correlate.summary.structured_call_with_usage", call)
     try:
         results = await asyncio.gather(*(
             generate_summary({"domain": {}}, [_event()]) for _ in range(SUMMARIES_AT_ONCE)))
@@ -265,7 +274,42 @@ async def test_the_model_call_sees_the_caller_s_context(monkeypatch):
     # As asyncio.to_thread gave it: log fields and traces are bound there.
     bound = contextvars.ContextVar("bound", default="unset")
     bound.set("cycle-7")
-    monkeypatch.setattr("nthlayer_workers.correlate.summary.structured_call",
-                        lambda **_: SnapshotSummary(summary=bound.get()))
+    monkeypatch.setattr("nthlayer_workers.correlate.summary.structured_call_with_usage",
+                        lambda **_: _answer(SnapshotSummary(summary=bound.get())))
     result = await generate_summary({"domain": {}}, [_event()])
     assert result["summary"] == "cycle-7"
+
+
+@pytest.mark.parametrize(("model", "reported", "provider"), [
+    ("claude-sonnet-5", "claude-sonnet-5", "anthropic"),
+    ("openai/gpt-4o", "openai/gpt-4o", "openai"),
+    (None, DEFAULT_MODEL, provider_for_model(DEFAULT_MODEL)),
+], ids=["bare", "prefixed", "the default"])
+async def test_a_summary_reports_the_tokens_it_cost(monkeypatch, model, reported, provider):
+    """One event a call, as respond's agents send [opensrm-8o6.8]."""
+    monkeypatch.setattr("nthlayer_workers.correlate.summary.structured_call_with_usage",
+                        lambda **_: _answer(SnapshotSummary(summary="s"), tokens=(812, 64)))
+    with patch("nthlayer_common.telemetry.emit_llm_event") as emit:
+        assert await generate_summary({"domain": {}}, [_event()], model=model) is not None
+    assert [c.kwargs for c in emit.call_args_list] == [{
+        "model": reported, "provider": provider, "caller": "correlate.generate_summary",
+        "input_tokens": 812, "output_tokens": 64, "success": True}]
+
+
+async def test_a_failed_summary_reports_the_attempt_once(monkeypatch):
+    def call(**_):
+        raise RuntimeError("boom")
+    monkeypatch.setattr("nthlayer_workers.correlate.summary.structured_call_with_usage", call)
+    with patch("nthlayer_common.telemetry.emit_llm_event") as emit:
+        assert await generate_summary({"domain": {}}, [_event()], model="claude-sonnet-5") is None
+    assert [c.kwargs for c in emit.call_args_list] == [{
+        "model": "claude-sonnet-5", "provider": "anthropic",
+        "caller": "correlate.generate_summary", "success": False, "error": "boom"}]
+
+
+async def test_a_summary_is_kept_when_its_event_cannot_be_sent(monkeypatch):
+    monkeypatch.setattr("nthlayer_workers.correlate.summary.structured_call_with_usage",
+                        lambda **_: _answer(SnapshotSummary(summary="s", confidence=0.5)))
+    with patch("nthlayer_common.telemetry.emit_llm_event", side_effect=RuntimeError("no exporter")):
+        result = await generate_summary({"domain": {}}, [_event()])
+    assert result == {"summary": "s", "notable_omissions": [], "confidence": 0.5}

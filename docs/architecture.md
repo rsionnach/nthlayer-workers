@@ -862,7 +862,9 @@ target, metric, promised, observed, tempo_window="1h"}]`.
 (opensrm-w7q.3 acceptance criterion).
 
 `generate_summary(snapshot_data, events, model=None) -> dict | None`:
-async, 5s `SUMMARY_TIMEOUT` via `asyncio.to_thread(structured_call())`.
+async, 5s `SUMMARY_TIMEOUT`, `structured_call_with_usage()` on the module's own
+threads. Each call sends one `nthlayer.llm.call` event, with its tokens when it
+succeeds [opensrm-8o6.8].
 Returns `{"summary": ..., "notable_omissions": [...], "confidence":
 float}` or None on any failure (non-blocking). `SYSTEM_PROMPT` defines
 confidence as groundedness in supplied sample events: 1.0 = every
@@ -873,12 +875,12 @@ confidence when `notable_omissions` is non-empty.
 severe + most recent per service, deduplicated by ID, capped at
 `max_samples`. `_record_failure`: structlog warning +
 `errors_total.labels(component="correlate",
-error_type="summary_{reason}").inc()` + `emit_llm_event` OTel — all
+error_type="summary_{reason}").inc()` + the event (`_report_call`) — all
 lazy-imported, non-blocking. `_classify_failure`:
 `TimeoutError → "timeout"`, `"validation"` / `"pydantic"` in
 classname → `"validation_error"`, else → `"llm_unavailable"`.
 SYSTEM_PROMPT: 2-4 sentence SRE-facing observations, no root-cause
-speculation. Imports `structured_call` from
+speculation. Imports `structured_call_with_usage` from
 `nthlayer_common.llm_structured`.
 
 `cli.py` — `nthlayer-correlate` CLI. Subcommands: `serve` (continuous

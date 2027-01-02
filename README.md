@@ -50,7 +50,7 @@ asyncio session-window correlation, topology drift, contract divergence. Three s
 | `correlate.topology` | 3600 s | `topology_drift` assessment (Tempo backend optional) |
 | `correlate.contract` | 3600 s | `contract_divergence` assessment per contract whose availability or latency promise the service's SLOs did not meet over their window (needs generate's error budget rules, and nthlayer-core 5.9.0 for latency) |
 
-Snapshots include a non-blocking 5 s NL summary generated via Instructor (`structured_call`). Failures are logged and counted, never raised.
+Snapshots include a non-blocking 5 s NL summary generated via Instructor. Each call sends an `nthlayer.llm.call` event with the tokens it cost. Failures are logged and counted, never raised.
 
 ### respond
 
