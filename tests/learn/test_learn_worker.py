@@ -454,8 +454,9 @@ class TestGenerateRecommendations:
                 "threshold_gate": "Block model deploys when a judgment threshold is breached",
                 }[t] for t in expected}
 
-    @pytest.mark.parametrize("metadata", [None, {}, {"custom": None}, "x", {"custom": []}])
-    def test_a_breach_with_no_readable_metadata_reads_as_an_slo_s(self, metadata):
+    @pytest.mark.parametrize("metadata", [
+        None, {}, {"custom": None}, "x", {"custom": []}, {"custom": {"severity": "high"}}])
+    def test_a_breach_that_names_no_threshold_reads_as_an_slo_s(self, metadata):
         recs = _generate_recommendations(
             [{"type": "quality_breach", "metadata": metadata}], {"affected_services": []})
         assert [r["type"] for r in recs] == ["slo_gate"]

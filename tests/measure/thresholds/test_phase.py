@@ -170,7 +170,7 @@ async def test_each_unparseable_entry_is_logged_once_and_not_kept_whole():
     """What is remembered lasts as long as the process, so it is not the entry
     itself, which can be any size [opensrm-gl7r]."""
     big = {"type": "segments", "note": "x" * 100_000}
-    other = {**big, "note": "y" + big["note"][1:]}
+    other = {**big, "note": big["note"][:-1] + "y"}
     m, prov, a, v = _module([], [_manifests(("svc", [big, other]))] * 2
                             + [_manifests(("svc", [other])), _manifests(("two", [big]))])
     with structlog.testing.capture_logs() as logs:

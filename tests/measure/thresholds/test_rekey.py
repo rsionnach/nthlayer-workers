@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from nthlayer_common.api_client import APIResult
 from nthlayer_common.manifest import threshold_from_v2_entry
+from structlog.testing import capture_logs
 
 from nthlayer_workers.measure.thresholds.phase import (
     ThresholdRun,
@@ -299,6 +300,29 @@ async def test_a_hanging_provider_cannot_hold_the_cycle(monkeypatch):
     assert _governed(m, s1_key)
     autonomy = [x for x in v if x["type"] == "autonomy_change"]
     assert len(autonomy) == 1 and autonomy[0]["metadata"]["custom"]["breaching_slo_count"] == 2
+
+
+async def test_a_cut_short_run_logs_what_it_did_and_what_it_never_reached(monkeypatch):
+    m, prov, _ = _module(monkeypatch)
+    m._eval_concurrency = 1
+    m.client.get_manifests = AsyncMock(return_value=APIResult(ok=True, status_code=200, data=[
+        {"name": f"s{i}", "type": "ai-gate", "slos": [], "judgment_thresholds": [A]}
+        for i in range(1, 7)]))
+
+    async def query(q, time=None):
+        if 's3' in q:
+            await asyncio.Event().wait()   # hangs forever
+        return {"status": "success", "data": {"result": [{"metric": {}, "value": [0, "0.2"]}]}}
+
+    prov.query = AsyncMock(side_effect=query)
+    with patch("nthlayer_workers.measure.worker.THRESHOLD_PHASE_TIMEOUT_SECONDS", 0.2), \
+         patch("nthlayer_workers.measure.worker.PrometheusProvider", return_value=prov), \
+         capture_logs() as logs:
+        await asyncio.wait_for(m.process_cycle(), 5)
+    # s1 and s2 breached, s3 was being read, s4 to s6 were never started.
+    assert [e for e in logs if e["event"] == "threshold_phase_timeout"] == [
+        {"event": "threshold_phase_timeout", "timeout": 0.2, "accepted_breaches": 2,
+         "unreached": 3, "log_level": "warning"}]
 
 
 # --- Stored identity refreshed every cycle (R5 edge-cases re-check) ---------
