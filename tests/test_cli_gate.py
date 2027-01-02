@@ -363,10 +363,17 @@ class TestGateFullPage:
     @pytest.mark.asyncio
     async def test_a_decision_says_since_when(self, gate_args, capsys):
         readings = _history("availability", GATE_ASSESSMENT_FETCH_LIMIT)
-        client = _client(readings=readings)
-        assert await _run(gate_args, client) == 0
         oldest = readings[-1]["created_at"]
-        assert json.loads(capsys.readouterr().out)["readings_since"] == oldest
+        # The oldest by its time, wherever it is in the page.
+        client = _client(readings=readings[500:] + readings[:500])
+        assert await _run(gate_args, client) == 0
+        printed = json.loads(capsys.readouterr().out)
+        assert printed.pop("message") and printed.pop("recommendations") is not None
+        assert printed == {
+            "service": "fraud-detect", "tier": "critical", "decision": "APPROVED",
+            "budget_remaining_pct": 90.0, "worst_slo": "availability", "stale_slos": [],
+            "readings_since": oldest,
+        }
         assert _submitted_data(client)["readings_since"] == oldest
 
     @pytest.mark.asyncio
