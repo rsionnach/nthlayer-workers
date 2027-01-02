@@ -506,6 +506,31 @@ async def test_an_slo_of_another_kind_says_nothing_about_latency(other):
     assert _not_judged(logs) == [("payments-v1", "latency_p99", "no latency SLO")]
 
 
+@pytest.mark.parametrize("slo", [AVAILABILITY, LATENCY], ids=["availability", "latency"])
+async def test_an_slo_with_no_type_is_named_in_the_log(slo):
+    """Its name has the kind in it, but a name is not a declaration: it is not
+    read, and the log says why the promise was not judged."""
+    metric = "latency_p99" if slo is LATENCY else "availability"
+    world = _World([_manifest(slos=[slo | {"slo_type": "", "threshold_ms": 500.0}],
+                              promise={metric: "500ms" if slo is LATENCY else 0.999})], {})
+    with capture_logs() as logs:
+        assert await world.cycle() == []
+    assert _not_judged(logs) == [
+        ("payments-v1", metric, f"{slo['name']}: not_evaluable: no slo_type")]
+    assert world.queries == []
+
+
+@pytest.mark.parametrize(("availability", "total"), [(0, 2), (0.999, 2), (None, 1)])
+async def test_an_availability_promise_beside_a_broken_one_is_counted(availability, total):
+    """A promise of 0 is kept by anything, and is a promise all the same."""
+    world = _World([_manifest(slos=[AVAILABILITY, _latency_slo(500.0)],
+                              promise={"availability": availability, "latency_p99": "500ms"})],
+                   {"payment-availability": [_budget(0.9999, 99.95)],
+                    "payment-latency-p99": [_budget(0.95, 99.0)]})
+    (sent,) = await world.cycle()
+    assert (sent["data"]["total_promises"], sent["data"]["divergence_count"]) == (total, 1)
+
+
 async def test_both_promises_of_a_contract_can_be_broken():
     world = _World([_manifest(slos=[AVAILABILITY, _latency_slo(500.0)],
                               promise={"availability": 0.999, "latency_p99": "500ms"})],
