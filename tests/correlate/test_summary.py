@@ -307,6 +307,32 @@ async def test_a_failed_summary_reports_the_attempt_once(monkeypatch):
         "caller": "correlate.generate_summary", "success": False, "error": "boom"}]
 
 
+async def test_a_cancelled_summary_reports_its_call_and_stays_cancelled(monkeypatch):
+    """A lost lease or a shutdown cancels the cycle. The call goes on in its
+    thread and may be billed [opensrm-8o6.8]."""
+    loop, started, finish = asyncio.get_running_loop(), asyncio.Event(), threading.Event()
+
+    def call(**_):
+        loop.call_soon_threadsafe(started.set)
+        finish.wait(10)
+        return _answer(SnapshotSummary(summary="s"))
+
+    monkeypatch.setattr("nthlayer_workers.correlate.summary.structured_call_with_usage", call)
+    with patch("nthlayer_common.telemetry.emit_llm_event") as emit:
+        task = asyncio.create_task(
+            generate_summary({"domain": {}}, [_event()], model="claude-sonnet-5"))
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            finish.set()
+    assert [c.kwargs for c in emit.call_args_list] == [{
+        "model": "claude-sonnet-5", "provider": "anthropic",
+        "caller": "correlate.generate_summary", "success": False, "error": "cancelled"}]
+
+
 async def test_a_summary_is_kept_when_its_event_cannot_be_sent(monkeypatch):
     monkeypatch.setattr("nthlayer_workers.correlate.summary.structured_call_with_usage",
                         lambda **_: _answer(SnapshotSummary(summary="s", confidence=0.5)))

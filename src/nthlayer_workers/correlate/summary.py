@@ -88,6 +88,10 @@ async def generate_summary(
             # should fire first so Instructor can surface a clean LLMError.
             timeout=SUMMARY_TIMEOUT + 1.0,
         )
+    except asyncio.CancelledError:
+        # The cycle ended, not the call: its thread finishes, and it may be billed.
+        _report_call(model, success=False, error="cancelled")
+        raise
     except Exception as e:
         _record_failure(e, snapshot_data.get("domain", {}).get("service", "unknown"), model)
         return None
