@@ -13,7 +13,10 @@ from typing import Any
 from nthlayer_common.gate_models import GatePolicy, GateResult
 from nthlayer_common.tiers import TIER_CONFIGS, TIER_NAMES, normalize_tier
 
-from nthlayer_workers.gate_defaults import DEFAULT_MAX_EVIDENCE_AGE_SECONDS
+from nthlayer_workers.gate_defaults import (
+    DEFAULT_MAX_EVIDENCE_AGE_SECONDS,
+    GATE_ASSESSMENT_FETCH_LIMIT,
+)
 from nthlayer_workers.observe.assessment import Assessment
 from nthlayer_workers.observe.slo.collector import NOT_EVALUABLE_PREFIX
 from nthlayer_workers.observe.store import AssessmentFilter, AssessmentStore
@@ -47,6 +50,9 @@ class GateCheckResult:
     worst_slo: str | None = None
     # SLOs whose newest reading was too old to count [opensrm-ju45].
     stale_slos: list[str] = field(default_factory=list)
+    # The ids of the readings it rests on: the newest of each SLO, the stale
+    # ones too, in the order of the SLOs' names [opensrm-4jas].
+    reading_ids: list[str] = field(default_factory=list)
 
 
 #: What an operator checks first when the gate has no fresh reading.
@@ -137,9 +143,11 @@ def check_deploy(
     warning_threshold = _get_warning_threshold(tier, policy)
     blocking_threshold = _get_blocking_threshold(tier, policy)
 
-    # Newest reading per SLO (the store answers newest first).
+    # Newest reading per SLO (the store answers newest first). The limit is
+    # given: the filter's own, 100, hid the SLOs past the first hundred
+    # readings [opensrm-4jas].
     assessments = store.query(
-        AssessmentFilter(service=service, kind="slo_status")
+        AssessmentFilter(service=service, kind="slo_status", limit=GATE_ASSESSMENT_FETCH_LIMIT)
     )
     newest_by_slo: dict[str, Assessment] = {}
     for a in assessments:
@@ -150,6 +158,7 @@ def check_deploy(
         name: a.data for name, a in newest_by_slo.items() if _as_utc(a.created_at) >= cutoff
     }
     stale_slos = sorted(name for name in newest_by_slo if name not in fresh_by_slo)
+    reading_ids = [newest_by_slo[name].id for name in sorted(newest_by_slo)]
 
     if not fresh_by_slo:
         reason = (
@@ -172,10 +181,12 @@ def check_deploy(
             recommendations=[NO_EVIDENCE_HINT],
             slo_count=0,
             stale_slos=stale_slos,
+            reading_ids=reading_ids,
         )
 
     result = _decide(service, tier, policy, fresh_by_slo, warning_threshold, blocking_threshold)
     result.stale_slos = stale_slos
+    result.reading_ids = reading_ids
     if stale_slos:
         stale_note = (
             f"no reading newer than {max_evidence_age:g}s for "

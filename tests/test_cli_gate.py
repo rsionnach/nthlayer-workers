@@ -50,7 +50,7 @@ def _make_slo_assessment_dict(
     isoformat(), age_seconds before the gate runs."""
     created_at = datetime.now(UTC) - timedelta(seconds=age_seconds)
     return {
-        "id": f"asm-{slo_name}-001",
+        "id": f"asm-{slo_name}-{age_seconds:g}",
         "kind": "slo_status",
         "service": "fraud-detect",
         "created_at": created_at.isoformat(),
@@ -225,8 +225,7 @@ class TestGateCLISubmitsAssessment:
         data = envelope.get("data", envelope)
         parent_ids = data.get("data", {}).get("parent_ids", [])
         # Both slo_status assessments are wired as parents for lineage.
-        assert "asm-availability-001" in parent_ids
-        assert "asm-latency-001" in parent_ids
+        assert parent_ids == ["asm-availability-10", "asm-latency-10"]
 
 
 def _client(manifest=None, readings=()):
@@ -309,6 +308,102 @@ class TestGateFailsClosed:
         assert await _run(gate_args, _client(readings=readings)) == 2
         printed = json.loads(capsys.readouterr().out)
         assert (printed["decision"], printed["worst_slo"]) == ("BLOCKED", "availability")
+
+
+def _history(slo_name: str, count: int, percent_consumed: float = 10.0) -> list[dict]:
+    """One SLO's readings, newest first as core lists them, a minute apart
+    (observe's default interval)."""
+    return [_make_slo_assessment_dict(slo_name, percent_consumed, "HEALTHY", 10 + 60 * i)
+            for i in range(count)]
+
+
+class TestGateParents:
+    """Its parents are the readings it decided on [opensrm-4jas]."""
+
+    @pytest.mark.asyncio
+    async def test_a_superseded_reading_is_not_a_parent(self, gate_args):
+        readings = sorted(_history("latency", 3) + _history("availability", 3),
+                          key=lambda r: r["created_at"], reverse=True)
+        client = _client(readings=readings)
+        assert await _run(gate_args, client) == 0
+        assert _submitted_data(client)["parent_ids"] == ["asm-availability-10", "asm-latency-10"]
+
+    @pytest.mark.asyncio
+    async def test_a_stale_slos_newest_reading_is_a_parent(self, gate_args):
+        """It is why the gate warns."""
+        readings = [*_history("latency", 2),
+                    _make_slo_assessment_dict("availability", 10.0, "HEALTHY", 600),
+                    _make_slo_assessment_dict("availability", 10.0, "HEALTHY", 660)]
+        client = _client(readings=readings)
+        assert await _run(gate_args, client) == 0
+        inner = _submitted_data(client)
+        assert (inner["decision"], inner["parent_ids"]) == (
+            "warning", ["asm-availability-600", "asm-latency-10"])
+
+    @pytest.mark.asyncio
+    async def test_stale_readings_allowed_by_the_flag_are_parents(self, gate_args):
+        gate_args.allow_missing_evidence = True
+        client = _client(readings=[
+            _make_slo_assessment_dict("availability", 10.0, "HEALTHY", age) for age in (600, 660)])
+        assert await _run(gate_args, client) == 0
+        assert _submitted_data(client)["parent_ids"] == ["asm-availability-600"]
+
+    @pytest.mark.asyncio
+    async def test_no_reading_has_no_parents(self, gate_args):
+        gate_args.allow_missing_evidence = True
+        client = _client()
+        assert await _run(gate_args, client) == 0
+        assert _submitted_data(client)["parent_ids"] == []
+
+
+class TestGateFullPage:
+    """A full page of readings may leave out an SLO last read before it, so the
+    gate says how far back it looked [opensrm-4jas]."""
+
+    @pytest.mark.asyncio
+    async def test_a_decision_says_since_when(self, gate_args, capsys):
+        readings = _history("availability", GATE_ASSESSMENT_FETCH_LIMIT)
+        client = _client(readings=readings)
+        assert await _run(gate_args, client) == 0
+        oldest = readings[-1]["created_at"]
+        assert json.loads(capsys.readouterr().out)["readings_since"] == oldest
+        assert _submitted_data(client)["readings_since"] == oldest
+
+    @pytest.mark.asyncio
+    async def test_so_does_a_gate_that_could_not_evaluate(self, gate_args, capsys):
+        gate_args.max_evidence_age = 5.0
+        readings = _history("availability", GATE_ASSESSMENT_FETCH_LIMIT)
+        assert await _run(gate_args, _client(readings=readings)) == 1
+        printed = json.loads(capsys.readouterr().out)
+        assert (printed["decision"], printed["readings_since"]) == (
+            "COULD_NOT_EVALUATE", readings[-1]["created_at"])
+
+    @pytest.mark.parametrize("max_evidence_age", [180.0, 5.0], ids=["decided", "could not"])
+    @pytest.mark.asyncio
+    async def test_a_page_not_full_says_nothing(self, gate_args, capsys, max_evidence_age):
+        gate_args.max_evidence_age = max_evidence_age
+        client = _client(readings=_history("availability", GATE_ASSESSMENT_FETCH_LIMIT - 1))
+        await _run(gate_args, client)
+        assert "readings_since" not in json.loads(capsys.readouterr().out)
+        if client.submit_assessment.await_count:
+            assert "readings_since" not in _submitted_data(client)
+
+    @pytest.mark.asyncio
+    async def test_the_whole_page_is_looked_at(self, gate_args, capsys):
+        """An SLO whose newest reading is the page's last is still seen. The
+        store's own limit, 100, used to cut it off."""
+        readings = [*_history("latency", GATE_ASSESSMENT_FETCH_LIMIT - 1),
+                    _make_slo_assessment_dict("availability", 10.0, "HEALTHY", 90_000)]
+        assert await _run(gate_args, _client(readings=readings)) == 0
+        printed = json.loads(capsys.readouterr().out)
+        assert (printed["decision"], printed["stale_slos"]) == ("WARNING", ["availability"])
+
+    @pytest.mark.asyncio
+    async def test_a_spent_budget_past_the_first_hundred_slos_blocks(self, gate_args):
+        readings = [_make_slo_assessment_dict(f"slo-{i:03}", 10.0, "HEALTHY", 10 + i / 10)
+                    for i in range(100)]
+        readings.append(_make_slo_assessment_dict("spent", 100.0, "EXHAUSTED", 60))
+        assert await _run(gate_args, _client(readings=readings)) == 2
 
 
 class TestGateTier:
