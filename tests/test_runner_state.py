@@ -553,6 +553,28 @@ class TestRestoreStateRaises:
         assert {s["module_status"]["measure"]["restored"] for s in states} == {False}
 
 
+async def test_a_runner_that_can_restore_nothing_still_sends_heartbeats():
+    """Core answers a heartbeat but no module's state: the runner keeps saying
+    that it is up, with nothing restored [opensrm-4jas]."""
+    client = mock_client()
+    client.get_component_state.return_value = _UNREACHABLE
+    runner = ModuleRunner(core_url="http://core", client=client, tick_interval=0.01,
+                          heartbeat_interval=0.03)
+    for name in ("measure", "learn"):
+        runner.register(_Counting(name), interval_seconds=60)
+
+    async def stop_after_four():
+        while client.heartbeat.await_count < 4:
+            await asyncio.sleep(0.01)
+        runner.request_shutdown()
+
+    await asyncio.wait_for(asyncio.gather(runner.run(), stop_after_four()), timeout=5)
+    last = _heartbeat_state(client)["module_status"]
+    assert {name: (s["restored"], s["restore_failed"], s["consecutive_failures"])
+            for name, s in last.items()} == {
+        "measure": (False, False, 1), "learn": (False, False, 1)}
+
+
 # ---------------------------------------------------------------------------
 # Per-module status in the heartbeat [opensrm-mxb5]
 # ---------------------------------------------------------------------------
