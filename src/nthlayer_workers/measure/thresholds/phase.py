@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import time
 import uuid
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
@@ -44,6 +46,22 @@ DEFAULT_THRESHOLD_HEARTBEAT_SECONDS = 3600.0
 THRESHOLD_PHASE_TIMEOUT_SECONDS = 120.0
 
 _Entry = tuple[str, str, JudgmentThreshold]  # (key, service, threshold)
+
+
+@dataclass
+class ThresholdRun:
+    """What one threshold run has done so far. The caller makes it and the run
+    fills it as it goes, so a caller that cancels the run (the worker's
+    timeout) still sees what it did [opensrm-gl7r]."""
+
+    # {old_key: new_key} for state carried across a re-key, before any evaluation.
+    renamed: dict[str, str] = field(default_factory=dict)
+    # New breaches as (key, service, breach_verdict_id). Each is added once core
+    # has its verdict: its state has advanced and it will never fire again.
+    breaches: list[tuple[str, str, str]] = field(default_factory=list)
+    # Filled with every key; each is removed as its evaluation starts, so after
+    # a cancellation these are the keys never started.
+    unreached: set[str] = field(default_factory=set)
 
 
 def _log_once(seen: set[str], token: str, event: str, **kw: Any) -> None:
@@ -159,7 +177,10 @@ def _entries(manifests: list[dict], seen_problems: set[str]) -> tuple[set[str], 
             try:
                 t = threshold_from_v2_entry(item, where=where)
             except OpenSRMV2ParseError as exc:
-                _log_once(seen_problems, f"parse:{service}:{item!r}", "threshold_parse_failed",
+                # A digest: the entry itself can be any size, and is kept
+                # for the life of the process.
+                entry = hashlib.sha256(repr(item).encode()).hexdigest()
+                _log_once(seen_problems, f"parse:{service}:{entry}", "threshold_parse_failed",
                           service=service, where=where, error=str(exc))
                 partial.add(service)
                 continue
@@ -328,49 +349,35 @@ async def run_threshold_phase(
     now: float | None = None,
     rearm_seconds: float = REARM_INTERVALS * DEFAULT_THRESHOLD_INTERVAL_SECONDS,
     heartbeat_seconds: float = DEFAULT_THRESHOLD_HEARTBEAT_SECONDS,
-    renamed: dict[str, str] | None = None,
-    breaches_out: list[tuple[str, str, str]] | None = None,
-    unreached: set[str] | None = None,
+    run: ThresholdRun | None = None,
     rotation: int = 0,
-) -> list[tuple[str, str, str]]:
-    """Evaluate every served threshold; mutate *state*; return new breaches as
-    (key, service, breach_verdict_id). Caller guarantees *manifests* came from a
+) -> ThresholdRun:
+    """Evaluate every served threshold; mutate *state*; return *run*, filled
+    (a new one when None). Caller guarantees *manifests* came from a
     successful /manifests response. Entries are evaluated concurrently, at most
     *eval_concurrency* at a time; one that raises is logged and skipped. An
     assessment is emitted on first sight, when the outcome's signature
     changes, after *heartbeat_seconds*, or whenever a breach fires.
 
-    Out-parameters, filled as the run goes so a caller that cancels it (the
-    worker's timeout) still sees them: *renamed* gets {old_key: new_key}
-    for state carried across a re-key (before any evaluation); each breach
-    whose verdict core accepted is appended to *breaches_out* at once, since
-    its state has advanced and it will never fire again. *unreached* is
-    filled with every key, and each is removed as its evaluation starts, so
-    after a cancellation it holds the keys never started.
-
     Evaluation starts at entry *rotation* % len(entries) (the worker passes
     a per-run counter), so a time budget that cuts a slow run short does not
     always cut off the same tail. Order only: keys and state are unaffected."""
+    run = ThresholdRun() if run is None else run
     now = time.time() if now is None else now
     present_services, entries = _entries(manifests, seen_problems)
-    moved = _migrate(state, entries)
-    if renamed is not None:
-        renamed.update(moved)
+    run.renamed.update(_migrate(state, entries))
     # Prometheus's retention, queried once per run and only if needed.
     retention: float | Missing | None = None
     if retention_check and any(needs_retention(t) for _, _, t in entries):
         retention = await fetch_retention(provider)
     sem = asyncio.Semaphore(eval_concurrency)
-    new_breaches = breaches_out if breaches_out is not None else []
     start = rotation % len(entries) if entries else 0
     ordered = entries[start:] + entries[:start]
-    if unreached is not None:
-        unreached.update(key for key, _, _ in ordered)
+    run.unreached.update(key for key, _, _ in ordered)
 
     async def one(key: str, service: str, t: JudgmentThreshold) -> None:
         async with sem:
-            if unreached is not None:
-                unreached.discard(key)
+            run.unreached.discard(key)
             try:
                 breach = await _evaluate(client=client, provider=provider, key=key, service=service,
                                          t=t, state=state, retention=retention,
@@ -384,13 +391,13 @@ async def run_threshold_phase(
             # No await between the accepted verdict and this append, so a
             # cancellation cannot drop an accepted breach.
             if breach is not None:
-                new_breaches.append(breach)
+                run.breaches.append(breach)
 
     # The semaphore admits waiters first-come, so gather's order is the
     # evaluation order.
     await asyncio.gather(*(one(*e) for e in ordered))
     _retire(state, present_services, {key for key, _, _ in entries})
-    return list(new_breaches)
+    return run
 
 
 def _retire(state: dict[str, dict], present_services: set[str], live_keys: set[str]) -> None:
@@ -407,16 +414,14 @@ def _retire(state: dict[str, dict], present_services: set[str], live_keys: set[s
 
 def retire_thresholds(
     *, manifests: list[dict], state: dict[str, dict], seen_problems: set[str],
-    renamed: dict[str, str] | None = None,
+    run: ThresholdRun,
 ) -> None:
     """Garbage collection alone, for measure cycles on which the threshold
     phase does not run: /manifests is fetched every cycle, so a removed
     entry retires (and leaves governance) without waiting for the next
     threshold run. Same rule as the phase: successful response, service
-    present, entry gone; and the same re-key migration first (*renamed*
-    gets {old_key: new_key}). Parses only; sends no query."""
+    present, entry gone; and the same re-key migration first, into
+    *run*'s renamed. Parses only; sends no query."""
     present_services, entries = _entries(manifests, seen_problems)
-    moved = _migrate(state, entries)
-    if renamed is not None:
-        renamed.update(moved)
+    run.renamed.update(_migrate(state, entries))
     _retire(state, present_services, {key for key, _, _ in entries})

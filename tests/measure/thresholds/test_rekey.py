@@ -16,7 +16,11 @@ import pytest
 from nthlayer_common.api_client import APIResult
 from nthlayer_common.manifest import threshold_from_v2_entry
 
-from nthlayer_workers.measure.thresholds.phase import retire_thresholds, run_threshold_phase
+from nthlayer_workers.measure.thresholds.phase import (
+    ThresholdRun,
+    retire_thresholds,
+    run_threshold_phase,
+)
 from nthlayer_workers.measure.thresholds.state import bounds_digest, threshold_key
 from nthlayer_workers.measure.worker import MeasureModule
 
@@ -138,12 +142,12 @@ async def test_digest_match_and_pairing_via_retire_thresholds(monkeypatch):
                   "bounds_digest": bounds_digest(_t(B))},
     }
     marker = state[_sib(B)]
-    renamed: dict[str, str] = {}
+    run = ThresholdRun()
     retire_thresholds(manifests=[{"name": "svc", "judgment_thresholds": [A, B_EDITED, _cal(0.9)]}],
-                      state=state, seen_problems=set(), renamed=renamed)
+                      state=state, seen_problems=set(), run=run)
     # A's key is unchanged (still suffixed), so nothing to migrate for it; B's
     # old key vs two new keys (B_EDITED and 0.9) is ambiguous: fresh.
-    assert renamed == {}
+    assert run.renamed == {}
     assert _sib(B) not in state and marker["within_count"] == 1
 
     state = {
@@ -154,10 +158,10 @@ async def test_digest_match_and_pairing_via_retire_thresholds(monkeypatch):
                   "within_count": 2, "service": "svc", "base": BASE,
                   "bounds_digest": bounds_digest(_t(B))},
     }
-    renamed = {}
+    run = ThresholdRun()
     retire_thresholds(manifests=[{"name": "svc", "judgment_thresholds": [A, B_EDITED]}],
-                      state=state, seen_problems=set(), renamed=renamed)
-    assert renamed == {BASE: _sib(A), _sib(B): _sib(B_EDITED)}
+                      state=state, seen_problems=set(), run=run)
+    assert run.renamed == {BASE: _sib(A), _sib(B): _sib(B_EDITED)}
     assert state[_sib(A)]["last_evaluable"] == "breach"
     assert state[_sib(B_EDITED)]["within_count"] == 2
     assert state[_sib(B_EDITED)]["bounds_digest"] == bounds_digest(_t(B_EDITED))
@@ -178,10 +182,10 @@ def test_state_without_base_or_digest_is_never_migrated():
     legacy = {"last_evaluable": "breach", "armed": False, "within_since": None,
               "within_count": 0, "service": "svc"}
     state = {BASE: dict(legacy)}
-    renamed: dict[str, str] = {}
+    run = ThresholdRun()
     retire_thresholds(manifests=[{"name": "svc", "judgment_thresholds": [A, B]}],
-                      state=state, seen_problems=set(), renamed=renamed)
-    assert renamed == {} and BASE not in state
+                      state=state, seen_problems=set(), run=run)
+    assert run.renamed == {} and BASE not in state
 
 
 # --- Migration on a not-run cycle (retire_thresholds path) ------------------
@@ -228,12 +232,11 @@ async def test_run_threshold_phase_reports_renames():
     client = AsyncMock()
     client.submit_assessment = AsyncMock(return_value=APIResult(ok=True, status_code=201, data={}))
     client.submit_verdict = AsyncMock(return_value=APIResult(ok=True, status_code=201, data={}))
-    renamed: dict[str, str] = {}
-    breaches = await run_threshold_phase(
-        client=client, provider=prov, state=state, seen_problems=set(), now=NOW, renamed=renamed,
+    run = await run_threshold_phase(
+        client=client, provider=prov, state=state, seen_problems=set(), now=NOW,
         manifests=[{"name": "svc", "judgment_thresholds": [A, B]}])
-    assert renamed == {BASE: _sib(A)}
-    assert breaches == [] and client.submit_verdict.await_count == 0
+    assert run.renamed == {BASE: _sib(A)}
+    assert run.breaches == [] and client.submit_verdict.await_count == 0
 
 
 # --- MINORs: absent key, duplicate service names -----------------------------
@@ -250,7 +253,7 @@ _KEPT = {"last_evaluable": "breach", "armed": False, "within_since": None,
 ])
 async def test_service_not_fully_served_keeps_its_state(manifests):
     state = {BASE: dict(_KEPT)}
-    retire_thresholds(manifests=manifests, state=state, seen_problems=set())
+    retire_thresholds(manifests=manifests, state=state, seen_problems=set(), run=ThresholdRun())
     assert state == {BASE: _KEPT}
     state = {BASE: dict(_KEPT)}
     await run_threshold_phase(client=AsyncMock(), provider=AsyncMock(), manifests=manifests,
@@ -387,10 +390,10 @@ async def test_unreached_holds_the_keys_never_started_after_a_cancel():
 
     prov = AsyncMock()
     prov.query = AsyncMock(side_effect=query)
-    unreached: set[str] = set()
+    run = ThresholdRun()
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(run_threshold_phase(
             client=client, provider=prov, state={}, seen_problems=set(), now=NOW,
-            eval_concurrency=1, unreached=unreached,
+            eval_concurrency=1, run=run,
             manifests=[{"name": f"s{i}", "judgment_thresholds": [A]} for i in range(3)]), 0.1)
-    assert unreached == {threshold_key(f"s{i}", _t(A)) for i in (1, 2)}
+    assert run.unreached == {threshold_key(f"s{i}", _t(A)) for i in (1, 2)}
