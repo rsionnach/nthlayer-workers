@@ -399,6 +399,9 @@ NO_BOUND = ("no latency bound: its manifest has no latency-threshold annotation,
     # Most made a longer bound, or some missed a shorter one: 500ms may be either.
     ([(1000.0, 0.995)], "slo-0: 99.5% within 1000ms"),
     ([(250.0, 0.98)], "slo-0: 98% within 250ms"),
+    ([(21_600_001.0, 0.995)], "slo-0: 99.5% within 21600001ms"),
+    ([(21_600_001.0, 0.0)],
+     "slo-0: no request within 21600001ms, or the histogram has no bucket there"),
     ([(250.0, 0.98), (1000.0, 0.995)], "slo-0: 98% within 250ms; slo-1: 99.5% within 1000ms"),
     # An older core, or a manifest without the annotation.
     ([(None, 0.5)], f"slo-0: {NO_BOUND}"),
@@ -415,7 +418,7 @@ NO_BOUND = ("no latency bound: its manifest has no latency-threshold annotation,
     # To be kept, all must have been read.
     ([(500.0, 1.0), (500.0, None)], f"slo-1: {NO_BUDGET}"),
     ([(500.0, None), (500.0, 1.0)], f"slo-0: {NO_BUDGET}"),
-], ids=["no slo", "longer", "shorter", "both", "no bound, low", "no bound, high", "no data",
+], ids=["no slo", "longer", "shorter", "hours", "hours, no bucket", "both", "no bound, low", "no bound, high", "no data",
         "no bound or data", "prometheus down", "no bucket", "no bucket, longer",
         "kept and no bucket", "kept and no data", "no data and kept"])
 async def test_a_latency_promise_that_cannot_be_judged_is_logged(slos, reason):
@@ -465,8 +468,9 @@ async def test_latency_slos_with_the_same_reading_are_judged(share):
         ["slo-0"] if share < 0.99 else [])
 
 
-@pytest.mark.parametrize("promised", ["fast", "0.5s", "500", 500, True, "9" * 400 + "s"],
-                         ids=["word", "fraction", "no unit", "number", "bool", "too long"])
+@pytest.mark.parametrize("promised", ["fast", "0.5s", "500", 500, True, "9" * 400 + "s", 0, ""],
+                         ids=["word", "fraction", "no unit", "number", "bool", "too long",
+                              "zero", "empty"])
 async def test_a_latency_promise_that_is_not_a_duration_is_skipped_alone(promised):
     """The schema's Duration is a whole number and a unit; common does not check
     a promise against it."""
@@ -482,6 +486,8 @@ async def test_a_latency_promise_that_is_not_a_duration_is_skipped_alone(promise
     assert [(a["data"]["contract_name"], d["metric"]) for a in sent
             for d in a["data"]["divergences"]] == [
         ("payments-v1", "availability"), ("payments-v2", "latency_p99")]
+    # Counted as a promise, as the first was not all kept.
+    assert [a["data"]["total_promises"] for a in sent] == [2, 1]
     (event,) = logs
     assert event == {"event": "contract_latency_not_duration", "log_level": "warning",
                      "service": "payment-api", "contract": "payments-v1", "value": promised}

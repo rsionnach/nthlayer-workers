@@ -13,10 +13,7 @@ from typing import Any
 from nthlayer_common.gate_models import GatePolicy, GateResult
 from nthlayer_common.tiers import TIER_CONFIGS, TIER_NAMES, normalize_tier
 
-from nthlayer_workers.gate_defaults import (
-    DEFAULT_MAX_EVIDENCE_AGE_SECONDS,
-    GATE_ASSESSMENT_FETCH_LIMIT,
-)
+from nthlayer_workers.gate_defaults import DEFAULT_MAX_EVIDENCE_AGE_SECONDS
 from nthlayer_workers.observe.assessment import Assessment
 from nthlayer_workers.observe.slo.collector import NOT_EVALUABLE_PREFIX
 from nthlayer_workers.observe.store import AssessmentFilter, AssessmentStore
@@ -143,11 +140,11 @@ def check_deploy(
     warning_threshold = _get_warning_threshold(tier, policy)
     blocking_threshold = _get_blocking_threshold(tier, policy)
 
-    # Newest reading per SLO (the store answers newest first). The limit is
-    # given: the filter's own, 100, hid the SLOs past the first hundred
-    # readings [opensrm-4jas].
+    # Newest reading per SLO (the store answers newest first). Every reading the
+    # store has, as the filter's own limit, 100, hid the SLOs past the first
+    # hundred [opensrm-4jas].
     assessments = store.query(
-        AssessmentFilter(service=service, kind="slo_status", limit=GATE_ASSESSMENT_FETCH_LIMIT)
+        AssessmentFilter(service=service, kind="slo_status", limit=0)
     )
     newest_by_slo: dict[str, Assessment] = {}
     for a in assessments:

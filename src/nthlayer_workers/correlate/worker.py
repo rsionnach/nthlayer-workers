@@ -638,7 +638,7 @@ NO_LATENCY_BOUND = ("no latency bound: its manifest has no latency-threshold ann
                     "or nthlayer-core is older than 5.9.0")
 # generate's rule counts no fast requests, not no data, when the histogram has no
 # bucket at the bound: a share of 0 is then not a measurement.
-NO_FAST_REQUESTS = "no request within {:g}ms, or the histogram has no bucket there"
+NO_FAST_REQUESTS = "no request within {:.15g}ms, or the histogram has no bucket there"
 # The share of requests a p99 promise is about.
 _P99 = 0.99
 # Digits kept of a good ratio. It is worked back from an error budget, which
@@ -715,7 +715,7 @@ class CorrelateContractModule:
 
             promised = promise.get("latency_p99")
             promised_ms = None
-            if promised:
+            if promised is not None:
                 try:
                     promised_ms = duration_milliseconds(promised)
                 except ValueError:
@@ -743,7 +743,8 @@ class CorrelateContractModule:
                     "contract_name": name,
                     "divergences": divergences,
                     # Those not judged too: the rest were not all kept.
-                    "total_promises": sum(1 for k in ("availability", "latency_p99") if promise.get(k)),
+                    "total_promises": sum(1 for k in ("availability", "latency_p99")
+                                          if promise.get(k) is not None),
                     "divergence_count": len(divergences),
                 },
             }
@@ -845,7 +846,7 @@ def _judge_latency(
         elif share >= _P99 and bound <= promised_ms:
             kept = True
         else:
-            reasons.append(f"{reading.name}: {share * 100:.9g}% within {bound:g}ms")
+            reasons.append(f"{reading.name}: {share * 100:.9g}% within {bound:.15g}ms")
     if breaking:
         share, bound, lowest = min(breaking, key=lambda b: b[0])
         return {

@@ -245,11 +245,12 @@ older core they stay not judged, and the log says so.
     `opensrm.nthlayer.io/latency-threshold` annotation, to have it judged every
     time.
 - **The bound must be a bucket of the service's histogram** (`le="0.5"` for
-  `500ms`). Without one nthlayer-generate's rule counts no request as fast, so a
-  share of exactly 0 is taken as not judged and not as broken.
-- **A bucket added later reads low at first.** It counts from nothing, while the
-  total covers the whole window, so the promise can be reported as broken until
-  the SLO's window has passed. A bound that is a bucket already avoids this.
+  `500ms`), on every instance and for the SLO's whole window. Without one
+  nthlayer-generate's rule counts no request as fast, so a share of exactly 0 is
+  taken as not judged and not as broken.
+- **With the bucket for only part of that, the share reads low** and a promise
+  that is kept can be reported as broken: for up to a window after the bucket is
+  added or removed, and for as long as some instances lack it.
 - Regenerate the rules when you change the annotation. Until then the old bound's
   share is compared as if it were the new one's: the series does not say which
   bound it was made for.
@@ -264,7 +265,8 @@ older core they stay not judged, and the log says so.
 - **It looked at the newest 100 readings only,** of the 1000 it fetched. A service
   with more than 100 SLOs could be approved with a spent budget among the rest,
   and an SLO that had stopped reporting was soon no longer named stale. It now
-  looks at all it fetched, so a gate that approved may warn or block.
+  looks at all it fetched, so a gate that approved may warn or block. The legacy
+  `observe check-deploy` had the same limit, and now reads its whole local store.
 - When those fill core's page of 1000, `readings_since` in the output and in the
   `deploy_gate` record gives the oldest one's time. An SLO last read before then
   is not seen.
