@@ -10,7 +10,7 @@ ratchet again).
 import asyncio
 import json
 import time
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from nthlayer_common.api_client import APIResult
@@ -323,6 +323,42 @@ async def test_a_cut_short_run_logs_what_it_did_and_what_it_never_reached(monkey
     assert [e for e in logs if e["event"] == "threshold_phase_timeout"] == [
         {"event": "threshold_phase_timeout", "timeout": 0.2, "accepted_breaches": 2,
          "unreached": 3, "log_level": "warning"}]
+
+
+@pytest.mark.parametrize(("at", "fault", "logged"), [
+    (900, "hangs", "threshold_phase_timeout"),
+    (900, "raises", "threshold_phase_failed"),
+    (60, "raises", "threshold_retire_failed"),      # inside the interval: retire only
+], ids=["run hangs", "run raises", "retire raises"])
+async def test_a_re_key_is_followed_by_governance_when_the_phase_is_cut_short(
+        monkeypatch, at, fault, logged):
+    """The state has moved to its new key by then. Governance left on the old
+    one would take a second autonomy step for the same open breach."""
+    m, prov, v = _module(monkeypatch)
+    await _cycle(m, prov, [A], at=0)
+    assert _governed(m, BASE)
+    if fault == "hangs":
+        prov.query = lambda *_, **__: asyncio.Event().wait()
+        monkeypatch.setattr("nthlayer_workers.measure.worker.THRESHOLD_PHASE_TIMEOUT_SECONDS", 0.1)
+    else:
+        monkeypatch.setattr("nthlayer_workers.measure.thresholds.phase._retire",
+                            Mock(side_effect=RuntimeError("boom")))
+    with capture_logs() as logs:
+        await asyncio.wait_for(_cycle(m, prov, [A, B], at=at), 5)
+    assert logged in [e["event"] for e in logs]
+    assert _open_breach(m, _sib(A)) and _governed(m, _sib(A))
+    assert BASE not in m._breach_decisions and BASE not in m._threshold_governed
+    assert _types(v) == ["quality_breach", "autonomy_change"]
+
+
+async def test_a_breach_accepted_before_the_run_raises_enters_governance(monkeypatch):
+    m, prov, v = _module(monkeypatch)
+    monkeypatch.setattr("nthlayer_workers.measure.thresholds.phase._retire",
+                        Mock(side_effect=RuntimeError("boom")))
+    with capture_logs() as logs:
+        await _cycle(m, prov, [A], at=0)
+    assert "threshold_phase_failed" in [e["event"] for e in logs]
+    assert _types(v) == ["quality_breach", "autonomy_change"] and _governed(m, BASE)
 
 
 # --- Stored identity refreshed every cycle (R5 edge-cases re-check) ---------
