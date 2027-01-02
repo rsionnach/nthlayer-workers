@@ -6,6 +6,24 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [9.8.0](https://github.com/rsionnach/nthlayer-workers/compare/v9.7.0...v9.8.0) (2027-01-02)
+
+
+### Features
+
+* **correlate:** report the tokens a summary costs (opensrm-8o6.8) ([a7a1e9c](https://github.com/rsionnach/nthlayer-workers/commit/a7a1e9cca467b791a398c977e5394082560a0dc3))
+
+
+### Bug Fixes
+
+* **learn:** a threshold breach is not an SLO's (opensrm-gl7r) ([429183e](https://github.com/rsionnach/nthlayer-workers/commit/429183ec8cafba3e76c7069bbf6ef2cae5b01a8c))
+* report a cancelled summary's model call (opensrm-8o6.8) ([e7aa118](https://github.com/rsionnach/nthlayer-workers/commit/e7aa1183e4270663cabef4bb8c1652eb1c3c7c98))
+
+
+### Code Refactoring
+
+* **measure:** one result for a threshold run (opensrm-gl7r) ([479f911](https://github.com/rsionnach/nthlayer-workers/commit/479f911891814c3547b75eab239696aa39e4e02d))
+
 ## [9.7.0](https://github.com/rsionnach/nthlayer-workers/compare/v9.6.0...v9.7.0) (2027-01-02)
 
 
