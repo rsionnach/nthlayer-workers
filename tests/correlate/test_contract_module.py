@@ -316,16 +316,196 @@ async def test_a_promise_of_zero_is_a_promise_too():
         ("payments-v1", "availability", "payment-availability: no error budget series")]
 
 
-async def test_a_latency_promise_is_never_reported_broken():
-    """Its SLO says which share was fast enough, not how long the slowest took,
-    and core does not serve the bound: 0.99 is not 990ms."""
-    world = _World([_manifest(promise={"latency_p99": "500ms"})],
-                   {"payment-latency-p99": [_budget(0.5, 99.0)]})
+def _bound(ms: float | None, **changes) -> dict:
+    """A latency SLO as core 5.9.0 serves it: ``threshold_ms`` only when its
+    manifest gives a bound (catalogue.py ``manifest_to_dict``)."""
+    return LATENCY | ({} if ms is None else {"threshold_ms": ms}) | changes
+
+
+def _latency_world(*slos: tuple, promised="500ms") -> _World:
+    """A service that promises *promised*, with a latency SLO named slo-0, slo-1
+    and so on for each ``(bound in ms, share of requests within it)``. A share
+    may be an exception, or None for no budget. Their target is 99.9, as the 99%
+    is the promise's and not the SLO's."""
+    return _World(
+        [_manifest(slos=[AVAILABILITY, *(_bound(ms, name=f"slo-{i}", window=f"{i + 1}d",
+                                                target=99.9)
+                                         for i, (ms, _) in enumerate(slos))],
+                   promise={"latency_p99": promised})],
+        {f"slo-{i}": share if isinstance(share, Exception) else [_budget(share, 99.9)]
+         for i, (_, share) in enumerate(slos) if share is not None})
+
+
+async def test_a_broken_latency_promise_is_reported_with_the_slo_and_its_bound():
+    world = _latency_world((500.0, 0.985))
+    with capture_logs() as logs:
+        (sent,) = await world.cycle()
+    assert logs == []
+    assert sent["data"] == {
+        "contract_name": "payments-v1",
+        "divergences": [{"metric": "latency_p99", "promised": "500ms", "observed": 0.985,
+                         "within_ms": 500.0, "slo": "slo-0", "window": "1d"}],
+        "total_promises": 1,
+        "divergence_count": 1,
+    }
+    assert world.queries == ['slo:error_budget_remaining:ratio{service="payment-api",slo="slo-0"}']
+
+
+@pytest.mark.parametrize(("bound", "share"), [
+    (500.0, 0.989999), (500.0, 0.0), (500.5, 0.985), (2000.0, 0.985),
+])
+async def test_under_99_percent_within_the_promise_or_longer_breaks_it(bound, share):
+    (sent,) = await _latency_world((bound, share)).cycle()
+    (divergence,) = sent["data"]["divergences"]
+    assert (divergence["observed"], divergence["within_ms"]) == (share, bound)
+
+
+@pytest.mark.parametrize(("bound", "share"), [
+    (500.0, 0.99), (500.0, 1.0), (499.5, 0.99), (100.0, 0.995),
+])
+async def test_99_percent_within_the_promise_or_less_keeps_it(bound, share):
+    with capture_logs() as logs:
+        assert await _latency_world((bound, share)).cycle() == []
+    assert logs == []
+
+
+@pytest.mark.parametrize(("promised", "ms"), [
+    ("500ms", 500.0), ("2s", 2000.0), ("1m", 60_000.0), ("1h", 3_600_000.0),
+])
+async def test_the_promise_is_read_in_its_own_unit(promised, ms):
+    assert await _latency_world((ms, 0.995), promised=promised).cycle() == []
+    (sent,) = await _latency_world((ms, 0.985), promised=promised).cycle()
+    assert sent["data"]["divergences"][0]["promised"] == promised
+    for other, share in ((ms + 1, 0.995), (ms - 1, 0.985)):
+        world = _latency_world((other, share), promised=promised)
+        with capture_logs() as logs:
+            assert await world.cycle() == []
+        assert len(_not_judged(logs)) == 1
+
+
+NO_BUDGET = "no error budget series"
+
+
+@pytest.mark.parametrize(("slos", "reason"), [
+    ([], "no latency SLO"),
+    # Most made a longer bound, or some missed a shorter one: 500ms may be either.
+    ([(1000.0, 0.995)], "slo-0: 99.5% within 1000ms"),
+    ([(250.0, 0.98)], "slo-0: 98% within 250ms"),
+    ([(250.0, 0.98), (1000.0, 0.995)], "slo-0: 98% within 250ms; slo-1: 99.5% within 1000ms"),
+    # An older core, or a manifest without the annotation.
+    ([(None, 0.5)], "slo-0: core serves no latency bound"),
+    ([(None, 1.0)], "slo-0: core serves no latency bound"),
+    ([(500.0, None)], f"slo-0: {NO_BUDGET}"),
+    ([(None, None)], f"slo-0: {NO_BUDGET}"),
+    ([(500.0, PrometheusProviderError("refused"))], "slo-0: refused"),
+    # To be kept, all must have been read.
+    ([(500.0, 1.0), (500.0, None)], f"slo-1: {NO_BUDGET}"),
+    ([(500.0, None), (500.0, 1.0)], f"slo-0: {NO_BUDGET}"),
+], ids=["no slo", "longer", "shorter", "both", "no bound, low", "no bound, high", "no data",
+        "no bound or data", "prometheus down", "kept and no data", "no data and kept"])
+async def test_a_latency_promise_that_cannot_be_judged_is_logged(slos, reason):
+    world = _latency_world(*slos)
     with capture_logs() as logs:
         assert await world.cycle() == []
+    assert _not_judged(logs) == [("payments-v1", "latency_p99", reason)]
+
+
+@pytest.mark.parametrize("slos", [
+    [(500.0, 1.0), (1000.0, 0.995)], [(1000.0, 0.995), (500.0, 1.0)],
+    [(250.0, 0.98), (500.0, 1.0)], [(None, 0.5), (500.0, 1.0)],
+], ids=["longer last", "longer first", "shorter", "no bound"])
+async def test_an_slo_that_says_nothing_does_not_hide_one_that_keeps_it(slos):
+    with capture_logs() as logs:
+        assert await _latency_world(*slos).cycle() == []
+    assert logs == []
+
+
+@pytest.mark.parametrize("other", [
+    (500.0, 1.0), (100.0, 0.5), (1000.0, 0.995), (None, 0.1), (500.0, None),
+], ids=["kept", "shorter and low", "longer", "no bound", "no data"])
+@pytest.mark.parametrize("broken_first", [True, False])
+async def test_one_latency_slo_that_breaks_it_is_enough(other, broken_first):
+    slos = [(500.0, 0.97), other] if broken_first else [other, (500.0, 0.97)]
+    with capture_logs() as logs:
+        (sent,) = await _latency_world(*slos).cycle()
+    assert [(d["observed"], d["slo"]) for d in sent["data"]["divergences"]] == [
+        (0.97, "slo-0" if broken_first else "slo-1")]
+    assert logs == []
+
+
+@pytest.mark.parametrize("lowest", [0, 1, 2])
+async def test_the_lowest_of_several_broken_latency_slos_is_reported(lowest):
+    slos = [(500.0, 0.98), (600.0, 0.985)]
+    slos.insert(lowest, (700.0, 0.9))
+    (sent,) = await _latency_world(*slos).cycle()
+    assert [(d["observed"], d["within_ms"], d["slo"], d["window"])
+            for d in sent["data"]["divergences"]] == [
+        (0.9, 700.0, f"slo-{lowest}", f"{lowest + 1}d")]
+
+
+@pytest.mark.parametrize("share", [0.97, 1.0])
+async def test_latency_slos_with_the_same_reading_are_judged(share):
+    sent = await _latency_world((500.0, share), (500.0, share)).cycle()
+    assert [d["slo"] for e in sent for d in e["data"]["divergences"]] == (
+        ["slo-0"] if share < 0.99 else [])
+
+
+@pytest.mark.parametrize("promised", ["fast", "0.5s", "500", 500, True, "9" * 400 + "s"],
+                         ids=["word", "fraction", "no unit", "number", "bool", "too long"])
+async def test_a_latency_promise_that_is_not_a_duration_is_not_judged(promised):
+    """The schema's Duration is a whole number and a unit; common does not check
+    a promise against it."""
+    with capture_logs() as logs:
+        assert await _latency_world((500.0, 0.5), promised=promised).cycle() == []
     assert _not_judged(logs) == [
-        ("payments-v1", "latency_p99", "core does not serve a latency SLO's bound")]
-    assert world.queries == []
+        ("payments-v1", "latency_p99", "the promise is not a duration")]
+
+
+@pytest.mark.parametrize("other", [
+    {"slo_type": "availability"}, {"slo_type": "error_rate"}, {"slo_type": "throughput"},
+    {"slo_type": "custom"}, {"judgment_type": "reversal_rate"},
+], ids=lambda o: next(iter(o.values())))
+async def test_an_slo_of_another_kind_says_nothing_about_latency(other):
+    world = _World([_manifest(slos=[_bound(500.0, name="other", **other)],
+                              promise={"latency_p99": "500ms"})],
+                   {"other": [_budget(0.5, 99.0)]})
+    with capture_logs() as logs:
+        assert await world.cycle() == []
+    assert _not_judged(logs) == [("payments-v1", "latency_p99", "no latency SLO")]
+
+
+async def test_both_promises_of_a_contract_can_be_broken():
+    world = _World([_manifest(slos=[AVAILABILITY, _bound(500.0)],
+                              promise={"availability": 0.999, "latency_p99": "500ms"})],
+                   {"payment-availability": [_budget(0.99, 99.95)],
+                    "payment-latency-p99": [_budget(0.95, 99.0)]})
+    (sent,) = await world.cycle()
+    assert [(d["metric"], d["observed"]) for d in sent["data"]["divergences"]] == [
+        ("availability", 0.99), ("latency_p99", 0.95)]
+    assert (sent["data"]["total_promises"], sent["data"]["divergence_count"]) == (2, 2)
+
+
+async def test_every_latency_promise_of_a_service_is_checked_on_one_reading():
+    manifest = _manifest(slos=[_bound(500.0)])
+    manifest["contracts"] = [
+        {"name": n, "promise": {"availability": None, "latency_p99": p}}
+        for n, p in (("strict", "400ms"), ("loose", "1s"), ("same", "500ms"))]
+    world = _World([manifest], {"payment-latency-p99": [_budget(0.95, 99.0)]})
+    with capture_logs() as logs:
+        sent = await world.cycle()
+    assert [a["data"]["contract_name"] for a in sent] == ["strict", "same"]
+    assert [c for c, _, _ in _not_judged(logs)] == ["loose"]
+    assert len(world.queries) == 1
+
+
+async def test_each_service_is_judged_on_its_own_latency_slos():
+    def service(name):
+        return _manifest(name=name, slos=[_bound(500.0, name=f"{name}-latency")],
+                         promise={"latency_p99": "500ms"})
+    for names in (["payment-api", "search-api"], ["search-api", "payment-api"]):
+        world = _World([service(n) for n in names],
+                       {"payment-api-latency": [_budget(0.95, 99.0)]})
+        assert [a["service"] for a in await world.cycle()] == ["payment-api"]
 
 
 async def test_a_latency_promise_beside_a_kept_one_is_still_logged():

@@ -229,3 +229,33 @@ do not want them.
 nthlayer-common 6.7.2 or later is needed, and pip installs it. With it, a core
 connection that breaks is logged as `connection_failed`, where the log had the
 exception (`ReadError`).
+
+## 9.7: latency promises, and a gate that reads every SLO
+
+**`correlate.contract` judges latency promises** (opensrm-wr7nr). This needs
+nthlayer-core 5.9.0 or later, the first to serve a latency SLO's bound. With an
+older core they stay not judged, and the log says so.
+
+- `latency_p99: 500ms` promises that 99% of requests finish within 500 ms. A
+  latency SLO measures the share of requests within its own bound, so:
+  - under 99% within 500 ms or longer breaks the promise;
+  - 99% or more within 500 ms or less keeps it;
+  - anything else says nothing about it, and `contract_promise_not_judged` gives
+    the share and the bound. Give the SLO the promise's own bound to have it
+    judged every time.
+- A broken one is a `contract_divergence` with `metric: latency_p99`. Its
+  `promised` is the duration, `observed` the share of requests from 0 to 1, and
+  `within_ms` the SLO's bound. Expect a first report for a promise that was
+  broken all along.
+
+**`nthlayer-workers gate`** (opensrm-4jas)
+
+- **It looked at the newest 100 readings only,** of the 1000 it fetched. A service
+  with more than 100 SLOs could be approved with a spent budget among the rest,
+  and an SLO that had stopped reporting was soon no longer named stale. It now
+  looks at all it fetched, so a gate that approved may warn or block.
+- When those fill core's page of 1000, `readings_since` in the output and in the
+  `deploy_gate` record gives the oldest one's time. An SLO last read before then
+  is not seen.
+- A `deploy_gate` record's `parent_ids` are the newest reading of each SLO, no
+  longer every reading fetched.

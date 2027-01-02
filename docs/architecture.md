@@ -74,7 +74,8 @@ does; a second call stops it at once, skipping the final save.
    rest and ends `run()` with that error.
 3. Heartbeat, a task of its own: one per tick in which a cycle ended, a
    `restore_state` raised or a lease changed hands, and one after `heartbeat_interval` without any
-   while some module can still run. Core calls a component degraded after 30s
+   while some module can still run (one still waiting for core to send its state
+   can). Core calls a component degraded after 30s
    of silence, which a process running only slow modules would otherwise
    reach. One core did not take is logged (`heartbeat_failed`) and sent again
    after `heartbeat_interval`. Its state carries `modules` (every registered name) and
@@ -187,8 +188,9 @@ CLI-only deploy gate, no HTTP API in v1.5. Exit codes:
 
 Gate flow: resolve tier from manifest (normalized; unknown or missing →
 exit 1) → fetch slo_status → `MemoryAssessmentStore` → `check_deploy()` →
-submit `deploy_gate` assessment with `parent_ids=slo_ids`. `check_deploy`
-fails closed (6.0, opensrm-ju45/bc5a): no reading newer than
+submit `deploy_gate` assessment with the newest reading of each SLO as
+`parent_ids` (and `readings_since` when core's page was full, opensrm-4jas).
+`check_deploy` fails closed (6.0, opensrm-ju45/bc5a): no reading newer than
 `max_evidence_age` raises `EvidenceUnavailable` (exit 1, nothing submitted)
 unless `--allow-missing-evidence`; the most-spent fresh SLO decides; a stale
 SLO beside fresh ones makes the result at least WARNING. See
@@ -831,20 +833,24 @@ column when opened [opensrm-ffpk].
   divergence, with the SLO's name and window; `observed=0.0` is one too (total
   outage, opensrm-e1gk). A promise nothing can be read for is logged
   (`contract_promise_not_judged`) and never reported; one that is not a ratio
-  0.0–1.0 is skipped with a warning. A `latency_p99` promise is always "not
-  judged": its SLO is a share of requests under a bound, which core does not
-  serve (opensrm-m88zk, then opensrm-wr7nr). `total_promises` counts those not
-  judged too, so the rest were not all kept. Emits `contract_divergence`
-  assessment `id="cdv-{service}-{uuid8}"` only on divergence. Skips services
-  with no contracts.
+  0.0–1.0 is skipped with a warning. A `latency_p99` promise reads "99% of
+  requests finish within this", so it is judged by latency SLOs, each a share of
+  requests within its own bound (`threshold_ms`, served since core 5.9.0)
+  [opensrm-wr7nr]. Under 99% within the promise or longer breaks it, and the
+  lowest such share is reported, with its bound in `within_ms`. 99% or more
+  within the promise or less keeps it, if every latency SLO could be read. Any
+  other reading says nothing, and alone leaves the promise not judged.
+  `total_promises` counts those not judged too, so the rest were not all kept.
+  Emits `contract_divergence` assessment `id="cdv-{service}-{uuid8}"` only on
+  divergence. Skips services with no contracts.
 
 Module-level helpers in `worker.py`:
 `_check_guarantee_mismatches(manifests, evidence) -> list[dict{source,
 target, metric, promised, observed, tempo_window="1h"}]`.
 `_parse_latency_ms(str) -> float | None` (`"200ms"` → 200.0,
 `"1s"` → 1000.0). For the contract module: `_is_ratio` (a promise is 0 to 1),
-`_availability_slos` (which SLOs speak for it), `_judge_availability` (broken,
-not judged, or kept) and `_log_not_judged`.
+`_slos_of_kind` (which SLOs speak for it), `_judge_availability` and
+`_judge_latency` (broken, not judged, or kept) and `_log_not_judged`.
 
 `summary.py` — P3-D.3 NL summary generation for correlation snapshots.
 `SnapshotSummary` Pydantic model: `summary: str max_length=500`,
