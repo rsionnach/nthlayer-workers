@@ -6,6 +6,24 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [9.7.0](https://github.com/rsionnach/nthlayer-workers/compare/v9.6.0...v9.7.0) (2027-01-02)
+
+
+### Features
+
+* **correlate:** judge latency promises (opensrm-wr7nr) ([e7b6f35](https://github.com/rsionnach/nthlayer-workers/commit/e7b6f35253882366aab6d3ef319443c1074090fc))
+
+
+### Bug Fixes
+
+* **correlate:** a zero share is not a measurement (opensrm-wr7nr) ([fccaf07](https://github.com/rsionnach/nthlayer-workers/commit/fccaf07e8b1425bd85cf4f7e2abe3c3464942fc0))
+* **gate:** look at every reading fetched (opensrm-4jas) ([787ae03](https://github.com/rsionnach/nthlayer-workers/commit/787ae03af438b5944a7a3387788f8b1993560811))
+
+
+### Documentation
+
+* a new histogram bucket reads low at first (opensrm-wr7nr) ([4e1a1cc](https://github.com/rsionnach/nthlayer-workers/commit/4e1a1cc05ab14fb826971e0ebdfdfcc3b4948108))
+
 ## [9.6.0](https://github.com/rsionnach/nthlayer-workers/compare/v9.5.0...v9.6.0) (2027-01-01)
 
 
