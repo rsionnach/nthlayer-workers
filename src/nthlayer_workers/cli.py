@@ -382,7 +382,7 @@ async def _gate_async(args: argparse.Namespace) -> int:
             store.put(reading)
         # A full page may leave out an SLO last read before it, which the gate
         # then cannot call stale: say how far back it looked [opensrm-4jas].
-        page_full = (
+        since_field = (
             {"readings_since": min(r.created_at for r in readings).isoformat()}
             if len(readings) >= GATE_ASSESSMENT_FETCH_LIMIT else {}
         )
@@ -404,7 +404,7 @@ async def _gate_async(args: argparse.Namespace) -> int:
                 "decision": "COULD_NOT_EVALUATE",
                 "message": e.reason,
                 "stale_slos": e.stale_slos,
-                **page_full,
+                **since_field,
                 "recommendations": [
                     NO_EVIDENCE_HINT,
                     "--allow-missing-evidence deploys with a warning instead",
@@ -424,7 +424,7 @@ async def _gate_async(args: argparse.Namespace) -> int:
             "reasons": [result.message] + result.recommendations,
             "commit_sha": args.commit_sha,
             "parent_ids": result.reading_ids,
-            **page_full,
+            **since_field,
             **({"allow_missing_evidence": True} if args.allow_missing_evidence else {}),
         })
         from nthlayer_common.cloudevents import wrap_assessment
@@ -443,7 +443,7 @@ async def _gate_async(args: argparse.Namespace) -> int:
             ),
             "worst_slo": result.worst_slo,
             "stale_slos": result.stale_slos,
-            **page_full,
+            **since_field,
             "message": result.message,
             "recommendations": result.recommendations,
         }

@@ -230,7 +230,7 @@ nthlayer-common 6.7.2 or later is needed, and pip installs it. With it, a core
 connection that breaks is logged as `connection_failed`, where the log had the
 exception (`ReadError`).
 
-## 9.7: latency promises, and a gate that reads every SLO
+## 9.7: latency promises, and a gate that looks at all it fetched
 
 **`correlate.contract` judges latency promises** (opensrm-wr7nr). This needs
 nthlayer-core 5.9.0 or later, the first to serve a latency SLO's bound. With an
@@ -241,12 +241,14 @@ older core they stay not judged, and the log says so.
   - under 99% within 500 ms or longer breaks the promise;
   - 99% or more within 500 ms or less keeps it;
   - anything else says nothing about it, and `contract_promise_not_judged` gives
-    the share and the bound. Give the SLO the promise's own bound to have it
-    judged every time.
+    the share and the bound. Give the SLO the promise's own bound, in its
+    `opensrm.nthlayer.io/latency-threshold` annotation, to have it judged every
+    time.
 - A broken one is a `contract_divergence` with `metric: latency_p99`. Its
   `promised` is the duration, `observed` the share of requests from 0 to 1, and
   `within_ms` the SLO's bound. Expect a first report for a promise that was
   broken all along.
+- A promise that is not a duration is logged as `contract_latency_not_duration`.
 
 **`nthlayer-workers gate`** (opensrm-4jas)
 

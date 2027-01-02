@@ -74,8 +74,8 @@ does; a second call stops it at once, skipping the final save.
    rest and ends `run()` with that error.
 3. Heartbeat, a task of its own: one per tick in which a cycle ended, a
    `restore_state` raised or a lease changed hands, and one after `heartbeat_interval` without any
-   while some module can still run (one still waiting for core to send its state
-   can). Core calls a component degraded after 30s
+   while some module can still run. A module that waits for core to send its
+   state still can, so such a process is not silent. Core calls a component degraded after 30s
    of silence, which a process running only slow modules would otherwise
    reach. One core did not take is logged (`heartbeat_failed`) and sent again
    after `heartbeat_interval`. Its state carries `modules` (every registered name) and
@@ -839,7 +839,8 @@ column when opened [opensrm-ffpk].
   [opensrm-wr7nr]. Under 99% within the promise or longer breaks it, and the
   lowest such share is reported, with its bound in `within_ms`. 99% or more
   within the promise or less keeps it, if every latency SLO could be read. Any
-  other reading says nothing, and alone leaves the promise not judged.
+  other reading says nothing, and alone leaves the promise not judged. A promise
+  that is not a duration is skipped with a warning.
   `total_promises` counts those not judged too, so the rest were not all kept.
   Emits `contract_divergence` assessment `id="cdv-{service}-{uuid8}"` only on
   divergence. Skips services with no contracts.
